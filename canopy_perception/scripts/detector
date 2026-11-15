@@ -8,9 +8,13 @@ and `ros2 param set /detector phrases "['red block', 'blue sphere']"` is what th
 and the instruction grounder write.
 """
 
+import colorsys
+import hashlib
 from collections import deque
 
+import numpy as np
 import rclpy
+from PIL import Image as PilImage, ImageDraw
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -66,6 +70,8 @@ class Detector(Node):
             self.declare_parameter("phrases", rclpy.Parameter.Type.STRING_ARRAY)
 
         self._publisher = self.create_publisher(InstanceMaskArray, "~/instance_masks", MASK_QOS)
+        # The segmented frame with its masks drawn, for a person to watch; drawn only when watched.
+        self._overlay = self.create_publisher(Image, "~/overlay", STREAM_QOS)
         # The world model's keyframes, which are all its masks are used from, queue up oldest
         # first: every view is segmented, however long the model takes. A live stream keeps its
         # newest frame only.
@@ -218,6 +224,8 @@ class Detector(Node):
             )
             return
         instances = suppress_duplicates(instances_from_segments(result.segments))
+        if self._overlay.get_subscription_count() > 0:
+            self._overlay.publish(overlay(image, instances))
         reply = {"model": "sam3.1", "instances": instances}
         if self._embed and instances:
             frame = image_to_array(image)
@@ -242,6 +250,33 @@ class Detector(Node):
     def _publish(self, image, reply, names):
         warn = self.get_logger().warning
         self._publisher.publish(masks_from_reply(image, reply, names, warn))
+
+
+def _colour(label):
+    hue = int(hashlib.md5(label.encode()).hexdigest()[:6], 16) / 0xFFFFFF
+    return tuple(int(c * 255) for c in colorsys.hsv_to_rgb(hue, 0.75, 1.0))
+
+
+def overlay(image, instances):
+    """The image with each instance's mask tinted and its box labelled, as rgb8 on its header."""
+    frame = image_to_array(image).astype(np.float32)
+    boxes = []
+    for instance in instances:
+        x, y, w, h = instance["roi"]
+        region = frame[y : y + h, x : x + w]
+        mask = np.asarray(instance["mask"])[: region.shape[0], : region.shape[1]] > 0
+        colour = _colour(instance["label"])
+        region[mask] = region[mask] * 0.45 + np.array(colour, np.float32) * 0.55
+        boxes.append((instance["label"], instance["score"], x, y, w, h, colour))
+    picture = PilImage.fromarray(frame.astype(np.uint8))
+    draw = ImageDraw.Draw(picture)
+    for label, score, x, y, w, h, colour in boxes:
+        draw.rectangle((x, y, x + w, y + h), outline=colour, width=2)
+        draw.text((x + 3, max(0, y - 12)), f"{label} {score:.2f}", fill=colour)
+    out = Image(header=image.header, height=picture.height, width=picture.width, encoding="rgb8")
+    out.step = 3 * picture.width
+    out.data = picture.tobytes()
+    return out
 
 
 def main():

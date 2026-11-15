@@ -40,6 +40,7 @@ colcon build --symlink-install --packages-select canopy_perception
 | Pub | `~/queue` (detector) | `std_msgs/UInt32`, latched: keyframes waiting or being segmented; a tree waits for 0 before it saves the world |
 | Sub | `object_poses`, `depth/image_raw`, `camera_info` (mock) | `vision_msgs/Detection3DArray` in the camera frame, `sensor_msgs/Image`, `sensor_msgs/CameraInfo` |
 | Pub | `~/instance_masks` (both detectors) | `canopy_msgs/InstanceMaskArray`, reliable, stamped with the image's own stamp |
+| Pub | `~/overlay` (detector) | `sensor_msgs/Image`, rgb8: the segmented frame with its masks tinted and labelled, drawn only while something subscribes |
 | Sub | `describe_requests` (describer) | `canopy_msgs/DescribeRequest` |
 | Pub | `~/descriptions` (describer) | `canopy_msgs/Description` |
 | Sub | each topic in `cameras` (segmenter) | `sensor_msgs/Image`, best effort, depth 1 |
