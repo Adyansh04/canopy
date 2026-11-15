@@ -613,6 +613,25 @@ TEST(ObjectMap, OffersASecondLookAtAGlimpseButNotAtAPieceOfWhatItKnows)
     EXPECT_NEAR(glimpses[0]->seen_from.y(), 0.2, 1e-9);
 }
 
+TEST(ObjectMap, RemembersWhereTheBaseStoodForASecondLook)
+{
+    // The camera rides 0.4 m ahead of the base: a second look must stand the base where it stood.
+    const Camera      camera;
+    const Box         vase{ "vase", { 1.9, 1.4, 0.0 }, { 2.1, 1.6, 0.4 } };
+    const auto        pose          = camera.pose(2.0, 0.2, std::numbers::pi / 2.0);
+    Eigen::Isometry3d map_from_base = Eigen::Isometry3d::Identity();
+    map_from_base.translate(Eigen::Vector3d(2.0, -0.2, 0.0));
+    ObjectMap map;
+    Frame     frame           = render(camera, pose, { vase }, { vase }, 1.0);
+    frame.input.base_from_map = map_from_base.inverse();
+    map.integrate(frame.inputs, frame.input);
+
+    const std::vector<const MappedObject*> glimpses = map.glimpses();
+    ASSERT_EQ(glimpses.size(), 1U);
+    EXPECT_NEAR(glimpses[0]->seen_from.x(), 2.0, 1e-9);
+    EXPECT_NEAR(glimpses[0]->seen_from.y(), -0.2, 1e-9);
+}
+
 TEST(ObjectMap, DropsWhatTheRobotsOwnBodyBoxHolds)
 {
     // The camera sees the robot's own leg 0.4 m ahead, which the detector calls something, and a

@@ -1888,6 +1888,21 @@ std::optional<Viewpoint> WorldModelNode::secondLook(const Pose2D& robot)
     const double        stamp         = now().seconds();
     const MappedObject* best          = nullptr;
     double              best_distance = second_look_reach_;
+    bool                prepared      = false;
+    // Only where a viewpoint may stand, reached over traversable floor: the map may have grown
+    // around the spot since, and a stop inside an obstacle's inflation leaves Nav2 no way out.
+    const auto standable = [&](const Eigen::Vector2d& spot) {
+        if (!prepared)
+        {
+            planner_.prepare(cells_, geometry_, robot);
+            prepared = true;
+        }
+        const CellIndex at = geometry_.toCell(spot.x(), spot.y());
+        return geometry_.contains(at) &&
+               planner_.clearance().at<float>(at.y, at.x) >=
+                   planner_.params().robot_radius + planner_.params().clearance_margin &&
+               std::isfinite(planner_.travel()[static_cast<std::size_t>(geometry_.index(at))]);
+    };
     for (const MappedObject* object : objects_.glimpses())
     {
         // Past confirm_s it is dropped whatever a look shows.
@@ -1898,7 +1913,7 @@ std::optional<Viewpoint> WorldModelNode::secondLook(const Pose2D& robot)
         }
         const double distance =
             std::hypot(object->seen_from.x() - robot.x, object->seen_from.y() - robot.y);
-        if (distance <= best_distance)
+        if (distance <= best_distance && standable(object->seen_from))
         {
             best          = object;
             best_distance = distance;

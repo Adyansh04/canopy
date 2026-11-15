@@ -573,7 +573,12 @@ void ObjectMap::absorb(
     if (object.observations == 0)
     {
         object.first_seen = frame.stamp;
-        object.seen_from  = frame.map_from_camera.translation().head<2>();
+        // Where the base stood: a second look stands the base there, and on a long robot the
+        // camera is half a body nearer the object.
+        object.seen_from =
+            frame.base_from_map ?
+                Eigen::Vector2d(frame.base_from_map->inverse().translation().head<2>()) :
+                Eigen::Vector2d(frame.map_from_camera.translation().head<2>());
     }
     // Two cameras of one render, or two masks of one frame, are one sighting: confirming wants a
     // second look, and one instant confirmed the phantoms of runs 37, 42 and 44.

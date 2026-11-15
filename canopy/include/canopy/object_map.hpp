@@ -155,7 +155,7 @@ struct MappedObject
 
     std::vector<std::uint64_t> voxels;                                ///< Sorted voxel keys.
     Eigen::Vector2d            box_centre = Eigen::Vector2d::Zero();  ///< Footprint, map frame.
-    Eigen::Vector2d            seen_from  = Eigen::Vector2d::Zero();  ///< First camera position.
+    Eigen::Vector2d            seen_from  = Eigen::Vector2d::Zero();  ///< Base, first sighting.
     Eigen::Vector2d            box_size   = Eigen::Vector2d::Zero();  ///< Along the box axes, m.
     Eigen::Vector3d            centroid   = Eigen::Vector3d::Zero();
     double                     box_yaw    = 0.0;
