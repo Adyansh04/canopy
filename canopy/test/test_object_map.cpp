@@ -613,6 +613,36 @@ TEST(ObjectMap, OffersASecondLookAtAGlimpseButNotAtAPieceOfWhatItKnows)
     EXPECT_NEAR(glimpses[0]->seen_from.y(), 0.2, 1e-9);
 }
 
+TEST(ObjectMap, DropsWhatTheRobotsOwnBodyBoxHolds)
+{
+    // The camera sees the robot's own leg 0.4 m ahead, which the detector calls something, and a
+    // ladder 1.6 m out. With the body boxed in the base frame, only the ladder is mapped.
+    const Camera      camera;
+    const Box         leg{ "phantom", { 1.95, 0.35, 0.0 }, { 2.1, 0.5, 0.5 } };
+    const Box         ladder{ "ladder", { 1.7, 1.6, 0.0 }, { 2.3, 1.7, 1.5 } };
+    const auto        pose          = camera.pose(2.0, 0.0, std::numbers::pi / 2.0);
+    Eigen::Isometry3d map_from_base = Eigen::Isometry3d::Identity();
+    map_from_base.translate(Eigen::Vector3d(2.0, 0.0, 0.0));
+    map_from_base.rotate(Eigen::AngleAxisd(std::numbers::pi / 2.0, Eigen::Vector3d::UnitZ()));
+
+    for (const bool boxed : { false, true })
+    {
+        ObjectMapParams params;
+        if (boxed)
+        {
+            params.self_box = Eigen::AlignedBox3d(
+                Eigen::Vector3d(-0.6, -0.35, 0.0),
+                Eigen::Vector3d(0.6, 0.35, 0.8));
+        }
+        ObjectMap map(params);
+        Frame     frame           = render(camera, pose, { leg, ladder }, { leg, ladder }, 1.0);
+        frame.input.base_from_map = map_from_base.inverse();
+        map.integrate(frame.inputs, frame.input);
+        EXPECT_NE(byLabel(map, "ladder"), nullptr);
+        EXPECT_EQ(byLabel(map, "phantom") == nullptr, boxed);
+    }
+}
+
 TEST(ObjectMap, DropsAFragmentNoSecondSightingConfirms)
 {
     const Camera camera;

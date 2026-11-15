@@ -28,6 +28,7 @@ add_library(canopy_core
   src/approach_pose.cpp
   src/coverage_map.cpp
   src/grid.cpp
+  src/keyframes.cpp
   src/object_map.cpp
   src/room_segmentation.cpp
   src/room_typing.cpp
@@ -93,6 +94,9 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_object_map test/test_object_map.cpp TIMEOUT 120)
   target_link_libraries(test_object_map canopy_core)
+
+  ament_add_gmock(test_keyframes test/test_keyframes.cpp)
+  target_link_libraries(test_keyframes canopy_core)
 
   ament_add_gmock(test_world_parts test/test_world_parts.cpp)
   target_link_libraries(test_world_parts canopy_core)

@@ -18,6 +18,7 @@
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
 
+#include <algorithm>
 #include <canopy_msgs/msg/describe_request.hpp>
 #include <canopy_msgs/msg/description.hpp>
 #include <canopy_msgs/msg/instance_mask_array.hpp>
@@ -28,6 +29,7 @@
 #include <canopy_msgs/srv/next_viewpoint.hpp>
 #include <canopy_msgs/srv/object_history.hpp>
 #include <canopy_msgs/srv/report_viewpoint.hpp>
+#include <chrono>
 #include <deque>
 #include <map>
 #include <memory>
@@ -47,6 +49,7 @@
 
 #include "canopy/approach_pose.hpp"
 #include "canopy/coverage_map.hpp"
+#include "canopy/keyframes.hpp"
 #include "canopy/object_map.hpp"
 #include "canopy/room_segmentation.hpp"
 #include "canopy/room_typing.hpp"
@@ -73,6 +76,17 @@ public:
     WorldModelNode& operator=(WorldModelNode&&)      = delete;
 
 private:
+    /// A frame given to the detector, kept with its depth and poses until its masks come back.
+    struct Keyframe
+    {
+        double                                  stamp_s = 0.0;  ///< The colour frame's stamp, s.
+        sensor_msgs::msg::Image::ConstSharedPtr color;
+        sensor_msgs::msg::Image::ConstSharedPtr depth;
+        /// The depth frame's pose in the map.
+        Eigen::Isometry3d                map_from_camera = Eigen::Isometry3d::Identity();
+        std::optional<Eigen::Isometry3d> map_from_base;  ///< The base's, for the self filter.
+    };
+
     /// A camera read from its own topics: <prefix>depth/image_raw, <prefix>depth/camera_info,
     /// <prefix>color/image_raw and <prefix>instance_masks, prefix from camera.<name>.prefix.
     struct CameraFeed
@@ -92,9 +106,14 @@ private:
         rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr             color_sub;
         rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr        info_sub;
         rclcpp::Subscription<canopy_msgs::msg::InstanceMaskArray>::SharedPtr masks_sub;
-        // Its frames from a still base, for a detector too slow to spend on the others.
+        // Its keyframes, for a detector too slow to spend on the other frames.
         rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr still_pub;
-        double                                                last_still = 0.0;
+        // Colour frames waiting for their transforms before the keyframe rules judge them.
+        std::deque<sensor_msgs::msg::Image::ConstSharedPtr> pending_color;
+        // Keyframes given to the detector whose masks have not come back, oldest first.
+        std::deque<Keyframe>             keyframes;
+        std::optional<Eigen::Isometry3d> last_view;  // The newest keyframe's camera in the map.
+        double                           last_keyframe_s = 0.0;
     };
 
     struct RoomState
@@ -146,6 +165,8 @@ private:
 
     /// Integrates queued depth frames and masks old enough for their transform to exist.
     void integratePending();
+    /// Publishes the colour frames up to @p horizon that are keyframes, and keeps them.
+    void takeKeyframes(CameraFeed& camera, double horizon);
     void integrateMasks(CameraFeed& camera, const canopy_msgs::msg::InstanceMaskArray& masks);
     void resegment();
     /// The map with furniture cleared: occupied cells no wall-height return backs up.
@@ -187,6 +208,9 @@ private:
     [[nodiscard]] nav_msgs::msg::OccupancyGrid gridMessage(const cv::Mat& cells) const;
 
     [[nodiscard]] bool wasStill(double stamp) const;
+    /// Whether the camera of @p frame held its view (TF in the map) over settle_s before @p stamp:
+    /// a body tilting for a posture is still to the odometry but not to the camera.
+    [[nodiscard]] bool viewStill(const std::string& frame, double stamp) const;
     [[nodiscard]] std::optional<Eigen::Isometry3d>
     mapFrom(const std::string& frame, const builtin_interfaces::msg::Time& stamp) const;
     [[nodiscard]] std::optional<Pose2D> robotPose() const;
@@ -208,34 +232,36 @@ private:
     [[nodiscard]] std::optional<Viewpoint> secondLook(const Pose2D& robot);
 
     // Parameters.
-    std::string map_frame_;
-    std::string base_frame_;
-    std::string world_dir_;
-    bool        require_stillness_      = true;
-    double      still_linear_           = 0.05;
-    double      still_angular_          = 0.05;
-    double      settle_s_               = 1.0;
-    double      still_frame_period_s_   = 1.0;
-    double      tf_wait_s_              = 0.2;
-    double      resegment_period_s_     = 5.0;
-    double      autosave_period_s_      = 60.0;
-    bool        describe_               = false;
-    int         describe_after_         = 3;
-    double      describe_retry_s_       = 60.0;
-    int         describe_min_crop_      = 32;
-    int         describe_room_views_    = 3;
-    double      describe_rooms_below_   = 0.8;
-    double      describe_room_coverage_ = 0.8;
-    double      search_embedding_floor_ = 0.05;
-    double      search_embedding_span_  = 0.25;
-    double      search_found_score_     = 0.5;
-    bool        structure_enabled_      = true;
-    double      structure_min_z_        = 1.4;
-    double      structure_max_z_        = 2.2;
-    int         structure_min_hits_     = 3;
-    double      structure_dilate_       = 0.30;
-    int         structure_min_cells_    = 200;
-    int         structure_min_clear_    = 5;
+    std::string  map_frame_;
+    std::string  base_frame_;
+    std::string  world_dir_;
+    bool         require_stillness_ = true;
+    double       still_linear_      = 0.05;
+    double       still_angular_     = 0.05;
+    double       settle_s_          = 1.0;
+    double       still_view_rad_    = 0.03;
+    KeyframeRule keyframe_rule_;
+    std::size_t  keyframe_max_           = 64;
+    double       tf_wait_s_              = 0.2;
+    double       resegment_period_s_     = 5.0;
+    double       autosave_period_s_      = 60.0;
+    bool         describe_               = false;
+    int          describe_after_         = 3;
+    double       describe_retry_s_       = 60.0;
+    int          describe_min_crop_      = 32;
+    int          describe_room_views_    = 3;
+    double       describe_rooms_below_   = 0.8;
+    double       describe_room_coverage_ = 0.8;
+    double       search_embedding_floor_ = 0.05;
+    double       search_embedding_span_  = 0.25;
+    double       search_found_score_     = 0.5;
+    bool         structure_enabled_      = true;
+    double       structure_min_z_        = 1.4;
+    double       structure_max_z_        = 2.2;
+    int          structure_min_hits_     = 3;
+    double       structure_dilate_       = 0.30;
+    int          structure_min_cells_    = 200;
+    int          structure_min_clear_    = 5;
 
     /// A query of only these words names no thing in particular: every object there.
     std::vector<std::string> search_everything_words_;
@@ -302,8 +328,29 @@ private:
         int no_pose  = 0;
         int dropped  = 0;  // Pushed out of a full queue before its turn came.
     };
-    FrameTally   depth_tally_;
-    FrameTally   mask_tally_;
+    FrameTally depth_tally_;
+    FrameTally mask_tally_;
+    int        keyframes_taken_ = 0;  // Since the last viewpoint.
+    // Time this node's own work takes, since the last viewpoint: what keeps the world model
+    // real time beside a detector's queue.
+    struct Timing
+    {
+        int    count    = 0;
+        double total_ms = 0.0;
+        double max_ms   = 0.0;
+        void   add(std::chrono::steady_clock::duration took)
+        {
+            const double ms = std::chrono::duration<double, std::milli>(took).count();
+            ++count;
+            total_ms += ms;
+            max_ms = std::max(max_ms, ms);
+        }
+        [[nodiscard]] double meanMs() const { return count > 0 ? total_ms / count : 0.0; }
+    };
+    Timing       depth_timing_;  // Coverage from one depth frame.
+    Timing       mask_timing_;   // Lifting and associating one frame's masks.
+    Timing       cloud_timing_;  // One LiDAR cloud into the wall map.
+    Timing       state_timing_;  // Rooms, floor plan and everything published once a second.
     GridGeometry predicted_on_;  // The grid heading_to_'s predicted targets index.
 
     // ROS plumbing. The frame history is read first: the transforms kept must reach as far back.

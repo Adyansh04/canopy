@@ -69,6 +69,10 @@ struct ObjectMapParams
     double relink_s      = 3600.0;      ///< A new object may be one of its label missing as long.
     int    max_events    = 2000;        ///< History kept; the oldest go first.
 
+    /// The robot's own body in its base frame: points inside are dropped, so a camera that sees a
+    /// leg or an arm maps nothing there. Empty (the default) keeps every point.
+    Eigen::AlignedBox3d self_box;
+
     /// Labels whose tops hold other objects, in the words detectors use: canopy_perception's
     /// vocabulary says countertop and tv stand, ground-truth labels counter and table.
     std::vector<std::string> support_labels{ "table",     "dining table", "coffee table",
@@ -98,6 +102,8 @@ struct FrameInput
     DepthImage        depth;
     Intrinsics        intrinsics;
     Eigen::Isometry3d map_from_camera = Eigen::Isometry3d::Identity();
+    /// The map in the robot's base frame at the frame's stamp, for ObjectMapParams::self_box.
+    std::optional<Eigen::Isometry3d> base_from_map;
 };
 
 enum class ObjectState : std::uint8_t

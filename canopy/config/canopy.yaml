@@ -23,14 +23,26 @@
     still_linear: 0.05
     still_angular: 0.05
     settle_s: 1.0
-    # At most one frame this often per camera from a still base, on ~/<camera>/still_image, while
-    # a detector reads them: one too slow to spend on frames its masks could not be used from.
-    still_frame_period_s: 1.0
+    # The camera itself must hold its view over settle_s too (TF in the map, the window's start,
+    # middle and end): the optical axis within still_view_rad (rad) and the camera within
+    # still_linear * settle_s. A body tilting for a posture is still to the odometry, not to this.
+    still_view_rad: 0.03
+    # Keyframes, on ~/<camera>/still_image while a detector reads them: one frame per view from a
+    # still base and camera, segmented however long the detector takes. A view is new once the
+    # optical axis turned keyframe.min_turn_rad (10 deg; a 17 deg posture tilt counts) or the
+    # camera moved keyframe.min_move_m since the last keyframe, or after keyframe.period_s on one
+    # view. Each is kept with its depth and poses until its masks come back, at most keyframe.max
+    # per camera (the oldest go).
+    keyframe:
+      min_turn_rad: 0.17
+      min_move_m: 0.3
+      period_s: 20.0
+      max: 64
     # Depth is integrated this long after its stamp, once AMCL's map -> odom has caught up.
     tf_wait_s: 0.2
-    # How old a mask's frame may be when it arrives: the frames' own age plus the detector's time,
-    # with a still frame's wait for its turn at a slow one such as SAM 3.1. 64 frames are held per
-    # camera, 0.1 s apart, or wider apart for a longer history.
+    # How old a mask's frame may be when it arrives, for masks of frames that were not keyframes
+    # (a detector reading every frame). 64 frames are held per camera, 0.1 s apart, or wider apart
+    # for a longer history. Keyframes keep their own depth and need none of it.
     frame_history_s: 12.0
 
     # The cameras read. Camera N reads <prefix>depth/image_raw, <prefix>depth/camera_info,
@@ -157,6 +169,9 @@
     objects:
       voxel: 0.04
       max_depth: 4.5
+      # The robot's own body, [min x, y, z, max x, y, z] in base_frame, m: mask points inside are
+      # dropped, so legs or arms a camera sees are never mapped. Zeros (no volume) keep every point.
+      self_box_m: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
       min_score: 0.30
       min_match: 0.55
       # AMCL's map drifts by about this much between visits.

@@ -280,7 +280,8 @@ ObjectMap::lift(const MaskInput& mask, const FrameInput& frame) const
         }
         const Eigen::Vector3d in_camera((u - k.cx) * z / k.fx, (v - k.cy) * z / k.fy, z);
         const Eigen::Vector3d point = frame.map_from_camera * in_camera;
-        if (point.z() < params_.floor_cut)
+        if (point.z() < params_.floor_cut ||
+            (frame.base_from_map && params_.self_box.contains(*frame.base_from_map * point)))
         {
             continue;
         }

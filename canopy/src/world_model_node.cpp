@@ -23,6 +23,7 @@
 #include <set>
 #include <sstream>
 #include <std_msgs/msg/color_rgba.hpp>
+#include <stdexcept>
 #include <tf2_eigen/tf2_eigen.hpp>
 
 namespace canopy
@@ -326,6 +327,21 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
     ObjectMapParams objects;
     objects.voxel     = declare_parameter<double>("objects.voxel", objects.voxel);
     objects.max_depth = declare_parameter<double>("objects.max_depth", objects.max_depth);
+    // Six zeros (ROS parameters cannot hold an empty list) or any box without volume: no box.
+    const auto self_box =
+        declare_parameter<std::vector<double>>("objects.self_box_m", std::vector<double>(6, 0.0));
+    if (self_box.size() != 6)
+    {
+        throw std::invalid_argument(
+            "objects.self_box_m takes 6 values (min x y z, max x y z in the base frame), got " +
+            std::to_string(self_box.size()));
+    }
+    const Eigen::Vector3d self_min(self_box[0], self_box[1], self_box[2]);
+    const Eigen::Vector3d self_max(self_box[3], self_box[4], self_box[5]);
+    if ((self_max.array() > self_min.array()).all())
+    {
+        objects.self_box = Eigen::AlignedBox3d(self_min, self_max);
+    }
     objects.min_score = declare_parameter<double>("objects.min_score", objects.min_score);
     objects.min_match = declare_parameter<double>("objects.min_match", objects.min_match);
     objects.position_tolerance =
@@ -469,7 +485,16 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
         latchedQos(),
         [this](const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& map) { onMap(map); });
     const double history_s = frame_history_s_;
-    still_frame_period_s_  = declare_parameter<double>("still_frame_period_s", 1.0);
+    still_view_rad_        = declare_parameter<double>("still_view_rad", still_view_rad_);
+    keyframe_rule_.min_turn_rad =
+        declare_parameter<double>("keyframe.min_turn_rad", keyframe_rule_.min_turn_rad);
+    keyframe_rule_.min_move_m =
+        declare_parameter<double>("keyframe.min_move_m", keyframe_rule_.min_move_m);
+    keyframe_rule_.period_s =
+        declare_parameter<double>("keyframe.period_s", keyframe_rule_.period_s);
+    keyframe_max_ = static_cast<std::size_t>(std::max<std::int64_t>(
+        1,
+        declare_parameter<int>("keyframe.max", static_cast<int>(keyframe_max_))));
     for (const std::string& name : declare_parameter<std::vector<std::string>>(
              "cameras",
              std::vector<std::string>{ "camera" }))
@@ -492,8 +517,10 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
             [this, &camera](sensor_msgs::msg::Image::ConstSharedPtr color) {
                 onColor(camera, std::move(color));
             });
-        camera.still_pub =
-            create_publisher<sensor_msgs::msg::Image>("~/" + name + "/still_image", sensorQos());
+        // Reliable and deep: a keyframe dropped is a view never segmented.
+        camera.still_pub = create_publisher<sensor_msgs::msg::Image>(
+            "~/" + name + "/still_image",
+            rclcpp::QoS(rclcpp::KeepLast(keyframe_max_)).reliable());
         camera.info_sub = create_subscription<sensor_msgs::msg::CameraInfo>(
             prefix + "depth/camera_info",
             sensorQos(),
@@ -597,7 +624,11 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
 
     integrate_timer_ =
         create_wall_timer(std::chrono::milliseconds(50), [this] { integratePending(); });
-    publish_timer_  = create_wall_timer(std::chrono::seconds(1), [this] { publishState(); });
+    publish_timer_  = create_wall_timer(std::chrono::seconds(1), [this] {
+        const auto started = std::chrono::steady_clock::now();
+        publishState();
+        state_timing_.add(std::chrono::steady_clock::now() - started);
+    });
     describe_timer_ = create_wall_timer(std::chrono::seconds(2), [this] { requestDescriptions(); });
     if (!world_dir_.empty() && autosave_period_s_ > 0.0)
     {
@@ -689,13 +720,14 @@ WorldModelNode::CameraFeed::CameraFeed(std::string feed_name, bool credits_cover
 
 void WorldModelNode::onColor(CameraFeed& camera, sensor_msgs::msg::Image::ConstSharedPtr color)
 {
-    // Only frames whose masks would be used, and only for a detector that asks for them.
-    const double stamp = seconds(color->header.stamp);
-    if (camera.still_pub->get_subscription_count() > 0 &&
-        stamp - camera.last_still >= still_frame_period_s_ && wasStill(stamp))
+    // Judged once its transforms are in (takeKeyframes), and only for a detector that reads them.
+    if (camera.still_pub->get_subscription_count() > 0)
     {
-        camera.last_still = stamp;
-        camera.still_pub->publish(*color);
+        camera.pending_color.push_back(color);
+        while (camera.pending_color.size() > 32)
+        {
+            camera.pending_color.pop_front();
+        }
     }
     camera.color_history.push(std::move(color));
 }
@@ -979,6 +1011,27 @@ bool WorldModelNode::wasStill(double stamp) const
            stillOver(motion_, stamp, settle_s_, still_linear_, still_angular_);
 }
 
+bool WorldModelNode::viewStill(const std::string& frame, double stamp) const
+{
+    if (!require_stillness_)
+    {
+        return true;
+    }
+    // The window's start, middle and end: a tilt still settling moves one of them.
+    std::array<Eigen::Isometry3d, 3> poses;
+    for (std::size_t i = 0; i < poses.size(); ++i)
+    {
+        const double at   = stamp - (settle_s_ * static_cast<double>(2 - i) / 2.0);
+        const auto   pose = mapFrom(frame, rclcpp::Time(static_cast<std::int64_t>(at * 1e9)));
+        if (!pose)
+        {
+            return false;
+        }
+        poses.at(i) = *pose;
+    }
+    return viewHeld(poses, still_view_rad_, still_linear_ * settle_s_);
+}
+
 std::optional<Eigen::Isometry3d>
 WorldModelNode::mapFrom(const std::string& frame, const builtin_interfaces::msg::Time& stamp) const
 {
@@ -1114,8 +1167,10 @@ void WorldModelNode::integratePending()
     const double horizon = now().seconds() - tf_wait_s_;
     if (pending_cloud_ != nullptr && seconds(pending_cloud_->header.stamp) <= horizon)
     {
+        const auto started = std::chrono::steady_clock::now();
         integrateCloud(*pending_cloud_);
         pending_cloud_.reset();
+        cloud_timing_.add(std::chrono::steady_clock::now() - started);
     }
     for (CameraFeed& camera : cameras_)
     {
@@ -1139,8 +1194,9 @@ void WorldModelNode::integratePending()
                 ++depth_tally_.moving;
                 continue;
             }
-            const auto pose = mapFrom(depth->header.frame_id, depth->header.stamp);
-            const auto view = depthView(*depth);
+            const auto started = std::chrono::steady_clock::now();
+            const auto pose    = mapFrom(depth->header.frame_id, depth->header.stamp);
+            const auto view    = depthView(*depth);
             if (!pose || !view)
             {
                 ++depth_tally_.no_pose;
@@ -1151,14 +1207,60 @@ void WorldModelNode::integratePending()
                 dirty_ = true;
             }
             ++depth_tally_.used;
+            depth_timing_.add(std::chrono::steady_clock::now() - started);
         }
+        takeKeyframes(camera, horizon);
         while (!camera.pending_masks.empty() &&
                seconds(camera.pending_masks.front()->header.stamp) <= horizon)
         {
             const auto masks = camera.pending_masks.front();
             camera.pending_masks.pop_front();
+            const auto started = std::chrono::steady_clock::now();
             integrateMasks(camera, *masks);
+            mask_timing_.add(std::chrono::steady_clock::now() - started);
         }
+    }
+}
+
+void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
+{
+    while (!camera.pending_color.empty() &&
+           seconds(camera.pending_color.front()->header.stamp) <= horizon)
+    {
+        const auto color = camera.pending_color.front();
+        camera.pending_color.pop_front();
+        const double stamp = seconds(color->header.stamp);
+        if (!wasStill(stamp) || !viewStill(color->header.frame_id, stamp))
+        {
+            continue;
+        }
+        const auto view = mapFrom(color->header.frame_id, color->header.stamp);
+        if (!view ||
+            !isNewView(camera.last_view, camera.last_keyframe_s, *view, stamp, keyframe_rule_))
+        {
+            continue;
+        }
+        const auto depth = camera.depth_history.at(stamp);
+        const auto pose =
+            depth ? mapFrom(depth->header.frame_id, depth->header.stamp) : std::nullopt;
+        if (!pose)
+        {
+            continue;  // The next frame of this view is tried instead.
+        }
+        camera.keyframes.push_back({ .stamp_s         = stamp,
+                                     .color           = color,
+                                     .depth           = depth,
+                                     .map_from_camera = *pose,
+                                     .map_from_base = mapFrom(base_frame_, color->header.stamp) });
+        while (camera.keyframes.size() > keyframe_max_)
+        {
+            camera.keyframes.pop_front();
+            ++mask_tally_.dropped;
+        }
+        camera.last_view       = view;
+        camera.last_keyframe_s = stamp;
+        ++keyframes_taken_;
+        camera.still_pub->publish(*color);
     }
 }
 
@@ -1182,19 +1284,40 @@ void WorldModelNode::integrateMasks(
     {
         return;
     }
-    const double stamp = seconds(masks.header.stamp);
-    if (!wasStill(stamp))
+    const double                            stamp = seconds(masks.header.stamp);
+    sensor_msgs::msg::Image::ConstSharedPtr depth;
+    sensor_msgs::msg::Image::ConstSharedPtr color;
+    std::optional<Eigen::Isometry3d>        pose;
+    std::optional<Eigen::Isometry3d>        base;
+    // A keyframe's masks use the depth and poses kept with it, however late they come back.
+    const auto keyframe = std::ranges::find_if(camera.keyframes, [stamp](const Keyframe& kept) {
+        return std::abs(kept.stamp_s - stamp) < 1e-4;
+    });
+    if (keyframe != camera.keyframes.end())
     {
-        ++mask_tally_.moving;
-        return;  // Masks cut from a frame taken mid-turn would land the objects out of place.
+        depth = keyframe->depth;
+        color = keyframe->color;
+        pose  = keyframe->map_from_camera;
+        base  = keyframe->map_from_base;
+        camera.keyframes.erase(keyframe);
     }
-    const auto depth = camera.depth_history.at(stamp);
-    if (depth == nullptr)
+    else
     {
-        ++mask_tally_.no_depth;
-        return;
+        if (!wasStill(stamp))
+        {
+            ++mask_tally_.moving;
+            return;  // Masks cut from a frame taken mid-turn would land the objects out of place.
+        }
+        depth = camera.depth_history.at(stamp);
+        if (depth == nullptr)
+        {
+            ++mask_tally_.no_depth;
+            return;
+        }
+        pose  = mapFrom(depth->header.frame_id, depth->header.stamp);
+        base  = mapFrom(base_frame_, masks.header.stamp);
+        color = camera.color_history.at(stamp);
     }
-    const auto pose = mapFrom(depth->header.frame_id, depth->header.stamp);
     const auto view = depthView(*depth);
     if (!pose || !view || masks.image_width != depth->width || masks.image_height != depth->height)
     {
@@ -1223,7 +1346,11 @@ void WorldModelNode::integrateMasks(
         input.embedding = instance.embedding;
         inputs.push_back(std::move(input));
     }
-    const FrameInput               frame{ stamp, *view, *camera.intrinsics, *pose };
+    const FrameInput               frame{ .stamp           = stamp,
+                                          .depth           = *view,
+                                          .intrinsics      = *camera.intrinsics,
+                                          .map_from_camera = *pose,
+                                          .base_from_map = base ? std::optional(base->inverse()) : std::nullopt };
     const std::vector<MaskOutcome> outcomes = objects_.integrate(inputs, frame);
     dirty_                                  = true;
     for (const std::string& label : objects_.takeDropped())
@@ -1231,7 +1358,6 @@ void WorldModelNode::integrateMasks(
         RCLCPP_INFO(get_logger(), "dropped a '%s' nothing confirmed", label.c_str());
     }
 
-    const auto color = camera.color_history.at(stamp);
     for (std::size_t slot = 0; slot < outcomes.size(); ++slot)
     {
         if (outcomes[slot].best_view && color != nullptr)
@@ -1715,8 +1841,9 @@ void WorldModelNode::onNextViewpoint(
     RCLCPP_INFO(
         get_logger(),
         "viewpoint %u at (%.2f, %.2f), %zu headings, gain %.0f, cost %.1f s, planned in %.0f ms, "
-        "%.1f m2 mapped; mask frames since: %d used, %d moving, %d without depth, %d without pose, "
-        "%d dropped",
+        "%.1f m2 mapped; since the last: %d keyframes; mask frames %d used, %d moving, %d without "
+        "depth, %d without pose, %d dropped; work ms mean/max (count): depth %.1f/%.1f (%d), "
+        "masks %.1f/%.1f (%d), cloud %.1f/%.1f (%d), state %.1f/%.1f (%d)",
         viewpoint.id,
         viewpoint.x,
         viewpoint.y,
@@ -1725,14 +1852,32 @@ void WorldModelNode::onNextViewpoint(
         viewpoint.cost,
         took_ms,
         cv::countNonZero(cells_ != kUnknown) * geometry_.resolution * geometry_.resolution,
+        keyframes_taken_,
         mask_tally_.used,
         mask_tally_.moving,
         mask_tally_.no_depth,
         mask_tally_.no_pose,
-        mask_tally_.dropped);
-    mask_tally_   = {};
-    depth_tally_  = {};
-    predicted_on_ = geometry_;
+        mask_tally_.dropped,
+        depth_timing_.meanMs(),
+        depth_timing_.max_ms,
+        depth_timing_.count,
+        mask_timing_.meanMs(),
+        mask_timing_.max_ms,
+        mask_timing_.count,
+        cloud_timing_.meanMs(),
+        cloud_timing_.max_ms,
+        cloud_timing_.count,
+        state_timing_.meanMs(),
+        state_timing_.max_ms,
+        state_timing_.count);
+    mask_tally_      = {};
+    depth_tally_     = {};
+    keyframes_taken_ = 0;
+    depth_timing_    = {};
+    mask_timing_     = {};
+    cloud_timing_    = {};
+    state_timing_    = {};
+    predicted_on_    = geometry_;
     visits_.push_back({ viewpoint.x, viewpoint.y, viewpoint.id, look.has_value(), std::nullopt });
 }
 
