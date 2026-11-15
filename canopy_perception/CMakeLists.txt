@@ -73,6 +73,7 @@ if(BUILD_TESTING)
   add_launch_test(test/test_detector.launch.py TARGET test_detector TIMEOUT 240)
   add_launch_test(test/test_segment_service.launch.py TARGET test_segment_service TIMEOUT 120)
   add_launch_test(test/test_segmenter.launch.py TARGET test_segmenter TIMEOUT 120)
+  add_launch_test(test/test_keyframe_queue.launch.py TARGET test_keyframe_queue TIMEOUT 120)
 
   # launch_testing's pytest plugins would import the launch test beside it, and fail to.
   find_package(ament_cmake_pytest REQUIRED)

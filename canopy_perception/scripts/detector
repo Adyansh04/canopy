@@ -8,11 +8,14 @@ and `ros2 param set /detector phrases "['red block', 'blue sphere']"` is what th
 and the instruction grounder write.
 """
 
+from collections import deque
+
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image
+from std_msgs.msg import UInt32
 
 from canopy_msgs.msg import InstanceMaskArray
 from canopy_perception.host_clients import VisionClient, image_to_array, masks_from_reply
@@ -21,13 +24,29 @@ from canopy_perception.instances import instances_from_segments, masked_crop, su
 # Reliable: masks are small and slow, and a dropped one is seconds blind.
 MASK_QOS = 2
 
-# Best effort to match the relay. Depth 1, because the segment call blocks the only thread and a
-# deeper queue would hand the next tick its oldest frame.
-IMAGE_QOS = QoSProfile(
+# A live stream: best effort to match the relay, depth 1, the newest frame is the one to ask about.
+STREAM_QOS = QoSProfile(
     history=HistoryPolicy.KEEP_LAST,
     depth=1,
     reliability=ReliabilityPolicy.BEST_EFFORT,
     durability=DurabilityPolicy.VOLATILE,
+)
+
+# The world model's keyframes: reliable and deep, each view asked about in turn however slow the
+# model, while the robot walks on.
+KEYFRAME_QOS = QoSProfile(
+    history=HistoryPolicy.KEEP_LAST,
+    depth=64,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.VOLATILE,
+)
+
+# How many frames wait or are being segmented, latched: a tree waits for 0 before it saves.
+QUEUE_QOS = QoSProfile(
+    history=HistoryPolicy.KEEP_LAST,
+    depth=1,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.TRANSIENT_LOCAL,
 )
 
 
@@ -46,18 +65,23 @@ class Detector(Node):
             # Typed: rclpy reads a bare [] as BYTE_ARRAY and then refuses every STRING_ARRAY.
             self.declare_parameter("phrases", rclpy.Parameter.Type.STRING_ARRAY)
 
-        self._image = None
-        self._asked = None
         self._publisher = self.create_publisher(InstanceMaskArray, "~/instance_masks", MASK_QOS)
-        # The world model's frames from a still base, which are all its masks are used from: for a
-        # model too slow to spend on the rest.
-        still = bool(self._param("still_frames", False))
-        source = "still_image" if still else "color/image_raw"
-        self.create_subscription(Image, source, self._on_image, IMAGE_QOS)
+        # The world model's keyframes, which are all its masks are used from, queue up oldest
+        # first: every view is segmented, however long the model takes. A live stream keeps its
+        # newest frame only.
+        self._still = bool(self._param("still_frames", False))
+        source = "still_image" if self._still else "color/image_raw"
+        self._queue = deque(maxlen=int(self._param("max_queue", 64)) if self._still else 1)
+        self.create_subscription(
+            Image, source, self._on_image, KEYFRAME_QOS if self._still else STREAM_QOS
+        )
+        self._segmenting = False
+        self._queue_pub = self.create_publisher(UInt32, "~/queue", QUEUE_QOS)
+        self._reported = None
+        self._report_queue()
 
         # A service in place of the server's segment call; the server is then asked only to embed.
         self._segment_service = str(self._param("segment_service", ""))
-        self._segmenting = False
         if self._segment_service:
             # Imported here: only a workspace with sam3_inference has the type.
             from sam3_inference_msgs.srv import SegmentObjects
@@ -68,7 +92,10 @@ class Detector(Node):
         if not self._segment_service or self._embed:
             self._client = VisionClient(self._address, int(self._param("zmq_timeout_ms", 20000)))
             self._handshake()
-        self.create_timer(1.0 / max(rate_hz, 0.01), self._tick)
+        # A keyframe queue is worked off as fast as the model answers; a stream at detect_rate_hz.
+        self.create_timer(
+            1.0 / (max(rate_hz, 20.0) if self._still else max(rate_hz, 0.01)), self._tick
+        )
 
     def _param(self, name, default):
         # get_parameter_or: a type-only declaration stays unset until written, and get_parameter
@@ -89,7 +116,20 @@ class Detector(Node):
         )
 
     def _on_image(self, msg):
-        self._image = msg
+        if self._still and len(self._queue) == self._queue.maxlen:
+            self.get_logger().warning(
+                f"keyframe queue full ({self._queue.maxlen}): the oldest view is dropped",
+                throttle_duration_sec=5.0,
+            )
+        self._queue.append(msg)
+        self._report_queue()
+
+    def _report_queue(self):
+        """Publish how many frames wait or are being segmented, when that changes."""
+        waiting = len(self._queue) + int(self._segmenting)
+        if waiting != self._reported:
+            self._reported = waiting
+            self._queue_pub.publish(UInt32(data=waiting))
 
     def _phrases(self):
         """(name, phrase) pairs, one per distinct phrase, in the order they were asked for.
@@ -114,10 +154,11 @@ class Detector(Node):
 
     def _tick(self):
         pairs = self._phrases()
-        image = self._image
-        # A call that overran the period runs this timer again before the next frame arrives.
-        if not pairs or image is None or image.header.stamp == self._asked:
+        # One question at a time: a service's answer comes back through the executor.
+        if not pairs or not self._queue or self._segmenting:
             return
+        image = self._queue.popleft()
+        self._report_queue()
         phrases = [phrase for _, phrase in pairs]
         names = {phrase: name for name, phrase in pairs}
         age = (
@@ -125,7 +166,7 @@ class Detector(Node):
         ).nanoseconds / 1e9
         if age > self._max_image_age_s:
             self.get_logger().warning(
-                f"the newest camera frame is {age:.1f} s old; not asking about it",
+                f"a camera frame is {age:.1f} s old; not asking about it",
                 throttle_duration_sec=5.0,
             )
             return
@@ -147,28 +188,28 @@ class Detector(Node):
         except (RuntimeError, ValueError) as error:
             self.get_logger().warning(str(error), throttle_duration_sec=5.0)
             return
-        self._asked = image.header.stamp
         self._publish(image, reply, names)
 
     def _ask_service(self, image, phrases, names):
-        # One question at a time: the answer comes back through the executor, not this call.
-        if self._segmenting:
-            return
         if not self._segmenter.service_is_ready():
             self.get_logger().warning(
                 f"no segmentation service at {self._segment_service}; is sam3_inference running?",
                 throttle_duration_sec=5.0,
             )
+            # Asked about once the service is up: a keyframe is not lost to a late start.
+            self._queue.appendleft(image)
+            self._report_queue()
             return
         request = self._segment_request(image=image, prompts=phrases, min_score=self._box_threshold)
         self._segmenting = True
-        self._asked = image.header.stamp
+        self._report_queue()
         self._segmenter.call_async(request).add_done_callback(
             lambda future: self._on_segmented(image, names, future)
         )
 
     def _on_segmented(self, image, names, future):
         self._segmenting = False
+        self._report_queue()
         result = future.result()
         if result is None or not result.success:
             self.get_logger().warning(
@@ -191,6 +232,8 @@ class Detector(Node):
                 for instance, embedding in zip(instances, embedded["embeddings"], strict=True):
                     instance["embedding"] = embedding
         self._publish(image, reply, names)
+        # The next keyframe straight away, not at the next tick.
+        self._tick()
 
     def close(self):
         if self._client is not None:
