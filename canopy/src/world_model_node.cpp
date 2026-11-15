@@ -1235,8 +1235,7 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
             continue;
         }
         const auto view = mapFrom(color->header.frame_id, color->header.stamp);
-        if (!view ||
-            !isNewView(camera.last_view, camera.last_keyframe_s, *view, stamp, keyframe_rule_))
+        if (!view || !isNewView(camera.recent_views, *view, stamp, keyframe_rule_))
         {
             continue;
         }
@@ -1257,8 +1256,11 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
             camera.keyframes.pop_front();
             ++mask_tally_.dropped;
         }
-        camera.last_view       = view;
-        camera.last_keyframe_s = stamp;
+        camera.recent_views.push_back({ .pose = *view, .stamp_s = stamp });
+        if (camera.recent_views.size() > 16)
+        {
+            camera.recent_views.erase(camera.recent_views.begin());
+        }
         ++keyframes_taken_;
         camera.still_pub->publish(*color);
     }

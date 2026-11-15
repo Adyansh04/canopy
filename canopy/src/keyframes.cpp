@@ -30,16 +30,14 @@ bool viewHeld(std::span<const Eigen::Isometry3d> poses, double max_turn_rad, dou
 }
 
 bool isNewView(
-    const std::optional<Eigen::Isometry3d>& last_view, double last_s, const Eigen::Isometry3d& view,
-    double stamp_s, const KeyframeRule& rule)
+    std::span<const KeptView> recent, const Eigen::Isometry3d& view, double stamp_s,
+    const KeyframeRule& rule)
 {
-    if (!last_view)
-    {
-        return true;
-    }
-    const ViewChange change = viewChange(*last_view, view);
-    return change.turn_rad >= rule.min_turn_rad || change.move_m >= rule.min_move_m ||
-           stamp_s - last_s >= rule.period_s;
+    return std::ranges::none_of(recent, [&](const KeptView& kept) {
+        const ViewChange change = viewChange(kept.pose, view);
+        return change.turn_rad < rule.min_turn_rad && change.move_m < rule.min_move_m &&
+               stamp_s - kept.stamp_s < rule.period_s;
+    });
 }
 
 }  // namespace canopy

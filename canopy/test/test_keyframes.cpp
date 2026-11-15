@@ -57,14 +57,24 @@ TEST(Keyframes, ViewHeldOnlyWhenEveryPoseIsNearTheLast)
 
 TEST(Keyframes, NewViewOnFirstTurnMoveOrAge)
 {
-    const KeyframeRule      rule;  // 10 deg, 0.3 m, 20 s
-    const Eigen::Isometry3d last = camera(0, 0, 0);
-    EXPECT_TRUE(isNewView(std::nullopt, 0.0, last, 5.0, rule));
-    EXPECT_FALSE(isNewView(last, 5.0, camera(0.1, 0, 5 * kDeg), 6.0, rule));
-    EXPECT_TRUE(isNewView(last, 5.0, camera(0, 0, 12 * kDeg), 6.0, rule));
-    EXPECT_TRUE(isNewView(last, 5.0, camera(0, 0, 0, 17 * kDeg), 6.0, rule));  // look down
-    EXPECT_TRUE(isNewView(last, 5.0, camera(0.4, 0, 0), 6.0, rule));
-    EXPECT_TRUE(isNewView(last, 5.0, last, 25.0, rule));
+    const KeyframeRule          rule;  // 10 deg, 0.3 m, 20 s
+    const Eigen::Isometry3d     level = camera(0, 0, 0);
+    const std::vector<KeptView> kept{ { .pose = level, .stamp_s = 5.0 } };
+    EXPECT_TRUE(isNewView({}, level, 5.0, rule));
+    EXPECT_FALSE(isNewView(kept, camera(0.1, 0, 5 * kDeg), 6.0, rule));
+    EXPECT_TRUE(isNewView(kept, camera(0, 0, 12 * kDeg), 6.0, rule));
+    EXPECT_TRUE(isNewView(kept, camera(0, 0, 0, 17 * kDeg), 6.0, rule));  // look down
+    EXPECT_TRUE(isNewView(kept, camera(0.4, 0, 0), 6.0, rule));
+    EXPECT_TRUE(isNewView(kept, level, 25.0, rule));
+}
+
+TEST(Keyframes, LookingUpAndBackGivesTheLevelViewOnce)
+{
+    const KeyframeRule          rule;
+    const std::vector<KeptView> kept{ { .pose = camera(0, 0, 0), .stamp_s = 5.0 },
+                                      { .pose = camera(0, 0, 0, -17 * kDeg), .stamp_s = 7.0 } };
+    EXPECT_FALSE(isNewView(kept, camera(0, 0, 0.01), 9.0, rule));
+    EXPECT_TRUE(isNewView(kept, camera(0, 0, 0, 17 * kDeg), 9.0, rule));
 }
 
 }  // namespace

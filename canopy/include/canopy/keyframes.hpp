@@ -53,19 +53,28 @@ struct KeyframeRule
 [[nodiscard]] bool
 viewHeld(std::span<const Eigen::Isometry3d> poses, double max_turn_rad, double max_move_m);
 
+/// A keyframe's view: where its camera was, and when.
+struct KeptView
+{
+    Eigen::Isometry3d pose    = Eigen::Isometry3d::Identity();
+    double            stamp_s = 0.0;  ///< s.
+};
+
 /**
- * @brief Whether a still frame is a keyframe.
+ * @brief Whether a still frame is a keyframe: a view none of the recent keyframes gave.
  *
- * @param[in] last_view  The last keyframe's camera pose, none before the first.
- * @param[in] last_s     The last keyframe's stamp, s.
- * @param[in] view       This frame's camera pose, in the same frame as @p last_view.
- * @param[in] stamp_s    This frame's stamp, s.
- * @param[in] rule       When a view is new.
- * @return True for the first frame, a new view, or a view not given for @p rule.period_s.
+ * Looking up and back down gives the level view once, not twice.
+ *
+ * @param[in] recent  The camera's keyframes, any order; those older than @p rule.period_s count
+ *                    as not given.
+ * @param[in] view    This frame's camera pose, in the same frame as the kept ones.
+ * @param[in] stamp_s This frame's stamp, s.
+ * @param[in] rule    When a view is new.
+ * @return True when no recent keyframe is within both of the rule's limits of @p view.
  */
 [[nodiscard]] bool isNewView(
-    const std::optional<Eigen::Isometry3d>& last_view, double last_s, const Eigen::Isometry3d& view,
-    double stamp_s, const KeyframeRule& rule);
+    std::span<const KeptView> recent, const Eigen::Isometry3d& view, double stamp_s,
+    const KeyframeRule& rule);
 
 }  // namespace canopy
 

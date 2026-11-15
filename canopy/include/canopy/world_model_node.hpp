@@ -111,9 +111,8 @@ private:
         // Colour frames waiting for their transforms before the keyframe rules judge them.
         std::deque<sensor_msgs::msg::Image::ConstSharedPtr> pending_color;
         // Keyframes given to the detector whose masks have not come back, oldest first.
-        std::deque<Keyframe>             keyframes;
-        std::optional<Eigen::Isometry3d> last_view;  // The newest keyframe's camera in the map.
-        double                           last_keyframe_s = 0.0;
+        std::deque<Keyframe>  keyframes;
+        std::vector<KeptView> recent_views;  // The newest keyframes' cameras in the map.
     };
 
     struct RoomState
