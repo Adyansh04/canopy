@@ -178,6 +178,11 @@ constexpr std::size_t kNumberedVisits = 5;
 constexpr double kTrailSpacing = 0.1;
 /// Widest standoff an approach request may ask for, m.
 constexpr double kMaxStandoff = 10.0;
+/// Glimpses seen from this near a second look's spot share its stop, m: where the robot stood
+/// for one keyframe stands within Nav2's goal tolerance and a turn's drift of the next.
+constexpr double kSameSpot = 0.3;
+/// Glimpses this close in bearing share a heading at that stop, rad (20 deg): one view holds both.
+constexpr double kSameHeading = 0.35;
 
 }  // namespace
 
@@ -1923,15 +1928,40 @@ std::optional<Viewpoint> WorldModelNode::secondLook(const Pose2D& robot)
     {
         return std::nullopt;
     }
-    looked_again_.insert(best->id);
-    const Eigen::Vector2d to = best->box_centre - best->seen_from;
+    // One stop for every glimpse seen from about there, one heading per direction: a stop's
+    // cameras glimpse several things at once, and the pieces of one object lie the same way.
+    const Eigen::Vector2d spot = best->seen_from;
+    Viewpoint             view = planner_.glance(spot.x(), spot.y(), 0.0);
+    view.headings.clear();
+    int looks = 0;
+    for (const MappedObject* object : objects_.glimpses())
+    {
+        if (looked_again_.contains(object->id) ||
+            stamp - object->first_seen > objects_.params().confirm_s ||
+            (object->seen_from - spot).norm() > kSameSpot)
+        {
+            continue;
+        }
+        looked_again_.insert(object->id);
+        ++looks;
+        const Eigen::Vector2d to      = object->box_centre - spot;
+        const double          heading = std::atan2(to.y(), to.x());
+        if (std::ranges::none_of(view.headings, [heading](double other) {
+                return std::abs(std::remainder(heading - other, 2.0 * std::numbers::pi)) <
+                       kSameHeading;
+            }))
+        {
+            view.headings.push_back(heading);
+        }
+    }
     RCLCPP_INFO(
         get_logger(),
-        "second look at a '%s' seen once, from (%.2f, %.2f)",
-        best->label().c_str(),
-        best->seen_from.x(),
-        best->seen_from.y());
-    return planner_.glance(best->seen_from.x(), best->seen_from.y(), std::atan2(to.y(), to.x()));
+        "second look at %d glimpses seen from (%.2f, %.2f), %zu headings",
+        looks,
+        spot.x(),
+        spot.y(),
+        view.headings.size());
+    return view;
 }
 
 void WorldModelNode::onReportViewpoint(

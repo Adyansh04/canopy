@@ -227,8 +227,9 @@ private:
         const MappedObject& object, const sensor_msgs::msg::Image& color, const MaskInput& mask);
     /// Keeps the newest colour frame as a view of the room the robot stands in.
     void storeRoomView();
-    /// Back to where the base stood when the nearest glimpse was seen, facing it, while a sighting
-    /// still confirms it and the spot is standable and reachable.
+    /// Back to where the base stood when the nearest glimpse was seen, while a sighting still
+    /// confirms it and the spot is standable and reachable, facing it and every other glimpse seen
+    /// from about there.
     [[nodiscard]] std::optional<Viewpoint> secondLook(const Pose2D& robot);
 
     // Parameters.
