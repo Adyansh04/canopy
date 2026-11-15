@@ -42,6 +42,9 @@ struct RoomSegmentationParams
     double corridor_width    = 2.4;    ///< Narrower strips of a region can be corridors, m.
     double corridor_aspect   = 3.5;    ///< Least length over width for a strip to be one.
     double min_corridor_area = 4.0;    ///< m^2.
+    /// Divide the free space into rooms. Off, it is one room: a site hall, which columns and
+    /// stacked material would cut into rooms nobody means.
+    bool split = true;
 };
 
 /// Where one region touches another.

@@ -420,6 +420,7 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
         declare_parameter<double>("rooms.max_pinch_ratio", segmentation_params_.max_pinch_ratio);
     segmentation_params_.min_room_area =
         declare_parameter<double>("rooms.min_room_area", segmentation_params_.min_room_area);
+    segmentation_params_.split = declare_parameter<bool>("rooms.split", segmentation_params_.split);
 
     approach_params_.robot_radius = planner.robot_radius;
     approach_params_.standoff =

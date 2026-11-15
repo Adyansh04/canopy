@@ -24,6 +24,8 @@ tested on its own. The node only wires it to topics and services.
   - so is any blob standing clear of the walls with nothing above it.
 - Corridors too narrow for a 2.4 m disc are split off as their own rooms.
 - A room keeps its id (`R3`) when SLAM redraws the map.
+- `rooms.split: false` makes the whole free space one room, for a site hall that columns and
+  stacked material would otherwise cut into rooms.
 - A room's type comes from the objects in it (a bed makes a bedroom), or from the describer when
   they leave it in doubt, until more of them settle on another type. A long, narrow room is a
   hallway whatever stands in it.

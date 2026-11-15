@@ -257,6 +257,9 @@
       max_furniture_depth: 1.2
 
     rooms:
+      # Divide the free space into rooms; false makes it one room (a site hall, where columns and
+      # stacks would cut rooms nobody means).
+      split: true
       min_persistence: 0.15
       # A room is somewhere at least 1.6 m across; the pocket behind a sofa is not one.
       min_peak: 0.80
