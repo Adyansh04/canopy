@@ -1919,11 +1919,22 @@ std::optional<Viewpoint> WorldModelNode::secondLook(const Pose2D& robot)
         }
         const double distance =
             std::hypot(object->seen_from.x() - robot.x, object->seen_from.y() - robot.y);
-        if (distance <= best_distance && standable(object->seen_from))
+        if (distance > best_distance)
         {
-            best          = object;
-            best_distance = distance;
+            continue;
         }
+        if (!standable(object->seen_from))
+        {
+            // Never looked at again, a glimpse is dropped at confirm_s: say why it was passed over.
+            RCLCPP_INFO(
+                get_logger(),
+                "No second look at object %d: where it was seen from is no longer a "
+                "place to stand",
+                object->id);
+            continue;
+        }
+        best          = object;
+        best_distance = distance;
     }
     if (best == nullptr)
     {
