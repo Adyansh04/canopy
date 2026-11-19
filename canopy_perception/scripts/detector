@@ -82,6 +82,8 @@ class Detector(Node):
             Image, source, self._on_image, KEYFRAME_QOS if self._still else STREAM_QOS
         )
         self._segmenting = False
+        # Keyframes already given their one retry, by stamp and frame.
+        self._retried = set()
         self._queue_pub = self.create_publisher(UInt32, "~/queue", QUEUE_QOS)
         self._reported = None
         self._report_queue()
@@ -163,8 +165,9 @@ class Detector(Node):
         # One question at a time: a service's answer comes back through the executor.
         if not pairs or not self._queue or self._segmenting:
             return
+        # In flight from here, so the queue's count never reads 0 while a frame is worked on.
+        self._segmenting = True
         image = self._queue.popleft()
-        self._report_queue()
         phrases = [phrase for _, phrase in pairs]
         names = {phrase: name for name, phrase in pairs}
         age = (
@@ -175,6 +178,7 @@ class Detector(Node):
                 f"a camera frame is {age:.1f} s old; not asking about it",
                 throttle_duration_sec=5.0,
             )
+            self._done()
             return
 
         if self._segment_service:
@@ -193,8 +197,35 @@ class Detector(Node):
             )
         except (RuntimeError, ValueError) as error:
             self.get_logger().warning(str(error), throttle_duration_sec=5.0)
+            self._retry(image)
             return
-        self._publish(image, reply, names)
+        else:
+            self._publish(image, reply, names)
+        finally:
+            self._done()
+
+    def _done(self):
+        """The frame in flight is answered or given up on."""
+        self._segmenting = False
+        self._report_queue()
+
+    def _retry(self, image):
+        """Queue a keyframe whose segmentation failed once more, first.
+
+        Its view is the world model's only one from there for a while (a keyframe is not taken
+        again from the same spot), so one error must not lose it. A live stream has newer frames.
+        """
+        key = (image.header.stamp.sec, image.header.stamp.nanosec, image.header.frame_id)
+        if not self._still or key in self._retried:
+            if self._still:
+                self.get_logger().warning(
+                    "a keyframe failed twice; its view goes unsegmented", throttle_duration_sec=5.0
+                )
+            return
+        if len(self._retried) > 1024:
+            self._retried.clear()
+        self._retried.add(key)
+        self._queue.appendleft(image)
 
     def _ask_service(self, image, phrases, names):
         if not self._segmenter.service_is_ready():
@@ -204,28 +235,37 @@ class Detector(Node):
             )
             # Asked about once the service is up: a keyframe is not lost to a late start.
             self._queue.appendleft(image)
-            self._report_queue()
+            self._done()
             return
         request = self._segment_request(image=image, prompts=phrases, min_score=self._box_threshold)
-        self._segmenting = True
         self._report_queue()
         self._segmenter.call_async(request).add_done_callback(
             lambda future: self._on_segmented(image, names, future)
         )
 
     def _on_segmented(self, image, names, future):
-        self._segmenting = False
-        self._report_queue()
-        result = future.result()
+        try:
+            self._segmented(image, names, future)
+        finally:
+            self._done()
+        # The next keyframe straight away, not at the next tick; a stream keeps detect_rate_hz.
+        if self._still:
+            self._tick()
+
+    def _segmented(self, image, names, future):
+        try:
+            result = future.result()
+        except Exception as error:  # noqa: BLE001 - any failure of the call is a lost answer
+            result, why = None, str(error)
+        else:
+            why = result.message if result is not None else "no answer"
         if result is None or not result.success:
             self.get_logger().warning(
-                f"{self._segment_service} refused: {result.message if result else 'no answer'}",
-                throttle_duration_sec=5.0,
+                f"{self._segment_service} refused: {why}", throttle_duration_sec=5.0
             )
+            self._retry(image)
             return
         instances = suppress_duplicates(instances_from_segments(result.segments))
-        if self._overlay.get_subscription_count() > 0:
-            self._overlay.publish(overlay(image, instances))
         reply = {"model": "sam3.1", "instances": instances}
         if self._embed and instances:
             frame = image_to_array(image)
@@ -240,8 +280,12 @@ class Detector(Node):
                 for instance, embedding in zip(instances, embedded["embeddings"], strict=True):
                     instance["embedding"] = embedding
         self._publish(image, reply, names)
-        # The next keyframe straight away, not at the next tick.
-        self._tick()
+        # Drawn after the masks are out: a picture for a person must not cost the world model.
+        if self._overlay.get_subscription_count() > 0:
+            try:
+                self._overlay.publish(overlay(image, instances))
+            except (ValueError, KeyError, IndexError) as error:
+                self.get_logger().warning(f"overlay not drawn: {error}", throttle_duration_sec=5.0)
 
     def close(self):
         if self._client is not None:
