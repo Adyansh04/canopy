@@ -67,6 +67,12 @@
       # closures move walls a cell or two, and the credit stayed on the old cells (run 45).
       face_redraw_reach: 0.1
 
+    # A keep-out mask (nav_msgs/OccupancyGrid, latched, cells at 100 kept out), such as a site's
+    # boundary laid for Nav2's keepout filter: frontiers, the camera pass's viewpoints and the
+    # approach poses are planned only where it leaves the robot free. The world model itself (rooms,
+    # coverage seen, objects) is the map's. Empty: none.
+    planning:
+      keepout_mask_topic: ""
     planner:
       # Nav2's footprint radius; standing poses keep this plus the margin from obstacles. The margin
       # is wide because Nav2 stops up to 0.5 m short, and a stop beside a low coffee table the

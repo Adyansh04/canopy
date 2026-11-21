@@ -490,6 +490,19 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
         "map",
         latchedQos(),
         [this](const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& map) { onMap(map); });
+    // A site's boundary and keep-out zones as Nav2's keepout filter reads them: exploration and
+    // the camera pass then plan only where the robot may go. Empty: off.
+    const auto keepout_topic = declare_parameter<std::string>("planning.keepout_mask_topic", "");
+    if (!keepout_topic.empty())
+    {
+        keepout_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
+            keepout_topic,
+            latchedQos(),
+            [this](const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& mask) {
+                keepout_mask_ = mask;
+                updatePlanCells();
+            });
+    }
     const double history_s = frame_history_s_;
     still_view_rad_        = declare_parameter<double>("still_view_rad", still_view_rad_);
     keyframe_rule_.min_turn_rad =
@@ -704,7 +717,7 @@ void WorldModelNode::onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& m
     }
     cells_    = std::move(cells);
     geometry_ = geometry;
-    coverage_.setMap(cells_, geometry_);
+    updatePlanCells();
     coverage_.setSurfaces(objects_.surfaces());
     map_changed_ = true;
     applyRestore();
@@ -712,6 +725,30 @@ void WorldModelNode::onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& m
     {
         resegment();
     }
+}
+
+void WorldModelNode::updatePlanCells()
+{
+    if (cells_.empty())
+    {
+        return;
+    }
+    if (keepout_mask_ == nullptr)
+    {
+        plan_cells_ = cells_;
+    }
+    else
+    {
+        const auto&        info = keepout_mask_->info;
+        const GridGeometry mask_geometry{ info.resolution,
+                                          info.origin.position.x,
+                                          info.origin.position.y,
+                                          static_cast<int>(info.width),
+                                          static_cast<int>(info.height) };
+        // 100 is Nav2's occupied, which its keepout filter makes lethal.
+        plan_cells_ = maskedOut(cells_, geometry_, keepout_mask_->data, mask_geometry, 100);
+    }
+    coverage_.setMap(plan_cells_, geometry_);
 }
 
 WorldModelNode::CameraFeed::CameraFeed(std::string feed_name, bool credits_coverage, double history_s)
@@ -1774,13 +1811,14 @@ void WorldModelNode::onNextViewpoint(
     const auto               started = std::chrono::steady_clock::now();
     std::optional<Viewpoint> look    = frontier ? std::nullopt : secondLook(*robot);
     Plan                     plan    = look ? Plan{ PlanStatus::kViewpoint, std::move(*look), {} } :
-                                       frontier ? planner_.nextFrontier(cells_, geometry_, *robot) :
+                                       frontier ? planner_.nextFrontier(plan_cells_, geometry_, *robot) :
                                                   planner_.nextCoverage(coverage_, room_labels_, *robot);
     // The frontier pass leaves corners of the map too small to walk to, behind a wardrobe or in a
     // notch of a room, and the camera pass maps most of them on its way: the rest get a look.
     if (!frontier && plan.status == PlanStatus::kDone)
     {
-        Plan pocket = planner_.nextPocketLook(cells_, floorPlan() != kUnknown, geometry_, *robot);
+        Plan pocket =
+            planner_.nextPocketLook(plan_cells_, floorPlan() != kUnknown, geometry_, *robot);
         if (pocket.status == PlanStatus::kViewpoint)
         {
             RCLCPP_INFO(
@@ -1900,7 +1938,7 @@ std::optional<Viewpoint> WorldModelNode::secondLook(const Pose2D& robot)
     const auto standable = [&](const Eigen::Vector2d& spot) {
         if (!prepared)
         {
-            planner_.prepare(cells_, geometry_, robot);
+            planner_.prepare(plan_cells_, geometry_, robot);
             prepared = true;
         }
         const CellIndex at = geometry_.toCell(spot.x(), spot.y());
@@ -2248,7 +2286,7 @@ void WorldModelNode::onGetApproachPose(
         response->message = cells_.empty() ? "no map yet" : "no robot pose on TF yet";
         return;
     }
-    planner_.prepare(cells_, geometry_, *robot);
+    planner_.prepare(plan_cells_, geometry_, *robot);
 
     Footprint   footprint;
     std::string target_id;

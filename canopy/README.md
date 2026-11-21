@@ -87,6 +87,7 @@ Along the way:
 | Sub | `cloud` | `sensor_msgs/PointCloud2` from a LiDAR, for the walls-only map |
 | Sub | `odom` | `nav_msgs/Odometry`, to tell when the robot stands still |
 | Sub | `descriptions` | `canopy_msgs/Description` from canopy_perception's `object_describer` |
+| Sub | `planning.keepout_mask_topic` | `nav_msgs/OccupancyGrid` (latched), optional: a keep-out mask as Nav2's keepout filter reads it (100 kept out); exploration and the camera pass plan only where it leaves the robot free |
 | Pub | `~/rooms` | `canopy_msgs/RoomArray` (latched): outline, doorways, type, coverage |
 | Pub | `~/objects` | `canopy_msgs/WorldObjectArray` (latched) |
 | Pub | `~/coverage` | `nav_msgs/OccupancyGrid` for RViz: 90 still to see, 99 written off |

@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <opencv2/core.hpp>
+#include <span>
 #include <vector>
 
 namespace canopy
@@ -187,6 +188,24 @@ struct PlanGaps
  * @param occupied_above Values at or above this are occupied; between the two is unknown.
  * @return A CV_8U image of Cell values, height rows by width columns.
  */
+/**
+ * @brief A copy of @p cells with every cell a keep-out mask holds marked occupied.
+ *
+ * The mask may lie on another grid than the cells (a map that grew since it was laid): each cell
+ * takes the mask's value at its centre, and a cell off the mask is left as it is.
+ *
+ * @param cells         Cell values (classifyOccupancy()), @p geometry's size.
+ * @param geometry      The cells' grid.
+ * @param mask          The mask's values, row major from @p mask_geometry's origin.
+ * @param mask_geometry The mask's grid.
+ * @param keep_out_from Mask values at or above this keep the robot out (Nav2's keepout filter
+ *                      reads 100 as occupied).
+ * @return The masked copy; @p cells cloned when the mask does not match its own grid.
+ */
+cv::Mat maskedOut(
+    const cv::Mat& cells, const GridGeometry& geometry, std::span<const std::int8_t> mask,
+    const GridGeometry& mask_geometry, int keep_out_from);
+
 cv::Mat classifyOccupancy(
     const std::int8_t* data, const GridGeometry& geometry, int free_below = 25,
     int occupied_above = 65);

@@ -127,6 +127,8 @@ private:
     };
 
     void onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& map);
+    /// The cells the planner and the coverage read: the map's, with the keep-out mask's occupied.
+    void updatePlanCells();
     void onDepth(CameraFeed& camera, sensor_msgs::msg::Image::ConstSharedPtr depth);
     void onColor(CameraFeed& camera, sensor_msgs::msg::Image::ConstSharedPtr color);
     static void
@@ -276,9 +278,12 @@ private:
     RoomTypeTable          room_types_;
     MapFitParams           map_fit_params_;
 
-    cv::Mat                      cells_;
-    GridGeometry                 geometry_;
-    bool                         map_changed_ = false;
+    cv::Mat cells_;
+    cv::Mat plan_cells_;  // cells_, the keep-out mask's cells occupied
+    nav_msgs::msg::OccupancyGrid::ConstSharedPtr                  keepout_mask_;
+    rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr keepout_sub_;
+    GridGeometry                                                  geometry_;
+    bool                                                          map_changed_ = false;
     rclcpp::Time                 last_segmented_{ 0, 0, RCL_ROS_TIME };
     cv::Mat                      room_labels_;
     std::vector<RoomState>       rooms_;
