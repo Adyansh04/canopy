@@ -10,7 +10,6 @@ and the instruction grounder write.
 
 import colorsys
 import hashlib
-from collections import deque
 
 import numpy as np
 import rclpy
@@ -24,9 +23,7 @@ from std_msgs.msg import UInt32
 from canopy_msgs.msg import InstanceMaskArray
 from canopy_perception.host_clients import VisionClient, image_to_array, masks_from_reply
 from canopy_perception.instances import instances_from_segments, masked_crop, suppress_duplicates
-
-# Reliable: masks are small and slow, and a dropped one is seconds blind.
-MASK_QOS = 2
+from canopy_perception.keyframe_queue import KeyframeQueue
 
 # A live stream: best effort to match the relay, depth 1, the newest frame is the one to ask about.
 STREAM_QOS = QoSProfile(
@@ -69,7 +66,6 @@ class Detector(Node):
             # Typed: rclpy reads a bare [] as BYTE_ARRAY and then refuses every STRING_ARRAY.
             self.declare_parameter("phrases", rclpy.Parameter.Type.STRING_ARRAY)
 
-        self._publisher = self.create_publisher(InstanceMaskArray, "~/instance_masks", MASK_QOS)
         # The segmented frame with its masks drawn, for a person to watch; drawn only when watched.
         self._overlay = self.create_publisher(Image, "~/overlay", STREAM_QOS)
         # The world model's keyframes, which are all its masks are used from, queue up oldest
@@ -77,13 +73,27 @@ class Detector(Node):
         # newest frame only.
         self._still = bool(self._param("still_frames", False))
         source = "still_image" if self._still else "color/image_raw"
-        self._queue = deque(maxlen=int(self._param("max_queue", 64)) if self._still else 1)
+        max_queue = int(self._param("max_queue", 64)) if self._still else 1
+        self._queue = KeyframeQueue(
+            max_queue,
+            float(self._param("retry_delay_s", 5.0)),
+            float(self._param("request_timeout_s", 60.0)),
+        )
+        # Reliable and as deep as the queue: masks are small and slow, and a stall downstream
+        # must not overwrite the answers for views already segmented.
+        self._publisher = self.create_publisher(
+            InstanceMaskArray,
+            "~/instance_masks",
+            QoSProfile(
+                history=HistoryPolicy.KEEP_LAST,
+                depth=max(2, max_queue),
+                reliability=ReliabilityPolicy.RELIABLE,
+                durability=DurabilityPolicy.VOLATILE,
+            ),
+        )
         self.create_subscription(
             Image, source, self._on_image, KEYFRAME_QOS if self._still else STREAM_QOS
         )
-        self._segmenting = False
-        # Keyframes already given their one retry, by stamp and frame.
-        self._retried = set()
         self._queue_pub = self.create_publisher(UInt32, "~/queue", QUEUE_QOS)
         self._reported = None
         self._report_queue()
@@ -97,6 +107,7 @@ class Detector(Node):
             self._segment_request = SegmentObjects.Request
             self._segmenter = self.create_client(SegmentObjects, self._segment_service)
         self._client = None
+        self._pending = None
         if not self._segment_service or self._embed:
             self._client = VisionClient(self._address, int(self._param("zmq_timeout_ms", 20000)))
             self._handshake()
@@ -123,18 +134,22 @@ class Detector(Node):
             f"model server at {self._address}: {reply.get('backend')} on {reply.get('device')}"
         )
 
+    def _now_s(self):
+        return self.get_clock().now().nanoseconds / 1e9
+
     def _on_image(self, msg):
-        if self._still and len(self._queue) == self._queue.maxlen:
+        # No phrases is the off switch: nothing is queued, so the count reads 0.
+        if not self._phrases():
+            return
+        if self._queue.push(msg) and self._still:
             self.get_logger().warning(
-                f"keyframe queue full ({self._queue.maxlen}): the oldest view is dropped",
-                throttle_duration_sec=5.0,
+                "keyframe queue full: the oldest view is dropped", throttle_duration_sec=5.0
             )
-        self._queue.append(msg)
         self._report_queue()
 
     def _report_queue(self):
         """Publish how many frames wait or are being segmented, when that changes."""
-        waiting = len(self._queue) + int(self._segmenting)
+        waiting = self._queue.count
         if waiting != self._reported:
             self._reported = waiting
             self._queue_pub.publish(UInt32(data=waiting))
@@ -162,12 +177,20 @@ class Detector(Node):
 
     def _tick(self):
         pairs = self._phrases()
-        # One question at a time: a service's answer comes back through the executor.
-        if not pairs or not self._queue or self._segmenting:
+        if not pairs:
+            self._queue.clear()
+            self._report_queue()
             return
-        # In flight from here, so the queue's count never reads 0 while a frame is worked on.
-        self._segmenting = True
-        image = self._queue.popleft()
+        overdue = self._queue.expired(self._now_s())
+        if overdue is not None:
+            self._abandon(overdue)
+        # One question at a time: a service's answer comes back through the executor. Taken, the
+        # frame counts as in flight, so the queue's count never reads 0 while it is worked on.
+        image = None if self._queue.in_flight is not None else self._queue.take(self._now_s())
+        if image is None:
+            self._report_queue()
+            return
+        self._report_queue()
         phrases = [phrase for _, phrase in pairs]
         names = {phrase: name for name, phrase in pairs}
         age = (
@@ -206,8 +229,21 @@ class Detector(Node):
 
     def _done(self):
         """The frame in flight is answered or given up on."""
-        self._segmenting = False
+        self._queue.done()
         self._report_queue()
+
+    def _abandon(self, image):
+        """A request that was never answered: forget it, so a late answer is ignored, and retry."""
+        self.get_logger().warning(
+            f"{self._segment_service} did not answer in time; asking again later",
+            throttle_duration_sec=5.0,
+        )
+        future = self._pending
+        if future is not None:
+            self._segmenter.remove_pending_request(future)
+            self._pending = None
+        self._done()
+        self._retry(image)
 
     def _retry(self, image):
         """Queue a keyframe whose segmentation failed once more, first.
@@ -215,17 +251,15 @@ class Detector(Node):
         Its view is the world model's only one from there for a while (a keyframe is not taken
         again from the same spot), so one error must not lose it. A live stream has newer frames.
         """
-        key = (image.header.stamp.sec, image.header.stamp.nanosec, image.header.frame_id)
-        if not self._still or key in self._retried:
-            if self._still:
-                self.get_logger().warning(
-                    "a keyframe failed twice; its view goes unsegmented", throttle_duration_sec=5.0
-                )
+        if not self._still:
             return
-        if len(self._retried) > 1024:
-            self._retried.clear()
-        self._retried.add(key)
-        self._queue.appendleft(image)
+        key = (image.header.stamp.sec, image.header.stamp.nanosec, image.header.frame_id)
+        outcome = self._queue.retry_once(image, key, self._now_s())
+        if outcome != "requeued":
+            why = "failed twice" if outcome == "failed_twice" else "found the queue full"
+            self.get_logger().warning(
+                f"a keyframe {why}; its view goes unsegmented", throttle_duration_sec=5.0
+            )
 
     def _ask_service(self, image, phrases, names):
         if not self._segmenter.service_is_ready():
@@ -234,16 +268,20 @@ class Detector(Node):
                 throttle_duration_sec=5.0,
             )
             # Asked about once the service is up: a keyframe is not lost to a late start.
-            self._queue.appendleft(image)
             self._done()
+            self._queue.requeue(image, self._now_s())
             return
         request = self._segment_request(image=image, prompts=phrases, min_score=self._box_threshold)
         self._report_queue()
-        self._segmenter.call_async(request).add_done_callback(
-            lambda future: self._on_segmented(image, names, future)
-        )
+        future = self._segmenter.call_async(request)
+        self._pending = future
+        future.add_done_callback(lambda done: self._on_segmented(image, names, done))
 
     def _on_segmented(self, image, names, future):
+        # An answer to a request given up on is not this frame's any more.
+        if future is not self._pending:
+            return
+        self._pending = None
         try:
             self._segmented(image, names, future)
         finally:

@@ -61,6 +61,8 @@ colcon build --symlink-install --packages-select canopy_perception
 | `detect_rate_hz` | 1.0 | How soon after an answer the next question about a live stream is asked; keyframes go as soon as the last answer is in. |
 | `still_frames` | true | Read `still_image`, the world model's keyframes, rather than `color/image_raw`: the model's time is spent only on frames the world model keeps masks from, one per view. |
 | `max_queue` | 64 | Keyframes held while the model works; past it the oldest view is dropped, with a warning. |
+| `retry_delay_s` | 5.0 | A keyframe that failed is asked about once more after this long. |
+| `request_timeout_s` | 60.0 | A segmentation service request unanswered this long is given up on and its keyframe retried. |
 | `max_image_age_s` | 300.0 | Frames older than this are not asked about. A keyframe may wait behind others on a slow model; the world model keeps its depth and poses until its masks come. |
 | `box_threshold` | 0.6 | Detections under this score are dropped. SAM 3.1's score is its match times the word's presence in the frame. |
 | `embed` | true | Ask for an image embedding per instance. |

@@ -31,6 +31,13 @@
     # Keyframes held while the model works; past this the oldest view is dropped (warned).
     max_queue: 64
 
+    # A keyframe whose segmentation failed is asked about once more after this long, so a server
+    # that fails at once is not hammered through the whole queue.
+    retry_delay_s: 5.0
+    # A segmentation service request unanswered this long is given up on and its keyframe retried.
+    # Well past the slowest answer seen from SAM 3.1 on a loaded GPU.
+    request_timeout_s: 60.0
+
     # Frames older than this are not asked about. A keyframe waits its turn behind the others on a
     # slow model; the world model keeps its depth and poses as long as this.
     max_image_age_s: 300.0
