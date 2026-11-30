@@ -79,7 +79,7 @@ if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(test_host_clients test/test_host_clients.py
     ENV "PYTEST_ADDOPTS=-p no:launch_testing -p no:launch_ros")
-  ament_add_pytest_test(test_keyframe_queue test/test_keyframe_queue.py
+  ament_add_pytest_test(test_queue_logic test/test_queue_logic.py
     ENV "PYTEST_ADDOPTS=-p no:launch_testing -p no:launch_ros")
   ament_add_pytest_test(test_instances test/test_instances.py
     ENV "PYTEST_ADDOPTS=-p no:launch_testing -p no:launch_ros")
