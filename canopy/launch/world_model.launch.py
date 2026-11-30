@@ -11,7 +11,10 @@ cameras lists name=namespace pairs, a bare name meaning /<name>. Each camera's d
 under its namespace as a RealSense driver names it (color/image_raw,
 aligned_depth_to_color/image_raw and its camera_info), and its masks on
 /detector_<name>/instance_masks: detector:=true starts that detector, or any node of that name
-may publish them.
+may publish them. camera_transport:=compressed reads each camera's compressed color and
+compressedDepth images instead of the raw ones and decodes them here under /decoded<namespace>,
+for a link too slow for raw images, such as WiFi to a robot; camera_info still comes from the
+camera.
 """
 
 import os
@@ -25,6 +28,11 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 SHARE = get_package_share_directory("canopy")
+# The transport each image crosses a slow link in: depth stays lossless, so never JPEG.
+TRANSPORTS = {
+    "color/image_raw": "compressed",
+    "aligned_depth_to_color/image_raw": "compressedDepth",
+}
 
 
 def cameras_of(context):
@@ -37,10 +45,28 @@ def cameras_of(context):
     return pairs
 
 
+def decoder(name, namespace, stream):
+    """Decodes one of a camera's compressed images into the raw image under /decoded<namespace>."""
+    transport = TRANSPORTS[stream]
+    return Node(
+        package="image_transport",
+        executable="republish",
+        name=f"decode_{name}_{stream.split('/')[0]}",
+        output="log",
+        parameters=[{"in_transport": transport, "out_transport": "raw"}],
+        remappings=[
+            (f"in/{transport}", f"{namespace}/{stream}/{transport}"),
+            ("out", f"/decoded{namespace}/{stream}"),
+        ],
+    )
+
+
 def nodes(context):
     cameras = cameras_of(context)
+    compressed = LaunchConfiguration("camera_transport").perform(context) == "compressed"
     remappings = []
     detectors = []
+    decoders = []
     detector_parameters = [
         os.path.join(get_package_share_directory("canopy_perception"), "config", "detector.yaml")
     ]
@@ -49,10 +75,13 @@ def nodes(context):
         detector_parameters.append(extra)
     for name, namespace in cameras:
         masks = f"/detector_{name}/instance_masks"
+        images = f"/decoded{namespace}" if compressed else namespace
+        if compressed:
+            decoders += [decoder(name, namespace, stream) for stream in TRANSPORTS]
         remappings += [
-            (f"{name}/depth/image_raw", f"{namespace}/aligned_depth_to_color/image_raw"),
+            (f"{name}/depth/image_raw", f"{images}/aligned_depth_to_color/image_raw"),
             (f"{name}/depth/camera_info", f"{namespace}/aligned_depth_to_color/camera_info"),
-            (f"{name}/color/image_raw", f"{namespace}/color/image_raw"),
+            (f"{name}/color/image_raw", f"{images}/color/image_raw"),
             (f"{name}/instance_masks", masks),
         ]
         detectors.append(
@@ -64,7 +93,7 @@ def nodes(context):
                 condition=IfCondition(LaunchConfiguration("detector")),
                 parameters=detector_parameters,
                 remappings=[
-                    ("color/image_raw", f"{namespace}/color/image_raw"),
+                    ("color/image_raw", f"{images}/color/image_raw"),
                     ("still_image", f"/canopy/{name}/still_image"),
                 ],
             )
@@ -97,6 +126,7 @@ def nodes(context):
             ],
         ),
         *detectors,
+        *decoders,
     ]
 
 
@@ -112,6 +142,14 @@ def generate_launch_description():
                 "cameras",
                 default_value="camera=/camera",
                 description="Comma-separated name=namespace cameras; a bare name is /<name>.",
+            ),
+            DeclareLaunchArgument(
+                "camera_transport",
+                default_value="raw",
+                choices=["raw", "compressed"],
+                description="How the cameras' images reach canopy. compressed: their compressed "
+                "color and compressedDepth images, decoded here under /decoded<namespace>, for a "
+                "link too slow for raw images.",
             ),
             DeclareLaunchArgument(
                 "detector",
