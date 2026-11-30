@@ -780,6 +780,22 @@ TEST(CoverageMap, CountsASurfacesAttemptsApartFromItsCells)
     EXPECT_EQ(coverage.countAttempt(cell), 2);
 }
 
+TEST(ViewpointPlanner, StandsOnlyWhereTheWalkableCellsAllowWhileTargetsStayTheMaps)
+{
+    // A keep-out mask over both rooms: open floor to the camera, no place to stand.
+    const World  world = twoRoomsAndACorridor();
+    const Camera camera;
+    CoverageMap  coverage;
+    coverage.setMap(world.cells, world.geometry);
+    cv::Mat walkable = world.cells.clone();
+    walkable.rowRange(cellsOf(1.75), walkable.rows).setTo(kOccupied);
+    ViewpointPlanner planner({}, camera.model);
+
+    const Plan plan = planner.nextCoverage(coverage, {}, { 1.0, 0.9, 0.0 }, walkable);
+    ASSERT_EQ(plan.status, PlanStatus::kViewpoint);
+    EXPECT_LT(plan.viewpoint.y, 1.7);
+}
+
 TEST(ViewpointPlanner, AvoidsAViewpointNavigationCouldNotReach)
 {
     const World  world = twoRoomsAndACorridor();

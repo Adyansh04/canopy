@@ -131,6 +131,13 @@ With a real detector:
   and misses mugs and bowls on tables.
 - The describer names most of them correctly.
 
+## Used by
+
+canopy maps for grove-g1's Unitree G1 humanoid (https://github.com/Adyansh04/grove-g1) and for
+SightHound's Unitree B2 quadruped, which inspects ladders on construction sites
+(https://github.com/Adyansh04/SightHound; it won the CTRL Construction Robotics Hackathon 2026).
+Each robot keeps its own params and launch wrapper; nothing robot-specific lives in canopy.
+
 ## Credits
 
 - The world model reimplements ideas from Hydra, ConceptGraphs, OVO, DynaMem, VLFM, FUEL, TARE and

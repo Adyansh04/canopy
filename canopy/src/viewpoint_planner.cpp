@@ -909,15 +909,12 @@ Plan ViewpointPlanner::nextPocketLook(
     std::erase_if(*pocket_looks_, [&](const PocketLook& look) {
         return unknown_edge(look) < min_edge;
     });
-    const double             standable = params_.robot_radius + params_.clearance_margin;
     std::vector<std::size_t> reachable;
     std::vector<Viewpoint>   stops;
     for (std::size_t i = 0; i < pocket_looks_->size(); ++i)
     {
         const Viewpoint& view = (*pocket_looks_)[i].view;
-        const CellIndex  at   = geometry.toCell(view.x, view.y);
-        if (geometry.contains(at) && clearance_.at<float>(at.y, at.x) >= standable &&
-            std::isfinite(travel_[static_cast<std::size_t>(geometry.index(at))]))
+        if (standable(geometry, view.x, view.y))
         {
             reachable.push_back(i);
             stops.push_back(view);
@@ -951,22 +948,23 @@ Plan ViewpointPlanner::nextPocketLook(
 }
 
 Plan ViewpointPlanner::nextCoverage(
-    CoverageMap& coverage, const cv::Mat& room_labels, const Pose2D& robot)
+    CoverageMap& coverage, const cv::Mat& room_labels, const Pose2D& robot, const cv::Mat& walkable)
 {
-    std::optional<Plan> plan = planCoverage(coverage, room_labels, robot);
+    std::optional<Plan> plan = planCoverage(coverage, room_labels, robot, walkable);
     if (!plan)
     {
-        plan = planCoverage(coverage, room_labels, robot);
+        plan = planCoverage(coverage, room_labels, robot, walkable);
     }
     return plan.value_or(Plan{});
 }
 
 std::optional<Plan> ViewpointPlanner::planCoverage(
-    CoverageMap& coverage, const cv::Mat& room_labels, const Pose2D& robot)
+    CoverageMap& coverage, const cv::Mat& room_labels, const Pose2D& robot, const cv::Mat& walkable)
 {
     Plan                plan;
     const GridGeometry& geometry = coverage.geometry();
     const cv::Mat&      cells    = coverage.cells();
+    const cv::Mat&      floor    = walkable.size() == cells.size() ? walkable : cells;
     if (cells.empty())
     {
         plan.reason = "no map yet";
@@ -982,7 +980,7 @@ std::optional<Plan> ViewpointPlanner::planCoverage(
     {
         return plan;
     }
-    computeTraversable(cells, geometry);
+    computeTraversable(floor, geometry);
     computeTravel(geometry, robot);
 
     const int count = static_cast<int>(geometry.cellCount());
@@ -1068,15 +1066,15 @@ std::optional<Plan> ViewpointPlanner::planCoverage(
     // Standable but not evaluated: out of reach, given up or cut by the cap. Only the done
     // write-off looks at them, so that where the robot happens to be never decides what exists.
     std::vector<Candidate> rest;
-    const int              spacing   = std::max(1, geometry.cellsFor(params_.candidate_spacing));
-    const double           standable = params_.robot_radius + params_.clearance_margin;
+    const int              spacing = std::max(1, geometry.cellsFor(params_.candidate_spacing));
+    const double           min_clearance = params_.robot_radius + params_.clearance_margin;
     for (int y = spacing / 2; y < geometry.height; y += spacing)
     {
         for (int x = spacing / 2; x < geometry.width; x += spacing)
         {
             const int index = geometry.index(x, y);
-            if (cells.at<std::uint8_t>(y, x) != kFree || clearance_.at<float>(y, x) < standable ||
-                to_pending.at<float>(y, x) > reach)
+            if (floor.at<std::uint8_t>(y, x) != kFree ||
+                clearance_.at<float>(y, x) < min_clearance || to_pending.at<float>(y, x) > reach)
             {
                 continue;
             }
@@ -1621,6 +1619,14 @@ bool ViewpointPlanner::stuck(const Pose2D& robot, Plan& plan)
     plan.reason = "the last " + std::to_string(failures_in_a_row_) +
                   " viewpoints were not reached; the robot seems stuck";
     return true;
+}
+
+bool ViewpointPlanner::standable(const GridGeometry& geometry, double x, double y) const
+{
+    const CellIndex at = geometry.toCell(x, y);
+    return geometry.contains(at) && !clearance_.empty() &&
+           clearance_.at<float>(at.y, at.x) >= params_.robot_radius + params_.clearance_margin &&
+           std::isfinite(travel_[static_cast<std::size_t>(geometry.index(at))]);
 }
 
 void ViewpointPlanner::report(CoverageMap& coverage, std::uint32_t id, bool reached)

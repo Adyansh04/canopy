@@ -26,7 +26,7 @@ colcon build --symlink-install --packages-select canopy_perception
 
 | Node | Does |
 |---|---|
-| `detector` | Sends the newest camera frame and the phrase list to the model server, or to a segmentation service with `segment_service` (such as sam3_inference's SAM 3.1 in TensorRT), and publishes the masks that come back, one call per `detect_rate_hz`. With `embed` it also asks the model server for an image embedding per instance. With `still_frames` it reads the world model's frames from a still base instead, the only ones the world model uses masks from: for a model slower than a frame, such as SAM 3.1. |
+| `detector` | Sends the newest camera frame and the phrase list to the model server, or to a segmentation service with `segment_service` (such as sam3_inference's SAM 3.1 in TensorRT), and publishes the masks that come back, one call per `detect_rate_hz`. With `embed` it also asks the model server for an image embedding per instance. With `still_frames` it reads the world model's keyframes instead, one per view and the only frames the world model uses masks from, and segments each in turn from a queue, oldest first, as soon as the last answer is in: a model slower than the robot (SAM 3.1 on a small GPU) catches up while the robot walks on. |
 | `object_describer` | Sends each `DescribeRequest` to the server's `describe` endpoint (its own port, `tcp://127.0.0.1:5562` by default), one at a time, and publishes the answer. A refusal is logged and dropped: the world model asks again. |
 | `segmenter` | A service: segments the newest frame of a named camera by a text prompt ("the floor", "every mug") and answers with the masks, stamped with that frame. Apart from the world model, so an agent's floor never becomes an object. |
 | `mock_detector` | Cuts masks out of ground-truth boxes against the rendered depth: every pixel whose depth lands inside a box. No GPU, no server. Simulation only. A phrase matches every numbered body of its class: "chair" finds `chair_1` to `chair_5`. |
@@ -35,9 +35,12 @@ colcon build --symlink-install --packages-select canopy_perception
 
 | Direction | Name | Type |
 |---|---|---|
-| Sub | `color/image_raw`, or `still_image` with `still_frames` (detector) | `sensor_msgs/Image`, best effort, depth 1 |
+| Sub | `color/image_raw` (detector) | `sensor_msgs/Image`, best effort, depth 1: the newest frame |
+| Sub | `still_image` with `still_frames` (detector) | `sensor_msgs/Image`, reliable, depth 64: keyframes, queued |
+| Pub | `~/queue` (detector) | `std_msgs/UInt32`, latched: keyframes waiting or being segmented; a tree waits for 0 before it saves the world |
 | Sub | `object_poses`, `depth/image_raw`, `camera_info` (mock) | `vision_msgs/Detection3DArray` in the camera frame, `sensor_msgs/Image`, `sensor_msgs/CameraInfo` |
 | Pub | `~/instance_masks` (both detectors) | `canopy_msgs/InstanceMaskArray`, reliable, stamped with the image's own stamp |
+| Pub | `~/overlay` (detector) | `sensor_msgs/Image`, rgb8: the segmented frame with its masks tinted and labelled, drawn only while something subscribes |
 | Sub | `describe_requests` (describer) | `canopy_msgs/DescribeRequest` |
 | Pub | `~/descriptions` (describer) | `canopy_msgs/Description` |
 | Sub | each topic in `cameras` (segmenter) | `sensor_msgs/Image`, best effort, depth 1 |
@@ -55,9 +58,12 @@ colcon build --symlink-install --packages-select canopy_perception
 |---|---|---|
 | `server_address` | `tcp://127.0.0.1:5561` | The model server. |
 | `segment_service` | empty | A `sam3_inference_msgs/srv/SegmentObjects` service to segment with instead of the model server, which then only embeds. Needs `sam3_inference_msgs` in the workspace. |
-| `detect_rate_hz` | 1.0 | How soon after an answer the next question is asked. |
-| `still_frames` | true | Read `still_image`, the world model's frames from a still base, rather than `color/image_raw`: SAM 3.1's 1.6 s a frame are spent only on frames the world model keeps masks from. |
-| `max_image_age_s` | 8.0 | Frames older than this are not asked about. A still frame may wait for the other camera's turn; the world model's `frame_history_s` covers it. |
+| `detect_rate_hz` | 1.0 | How soon after an answer the next question about a live stream is asked; keyframes go as soon as the last answer is in. |
+| `still_frames` | true | Read `still_image`, the world model's keyframes, rather than `color/image_raw`: the model's time is spent only on frames the world model keeps masks from, one per view. |
+| `max_queue` | 64 | Keyframes held while the model works; past it the oldest view is dropped, with a warning. |
+| `retry_delay_s` | 5.0 | A keyframe that failed is asked about once more after this long. |
+| `request_timeout_s` | 60.0 | A segmentation service request unanswered this long is given up on and its keyframe retried. |
+| `max_image_age_s` | 300.0 | Frames older than this are not asked about. A keyframe may wait behind others on a slow model; the world model keeps its depth and poses until its masks come. |
 | `box_threshold` | 0.6 | Detections under this score are dropped. SAM 3.1's score is its match times the word's presence in the frame. |
 | `embed` | true | Ask for an image embedding per instance. |
 | `phrases` | 34 whole-object words | One name per kind of object, which the world model's room table is keyed on; its synonyms map other words onto them. |

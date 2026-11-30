@@ -164,6 +164,22 @@ constexpr std::array<std::pair<ObjectEvent::Kind, std::string_view>, 6> kKindNam
 
 }  // namespace
 
+bool isNewSighting(std::span<const double> counted, double stamp_s, double gap_s)
+{
+    return std::ranges::none_of(counted, [&](double other) {
+        return std::abs(stamp_s - other) < gap_s;
+    });
+}
+
+void recordSighting(std::vector<double>& counted, double stamp_s)
+{
+    counted.insert(std::ranges::upper_bound(counted, stamp_s), stamp_s);
+    if (counted.size() > kMaxSightingStamps)
+    {
+        counted.erase(counted.begin());
+    }
+}
+
 std::string_view kindName(ObjectEvent::Kind kind)
 {
     const auto* found =
@@ -280,7 +296,8 @@ ObjectMap::lift(const MaskInput& mask, const FrameInput& frame) const
         }
         const Eigen::Vector3d in_camera((u - k.cx) * z / k.fx, (v - k.cy) * z / k.fy, z);
         const Eigen::Vector3d point = frame.map_from_camera * in_camera;
-        if (point.z() < params_.floor_cut)
+        if (point.z() < params_.floor_cut ||
+            (frame.base_from_map && params_.self_box.contains(*frame.base_from_map * point)))
         {
             continue;
         }
@@ -572,13 +589,20 @@ void ObjectMap::absorb(
     if (object.observations == 0)
     {
         object.first_seen = frame.stamp;
-        object.seen_from  = frame.map_from_camera.translation().head<2>();
+        // Where the base stood: a second look stands the base there, and on a long robot the
+        // camera is half a body nearer the object.
+        object.seen_from =
+            frame.base_from_map ?
+                Eigen::Vector2d(frame.base_from_map->inverse().translation().head<2>()) :
+                Eigen::Vector2d(frame.map_from_camera.translation().head<2>());
     }
     // Two cameras of one render, or two masks of one frame, are one sighting: confirming wants a
     // second look, and one instant confirmed the phantoms of runs 37, 42 and 44.
-    if (object.observations == 0 || frame.stamp - object.last_seen >= params_.sighting_gap_s)
+    if (object.observations == 0 ||
+        isNewSighting(object.sighting_stamps, frame.stamp, params_.sighting_gap_s))
     {
         ++object.observations;
+        recordSighting(object.sighting_stamps, frame.stamp);
     }
     object.last_seen = std::max(object.last_seen, frame.stamp);
     object.misses    = 0;
@@ -857,6 +881,10 @@ void ObjectMap::mergeInto(MappedObject& keep, MappedObject& drop) const
                              drop.last_seen - drop.first_seen < params_.sighting_gap_s &&
                              std::abs(keep.first_seen - drop.first_seen) < params_.sighting_gap_s;
     keep.observations += one_instant ? 0 : drop.observations;
+    for (const double stamp : drop.sighting_stamps)
+    {
+        recordSighting(keep.sighting_stamps, stamp);
+    }
     keep.first_seen      = std::min(keep.first_seen, drop.first_seen);
     keep.last_seen       = std::max(keep.last_seen, drop.last_seen);
     keep.best_view_score = std::max(keep.best_view_score, drop.best_view_score);

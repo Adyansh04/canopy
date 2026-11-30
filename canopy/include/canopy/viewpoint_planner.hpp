@@ -175,8 +175,13 @@ public:
      * @param coverage    Targets and their qualities; updated only by write-offs.
      * @param room_labels CV_32S room labels on the coverage grid, or empty.
      * @param robot       Where the robot stands now.
+     * @param walkable    Cells the robot may stand and walk on, on the coverage grid, or empty
+     *                    for the coverage's own: a keep-out mask lays obstacles here that the
+     *                    camera still sees over.
      */
-    Plan nextCoverage(CoverageMap& coverage, const cv::Mat& room_labels, const Pose2D& robot);
+    Plan nextCoverage(
+        CoverageMap& coverage, const cv::Mat& room_labels, const Pose2D& robot,
+        const cv::Mat& walkable = {});
 
     /**
      * @brief Records how an issued viewpoint went.
@@ -214,6 +219,12 @@ public:
 
     /// Path length from the robot per cell, m; infinity where unreachable.
     [[nodiscard]] const std::vector<float>& travel() const { return travel_; }
+
+    /**
+     * @brief Whether a viewpoint may stand at (@p x, @p y): inside the grid, clear of obstacles by
+     *        the robot's radius and margin, and reachable, as of the last request or prepare().
+     */
+    [[nodiscard]] bool standable(const GridGeometry& geometry, double x, double y) const;
 
 private:
     /// A pending target a prediction ray reaches, with everything but the heading folded in.
@@ -253,8 +264,9 @@ private:
     };
 
     /// nextCoverage's plan, or nothing when it forgave the given-up rooms and has to plan again.
-    std::optional<Plan>
-    planCoverage(CoverageMap& coverage, const cv::Mat& room_labels, const Pose2D& robot);
+    std::optional<Plan> planCoverage(
+        CoverageMap& coverage, const cv::Mat& room_labels, const Pose2D& robot,
+        const cv::Mat& walkable);
     /// True, with @p plan set to stuck, while the robot stands where it got stuck.
     bool stuck(const Pose2D& robot, Plan& plan);
     void computeTraversable(const cv::Mat& cells, const GridGeometry& geometry);

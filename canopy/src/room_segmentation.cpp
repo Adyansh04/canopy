@@ -564,10 +564,20 @@ Segmentation segmentRooms(
     const int    min_room_cells = std::max(1, static_cast<int>(params.min_room_area / cell_area));
 
     const cv::Mat clearance = clearanceOf(cells, geometry.resolution);
-    int           count     = persistenceLabels(cells, clearance, params, result.labels);
-    mergeSmallRegions(result.labels, count, min_room_cells);
-    count = splitCorridors(result.labels, count, clearance, geometry, params);
-    count = compactLabels(result.labels, count);
+    int           count     = 0;
+    if (params.split)
+    {
+        count = persistenceLabels(cells, clearance, params, result.labels);
+        mergeSmallRegions(result.labels, count, min_room_cells);
+        count = splitCorridors(result.labels, count, clearance, geometry, params);
+        count = compactLabels(result.labels, count);
+    }
+    else
+    {
+        result.labels = cv::Mat::zeros(cells.size(), CV_32S);
+        result.labels.setTo(1, cells == kFree);
+        count = cv::countNonZero(result.labels) > 0 ? 1 : 0;
+    }
 
     result.regions.resize(static_cast<std::size_t>(count));
     std::vector<double> sum_x(result.regions.size(), 0.0);

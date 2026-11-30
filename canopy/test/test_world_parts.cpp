@@ -6,11 +6,13 @@
 #include <gmock/gmock.h>
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <numbers>
 #include <opencv2/imgproc.hpp>
+#include <vector>
 
 #include "canopy/approach_pose.hpp"
 #include "canopy/grid.hpp"
@@ -85,6 +87,28 @@ TEST(Grid, CarriesALayerOntoAGrownAndShiftedGrid)
         layer[static_cast<std::size_t>(from.index(3, 2))]);
     EXPECT_EQ(out[static_cast<std::size_t>(to.index(0, 0))], 0);
     EXPECT_EQ(out[static_cast<std::size_t>(to.index(6, 4))], 0);
+}
+
+TEST(Grid, MasksOutWhatAKeepOutMaskHoldsOnItsOwnGrid)
+{
+    const GridGeometry geometry{ 1.0, 0.0, 0.0, 4, 2 };
+    cv::Mat            cells(2, 4, CV_8UC1, cv::Scalar(kFree));
+    cells.at<std::uint8_t>(1, 3) = kUnknown;
+    // One row of 1 m cells, its right half kept out; the cells' second row lies off it.
+    const GridGeometry             mask_geometry{ 1.0, 0.0, 0.0, 4, 1 };
+    const std::vector<std::int8_t> mask{ 0, -1, 100, 100 };
+    const cv::Mat                  out = maskedOut(cells, geometry, mask, mask_geometry, 100);
+    EXPECT_EQ(out.at<std::uint8_t>(0, 1), kFree);
+    EXPECT_EQ(out.at<std::uint8_t>(0, 2), kOccupied);
+    EXPECT_EQ(out.at<std::uint8_t>(0, 3), kOccupied);
+    EXPECT_EQ(out.at<std::uint8_t>(1, 2), kFree);
+    EXPECT_EQ(out.at<std::uint8_t>(1, 3), kUnknown);
+    EXPECT_EQ(cells.at<std::uint8_t>(0, 2), kFree);  // a copy
+    // A mask that does not fill its own grid is no mask.
+    const std::vector<std::int8_t> short_mask{ 100 };
+    EXPECT_EQ(
+        cv::countNonZero(maskedOut(cells, geometry, short_mask, mask_geometry, 100) != cells),
+        0);
 }
 
 TEST(Grid, FillsAGrownTurnedBox)

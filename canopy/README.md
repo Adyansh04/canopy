@@ -24,6 +24,8 @@ tested on its own. The node only wires it to topics and services.
   - so is any blob standing clear of the walls with nothing above it.
 - Corridors too narrow for a 2.4 m disc are split off as their own rooms.
 - A room keeps its id (`R3`) when SLAM redraws the map.
+- `rooms.split: false` makes the whole free space one room, for a site hall that columns and
+  stacked material would otherwise cut into rooms.
 - A room's type comes from the objects in it (a bed makes a bedroom), or from the describer when
   they leave it in doubt, until more of them settle on another type. A long, narrow room is a
   hallway whatever stands in it.
@@ -85,6 +87,7 @@ Along the way:
 | Sub | `cloud` | `sensor_msgs/PointCloud2` from a LiDAR, for the walls-only map |
 | Sub | `odom` | `nav_msgs/Odometry`, to tell when the robot stands still |
 | Sub | `descriptions` | `canopy_msgs/Description` from canopy_perception's `object_describer` |
+| Sub | `planning.keepout_mask_topic` | `nav_msgs/OccupancyGrid` (latched), optional: a keep-out mask as Nav2's keepout filter reads it (100 kept out); exploration and the camera pass plan only where it leaves the robot free |
 | Pub | `~/rooms` | `canopy_msgs/RoomArray` (latched): outline, doorways, type, coverage |
 | Pub | `~/objects` | `canopy_msgs/WorldObjectArray` (latched) |
 | Pub | `~/coverage` | `nav_msgs/OccupancyGrid` for RViz: 90 still to see, 99 written off |
@@ -92,7 +95,7 @@ Along the way:
 | Pub | `~/trail` | `nav_msgs/Path` (latched): where the robot has walked |
 | Pub | `~/markers` | `visualization_msgs/MarkerArray` for RViz: rooms, doorways, objects, viewpoints, the cameras' view on the floor |
 | Pub | `~/describe_requests` | `canopy_msgs/DescribeRequest`, with `describe:=true` |
-| Pub | `~/<camera>/still_image` | `sensor_msgs/Image`: that camera's frames from a still base, at most one a `still_frame_period_s`, while a detector with `still_frames` reads them |
+| Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: that camera's keyframes, one per view from a still base and camera (`keyframe.*`), while a detector with `still_frames` reads them; each is kept with its depth and poses until its masks come back, so a slow detector's masks still land |
 | Srv | `~/next_viewpoint`, `~/report_viewpoint` | the exploration loop |
 | Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them |
 | Srv | `~/object_history` | `canopy_msgs/ObjectHistory`: what happened to the objects a query names, oldest first: when each appeared, moved, went missing (looked at and not found), was seen again, removed or merged, and the object it may have become after a move |

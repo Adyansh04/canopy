@@ -5,6 +5,7 @@
 
 #include <gmock/gmock.h>
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -613,6 +614,55 @@ TEST(ObjectMap, OffersASecondLookAtAGlimpseButNotAtAPieceOfWhatItKnows)
     EXPECT_NEAR(glimpses[0]->seen_from.y(), 0.2, 1e-9);
 }
 
+TEST(ObjectMap, RemembersWhereTheBaseStoodForASecondLook)
+{
+    // The camera rides 0.4 m ahead of the base: a second look must stand the base where it stood.
+    const Camera      camera;
+    const Box         vase{ "vase", { 1.9, 1.4, 0.0 }, { 2.1, 1.6, 0.4 } };
+    const auto        pose          = camera.pose(2.0, 0.2, std::numbers::pi / 2.0);
+    Eigen::Isometry3d map_from_base = Eigen::Isometry3d::Identity();
+    map_from_base.translate(Eigen::Vector3d(2.0, -0.2, 0.0));
+    ObjectMap map;
+    Frame     frame           = render(camera, pose, { vase }, { vase }, 1.0);
+    frame.input.base_from_map = map_from_base.inverse();
+    map.integrate(frame.inputs, frame.input);
+
+    const std::vector<const MappedObject*> glimpses = map.glimpses();
+    ASSERT_EQ(glimpses.size(), 1U);
+    EXPECT_NEAR(glimpses[0]->seen_from.x(), 2.0, 1e-9);
+    EXPECT_NEAR(glimpses[0]->seen_from.y(), -0.2, 1e-9);
+}
+
+TEST(ObjectMap, DropsWhatTheRobotsOwnBodyBoxHolds)
+{
+    // The camera sees the robot's own leg 0.4 m ahead, which the detector calls something, and a
+    // ladder 1.6 m out. With the body boxed in the base frame, only the ladder is mapped.
+    const Camera      camera;
+    const Box         leg{ "phantom", { 1.95, 0.35, 0.0 }, { 2.1, 0.5, 0.5 } };
+    const Box         ladder{ "ladder", { 1.7, 1.6, 0.0 }, { 2.3, 1.7, 1.5 } };
+    const auto        pose          = camera.pose(2.0, 0.0, std::numbers::pi / 2.0);
+    Eigen::Isometry3d map_from_base = Eigen::Isometry3d::Identity();
+    map_from_base.translate(Eigen::Vector3d(2.0, 0.0, 0.0));
+    map_from_base.rotate(Eigen::AngleAxisd(std::numbers::pi / 2.0, Eigen::Vector3d::UnitZ()));
+
+    for (const bool boxed : { false, true })
+    {
+        ObjectMapParams params;
+        if (boxed)
+        {
+            params.self_box = Eigen::AlignedBox3d(
+                Eigen::Vector3d(-0.6, -0.35, 0.0),
+                Eigen::Vector3d(0.6, 0.35, 0.8));
+        }
+        ObjectMap map(params);
+        Frame     frame           = render(camera, pose, { leg, ladder }, { leg, ladder }, 1.0);
+        frame.input.base_from_map = map_from_base.inverse();
+        map.integrate(frame.inputs, frame.input);
+        EXPECT_NE(byLabel(map, "ladder"), nullptr);
+        EXPECT_EQ(byLabel(map, "phantom") == nullptr, boxed);
+    }
+}
+
 TEST(ObjectMap, DropsAFragmentNoSecondSightingConfirms)
 {
     const Camera camera;
@@ -649,6 +699,35 @@ TEST(ObjectMap, CountsTwoCamerasAtOneInstantAsOneSighting)
     EXPECT_EQ(map.pruneUnconfirmed(ObjectMapParams{}.confirm_s + 10.0), 1);
     EXPECT_EQ(byLabel(map, "vase"), nullptr);
     EXPECT_NE(byLabel(map, "table"), nullptr);
+}
+
+TEST(ObjectMap, CountsALateKeyframeMaskAsASightingOfItsOwn)
+{
+    // A slow detector's masks for an older keyframe arrive after those of a newer one.
+    const Camera camera;
+    ObjectMap    map;
+    const auto   pose = camera.pose(2.6, 0.6, std::numbers::pi / 2.0);
+    for (const double stamp : { 20.0, 1.0 })
+    {
+        Frame frame = render(camera, pose, { kTable, kWall }, { kTable }, stamp);
+        map.integrate(frame.inputs, frame.input);
+    }
+
+    EXPECT_EQ(byLabel(map, "table")->observations, 2);
+}
+
+TEST(ObjectMap, KeepsTheSightingStampsAcrossAMerge)
+{
+    std::vector<double> counted;
+    for (int i = 0; i < 20; ++i)
+    {
+        recordSighting(counted, static_cast<double>(19 - i));
+    }
+    EXPECT_EQ(counted.size(), kMaxSightingStamps);
+    EXPECT_TRUE(std::ranges::is_sorted(counted));
+    EXPECT_DOUBLE_EQ(counted.back(), 19.0);
+    EXPECT_FALSE(isNewSighting(counted, 18.97, 0.05));
+    EXPECT_TRUE(isNewSighting(counted, 18.5, 0.05));
 }
 
 TEST(ObjectMap, JoinsTwoGlimpsesOfATableBeforeDroppingEither)

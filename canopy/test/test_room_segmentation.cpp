@@ -65,6 +65,18 @@ TEST(RoomSegmentation, SplitsTwoRoomsAtTheirDoor)
     EXPECT_NEAR(left.centroid_x, 2.6, 0.2);
 }
 
+TEST(RoomSegmentation, MakesOneRoomWhenToldNotToSplit)
+{
+    const cv::Mat          cells = twoRooms(1.0);
+    RoomSegmentationParams params;
+    params.split              = false;
+    const Segmentation result = segmentRooms(cells, geometryOf(cells), params);
+
+    ASSERT_EQ(result.regions.size(), 1U);
+    EXPECT_NEAR(result.regions[0].area, 40.0, 3.0);
+    EXPECT_TRUE(result.regions[0].contacts.empty());
+}
+
 TEST(RoomSegmentation, KeepsACorridorBetweenRooms)
 {
     // Two 5 x 5 m rooms above a 10 x 1.6 m corridor, each opening onto it through a 1.2 m door.

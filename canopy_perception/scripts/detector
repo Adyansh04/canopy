@@ -8,26 +8,46 @@ and `ros2 param set /detector phrases "['red block', 'blue sphere']"` is what th
 and the instruction grounder write.
 """
 
+import colorsys
+import hashlib
+
+import numpy as np
 import rclpy
+from PIL import Image as PilImage, ImageDraw
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image
+from std_msgs.msg import UInt32
 
 from canopy_msgs.msg import InstanceMaskArray
 from canopy_perception.host_clients import VisionClient, image_to_array, masks_from_reply
 from canopy_perception.instances import instances_from_segments, masked_crop, suppress_duplicates
+from canopy_perception.keyframe_queue import KeyframeQueue
 
-# Reliable: masks are small and slow, and a dropped one is seconds blind.
-MASK_QOS = 2
-
-# Best effort to match the relay. Depth 1, because the segment call blocks the only thread and a
-# deeper queue would hand the next tick its oldest frame.
-IMAGE_QOS = QoSProfile(
+# A live stream: best effort to match the relay, depth 1, the newest frame is the one to ask about.
+STREAM_QOS = QoSProfile(
     history=HistoryPolicy.KEEP_LAST,
     depth=1,
     reliability=ReliabilityPolicy.BEST_EFFORT,
     durability=DurabilityPolicy.VOLATILE,
+)
+
+# The world model's keyframes: reliable and deep, each view asked about in turn however slow the
+# model, while the robot walks on.
+KEYFRAME_QOS = QoSProfile(
+    history=HistoryPolicy.KEEP_LAST,
+    depth=64,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.VOLATILE,
+)
+
+# How many frames wait or are being segmented, latched: a tree waits for 0 before it saves.
+QUEUE_QOS = QoSProfile(
+    history=HistoryPolicy.KEEP_LAST,
+    depth=1,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.TRANSIENT_LOCAL,
 )
 
 
@@ -46,18 +66,40 @@ class Detector(Node):
             # Typed: rclpy reads a bare [] as BYTE_ARRAY and then refuses every STRING_ARRAY.
             self.declare_parameter("phrases", rclpy.Parameter.Type.STRING_ARRAY)
 
-        self._image = None
-        self._asked = None
-        self._publisher = self.create_publisher(InstanceMaskArray, "~/instance_masks", MASK_QOS)
-        # The world model's frames from a still base, which are all its masks are used from: for a
-        # model too slow to spend on the rest.
-        still = bool(self._param("still_frames", False))
-        source = "still_image" if still else "color/image_raw"
-        self.create_subscription(Image, source, self._on_image, IMAGE_QOS)
+        # The segmented frame with its masks drawn, for a person to watch; drawn only when watched.
+        self._overlay = self.create_publisher(Image, "~/overlay", STREAM_QOS)
+        # The world model's keyframes, which are all its masks are used from, queue up oldest
+        # first: every view is segmented, however long the model takes. A live stream keeps its
+        # newest frame only.
+        self._still = bool(self._param("still_frames", False))
+        source = "still_image" if self._still else "color/image_raw"
+        max_queue = int(self._param("max_queue", 64)) if self._still else 1
+        self._queue = KeyframeQueue(
+            max_queue,
+            float(self._param("retry_delay_s", 5.0)),
+            float(self._param("request_timeout_s", 60.0)),
+        )
+        # Reliable and as deep as the queue: masks are small and slow, and a stall downstream
+        # must not overwrite the answers for views already segmented.
+        self._publisher = self.create_publisher(
+            InstanceMaskArray,
+            "~/instance_masks",
+            QoSProfile(
+                history=HistoryPolicy.KEEP_LAST,
+                depth=max(2, max_queue),
+                reliability=ReliabilityPolicy.RELIABLE,
+                durability=DurabilityPolicy.VOLATILE,
+            ),
+        )
+        self.create_subscription(
+            Image, source, self._on_image, KEYFRAME_QOS if self._still else STREAM_QOS
+        )
+        self._queue_pub = self.create_publisher(UInt32, "~/queue", QUEUE_QOS)
+        self._reported = None
+        self._report_queue()
 
         # A service in place of the server's segment call; the server is then asked only to embed.
         self._segment_service = str(self._param("segment_service", ""))
-        self._segmenting = False
         if self._segment_service:
             # Imported here: only a workspace with sam3_inference has the type.
             from sam3_inference_msgs.srv import SegmentObjects
@@ -65,10 +107,14 @@ class Detector(Node):
             self._segment_request = SegmentObjects.Request
             self._segmenter = self.create_client(SegmentObjects, self._segment_service)
         self._client = None
+        self._pending = None
         if not self._segment_service or self._embed:
             self._client = VisionClient(self._address, int(self._param("zmq_timeout_ms", 20000)))
             self._handshake()
-        self.create_timer(1.0 / max(rate_hz, 0.01), self._tick)
+        # A keyframe queue is worked off as fast as the model answers; a stream at detect_rate_hz.
+        self.create_timer(
+            1.0 / (max(rate_hz, 20.0) if self._still else max(rate_hz, 0.01)), self._tick
+        )
 
     def _param(self, name, default):
         # get_parameter_or: a type-only declaration stays unset until written, and get_parameter
@@ -88,8 +134,25 @@ class Detector(Node):
             f"model server at {self._address}: {reply.get('backend')} on {reply.get('device')}"
         )
 
+    def _now_s(self):
+        return self.get_clock().now().nanoseconds / 1e9
+
     def _on_image(self, msg):
-        self._image = msg
+        # No phrases is the off switch: nothing is queued, so the count reads 0.
+        if not self._phrases():
+            return
+        if self._queue.push(msg) and self._still:
+            self.get_logger().warning(
+                "keyframe queue full: the oldest view is dropped", throttle_duration_sec=5.0
+            )
+        self._report_queue()
+
+    def _report_queue(self):
+        """Publish how many frames wait or are being segmented, when that changes."""
+        waiting = self._queue.count
+        if waiting != self._reported:
+            self._reported = waiting
+            self._queue_pub.publish(UInt32(data=waiting))
 
     def _phrases(self):
         """(name, phrase) pairs, one per distinct phrase, in the order they were asked for.
@@ -114,10 +177,20 @@ class Detector(Node):
 
     def _tick(self):
         pairs = self._phrases()
-        image = self._image
-        # A call that overran the period runs this timer again before the next frame arrives.
-        if not pairs or image is None or image.header.stamp == self._asked:
+        if not pairs:
+            self._queue.clear()
+            self._report_queue()
             return
+        overdue = self._queue.expired(self._now_s())
+        if overdue is not None:
+            self._abandon(overdue)
+        # One question at a time: a service's answer comes back through the executor. Taken, the
+        # frame counts as in flight, so the queue's count never reads 0 while it is worked on.
+        image = None if self._queue.in_flight is not None else self._queue.take(self._now_s())
+        if image is None:
+            self._report_queue()
+            return
+        self._report_queue()
         phrases = [phrase for _, phrase in pairs]
         names = {phrase: name for name, phrase in pairs}
         age = (
@@ -125,9 +198,10 @@ class Detector(Node):
         ).nanoseconds / 1e9
         if age > self._max_image_age_s:
             self.get_logger().warning(
-                f"the newest camera frame is {age:.1f} s old; not asking about it",
+                f"a camera frame is {age:.1f} s old; not asking about it",
                 throttle_duration_sec=5.0,
             )
+            self._done()
             return
 
         if self._segment_service:
@@ -146,35 +220,88 @@ class Detector(Node):
             )
         except (RuntimeError, ValueError) as error:
             self.get_logger().warning(str(error), throttle_duration_sec=5.0)
+            self._retry(image)
             return
-        self._asked = image.header.stamp
-        self._publish(image, reply, names)
+        else:
+            self._publish(image, reply, names)
+        finally:
+            self._done()
+
+    def _done(self):
+        """The frame in flight is answered or given up on."""
+        self._queue.done()
+        self._report_queue()
+
+    def _abandon(self, image):
+        """A request that was never answered: forget it, so a late answer is ignored, and retry."""
+        self.get_logger().warning(
+            f"{self._segment_service} did not answer in time; asking again later",
+            throttle_duration_sec=5.0,
+        )
+        future = self._pending
+        if future is not None:
+            self._segmenter.remove_pending_request(future)
+            self._pending = None
+        self._done()
+        self._retry(image)
+
+    def _retry(self, image):
+        """Queue a keyframe whose segmentation failed once more, first.
+
+        Its view is the world model's only one from there for a while (a keyframe is not taken
+        again from the same spot), so one error must not lose it. A live stream has newer frames.
+        """
+        if not self._still:
+            return
+        key = (image.header.stamp.sec, image.header.stamp.nanosec, image.header.frame_id)
+        outcome = self._queue.retry_once(image, key, self._now_s())
+        if outcome != "requeued":
+            why = "failed twice" if outcome == "failed_twice" else "found the queue full"
+            self.get_logger().warning(
+                f"a keyframe {why}; its view goes unsegmented", throttle_duration_sec=5.0
+            )
 
     def _ask_service(self, image, phrases, names):
-        # One question at a time: the answer comes back through the executor, not this call.
-        if self._segmenting:
-            return
         if not self._segmenter.service_is_ready():
             self.get_logger().warning(
                 f"no segmentation service at {self._segment_service}; is sam3_inference running?",
                 throttle_duration_sec=5.0,
             )
+            # Asked about once the service is up: a keyframe is not lost to a late start.
+            self._done()
+            self._queue.requeue(image, self._now_s())
             return
         request = self._segment_request(image=image, prompts=phrases, min_score=self._box_threshold)
-        self._segmenting = True
-        self._asked = image.header.stamp
-        self._segmenter.call_async(request).add_done_callback(
-            lambda future: self._on_segmented(image, names, future)
-        )
+        self._report_queue()
+        future = self._segmenter.call_async(request)
+        self._pending = future
+        future.add_done_callback(lambda done: self._on_segmented(image, names, done))
 
     def _on_segmented(self, image, names, future):
-        self._segmenting = False
-        result = future.result()
+        # An answer to a request given up on is not this frame's any more.
+        if future is not self._pending:
+            return
+        self._pending = None
+        try:
+            self._segmented(image, names, future)
+        finally:
+            self._done()
+        # The next keyframe straight away, not at the next tick; a stream keeps detect_rate_hz.
+        if self._still:
+            self._tick()
+
+    def _segmented(self, image, names, future):
+        try:
+            result = future.result()
+        except Exception as error:  # noqa: BLE001 - any failure of the call is a lost answer
+            result, why = None, str(error)
+        else:
+            why = result.message if result is not None else "no answer"
         if result is None or not result.success:
             self.get_logger().warning(
-                f"{self._segment_service} refused: {result.message if result else 'no answer'}",
-                throttle_duration_sec=5.0,
+                f"{self._segment_service} refused: {why}", throttle_duration_sec=5.0
             )
+            self._retry(image)
             return
         instances = suppress_duplicates(instances_from_segments(result.segments))
         reply = {"model": "sam3.1", "instances": instances}
@@ -191,6 +318,12 @@ class Detector(Node):
                 for instance, embedding in zip(instances, embedded["embeddings"], strict=True):
                     instance["embedding"] = embedding
         self._publish(image, reply, names)
+        # Drawn after the masks are out: a picture for a person must not cost the world model.
+        if self._overlay.get_subscription_count() > 0:
+            try:
+                self._overlay.publish(overlay(image, instances))
+            except (ValueError, KeyError, IndexError) as error:
+                self.get_logger().warning(f"overlay not drawn: {error}", throttle_duration_sec=5.0)
 
     def close(self):
         if self._client is not None:
@@ -199,6 +332,33 @@ class Detector(Node):
     def _publish(self, image, reply, names):
         warn = self.get_logger().warning
         self._publisher.publish(masks_from_reply(image, reply, names, warn))
+
+
+def _colour(label):
+    hue = int(hashlib.md5(label.encode()).hexdigest()[:6], 16) / 0xFFFFFF
+    return tuple(int(c * 255) for c in colorsys.hsv_to_rgb(hue, 0.75, 1.0))
+
+
+def overlay(image, instances):
+    """The image with each instance's mask tinted and its box labelled, as rgb8 on its header."""
+    frame = image_to_array(image).astype(np.float32)
+    boxes = []
+    for instance in instances:
+        x, y, w, h = instance["roi"]
+        region = frame[y : y + h, x : x + w]
+        mask = np.asarray(instance["mask"])[: region.shape[0], : region.shape[1]] > 0
+        colour = _colour(instance["label"])
+        region[mask] = region[mask] * 0.45 + np.array(colour, np.float32) * 0.55
+        boxes.append((instance["label"], instance["score"], x, y, w, h, colour))
+    picture = PilImage.fromarray(frame.astype(np.uint8))
+    draw = ImageDraw.Draw(picture)
+    for label, score, x, y, w, h, colour in boxes:
+        draw.rectangle((x, y, x + w, y + h), outline=colour, width=2)
+        draw.text((x + 3, max(0, y - 12)), f"{label} {score:.2f}", fill=colour)
+    out = Image(header=image.header, height=picture.height, width=picture.width, encoding="rgb8")
+    out.step = 3 * picture.width
+    out.data = picture.tobytes()
+    return out
 
 
 def main():

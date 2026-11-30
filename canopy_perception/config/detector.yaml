@@ -21,16 +21,26 @@
     # rebuilds its socket.
     zmq_timeout_ms: 20000
 
-    # How soon after an answer the next question is asked; the call itself blocks.
+    # How soon after an answer the next question is asked about a live stream; the call itself
+    # blocks. Keyframes are asked about as soon as the last answer is in.
     detect_rate_hz: 1.0
 
-    # The world model's frames from a still base, the only ones it uses masks from: at 1.6 s a
-    # frame, none to spare on the others.
+    # The world model's keyframes, one per view from a still base and camera, the only frames it
+    # uses masks from: queued oldest first and each segmented, while the robot walks on.
     still_frames: true
+    # Keyframes held while the model works; past this the oldest view is dropped (warned).
+    max_queue: 64
 
-    # Frames older than this are not asked about. A still frame can wait for the other camera's
-    # turn: the world model's frame_history_s covers this and the 1.6 s.
-    max_image_age_s: 8.0
+    # A keyframe whose segmentation failed is asked about once more after this long, so a server
+    # that fails at once is not hammered through the whole queue.
+    retry_delay_s: 5.0
+    # A segmentation service request unanswered this long is given up on and its keyframe retried.
+    # Well past the slowest answer seen from SAM 3.1 on a loaded GPU.
+    request_timeout_s: 60.0
+
+    # Frames older than this are not asked about. A keyframe waits its turn behind the others on a
+    # slow model; the world model keeps its depth and poses as long as this.
+    max_image_age_s: 300.0
 
     # SAM 3.1's score is its match times the word's presence in the frame. On 202 renders of a
     # six-room flat this list scored F1 0.68 at 0.6 (YOLOE 0.56 at best on it): 0.7 scores 0.70 but

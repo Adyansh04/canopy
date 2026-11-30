@@ -334,6 +334,33 @@ cv::Mat completeMap(
     return settleEnclosedUnknown(closed, furniture);
 }
 
+cv::Mat maskedOut(
+    const cv::Mat& cells, const GridGeometry& geometry, std::span<const std::int8_t> mask,
+    const GridGeometry& mask_geometry, int keep_out_from)
+{
+    cv::Mat out = cells.clone();
+    if (mask.size() != mask_geometry.cellCount() || out.rows != geometry.height ||
+        out.cols != geometry.width)
+    {
+        return out;
+    }
+    for (int y = 0; y < geometry.height; ++y)
+    {
+        auto* row = out.ptr<std::uint8_t>(y);
+        for (int x = 0; x < geometry.width; ++x)
+        {
+            const CellIndex at = mask_geometry.toCell(geometry.centreX(x), geometry.centreY(y));
+            if (mask_geometry.contains(at) &&
+                static_cast<int>(mask[static_cast<std::size_t>(mask_geometry.index(at))]) >=
+                    keep_out_from)  // NOLINT(bugprone-signed-char-misuse): -1 is unknown
+            {
+                row[x] = kOccupied;
+            }
+        }
+    }
+    return out;
+}
+
 cv::Mat classifyOccupancy(
     const std::int8_t* data, const GridGeometry& geometry, int free_below, int occupied_above)
 {
