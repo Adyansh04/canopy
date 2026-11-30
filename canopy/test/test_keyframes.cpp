@@ -57,7 +57,7 @@ TEST(Keyframes, ViewHeldOnlyWhenEveryPoseIsNearTheLast)
 
 TEST(Keyframes, NewViewOnFirstTurnMoveOrAge)
 {
-    const KeyframeRule          rule;  // 10 deg, 0.3 m, 20 s
+    const KeyframeRule          rule;  // 10 deg, 0.3 m, 5 s
     const Eigen::Isometry3d     level = camera(0, 0, 0);
     const std::vector<KeptView> kept{ { .pose = level, .stamp_s = 5.0 } };
     EXPECT_TRUE(isNewView({}, level, 5.0, rule));
@@ -65,7 +65,38 @@ TEST(Keyframes, NewViewOnFirstTurnMoveOrAge)
     EXPECT_TRUE(isNewView(kept, camera(0, 0, 12 * kDeg), 6.0, rule));
     EXPECT_TRUE(isNewView(kept, camera(0, 0, 0, 17 * kDeg), 6.0, rule));  // look down
     EXPECT_TRUE(isNewView(kept, camera(0.4, 0, 0), 6.0, rule));
-    EXPECT_TRUE(isNewView(kept, level, 25.0, rule));
+    EXPECT_FALSE(isNewView(kept, level, 9.0, rule));
+    EXPECT_TRUE(isNewView(kept, level, 11.0, rule));
+}
+
+TEST(Keyframes, DefaultPeriodKeepsAStandingRobotInsideACameraConsumersAge)
+{
+    // grove-g1 reads stills up to 12 s old.
+    EXPECT_LE(KeyframeRule{}.period_s, 5.0);
+}
+
+TEST(Keyframes, AForcedFrameIsAKeyframeOfAViewAlreadyGiven)
+{
+    const KeyframeRule          rule;
+    const std::vector<KeptView> kept{ { .pose = camera(0, 0, 0), .stamp_s = 5.0 } };
+    EXPECT_FALSE(isKeyframe(kept, camera(0, 0, 0.01), 6.0, rule, false));
+    EXPECT_TRUE(isKeyframe(kept, camera(0, 0, 0.01), 6.0, rule, true));
+}
+
+TEST(Keyframes, NoSettleWindowBeforeTimeZero)
+{
+    EXPECT_FALSE(settleStamps(0.4, 1.0).has_value());
+    const auto stamps = settleStamps(3.0, 1.0);
+    ASSERT_TRUE(stamps.has_value());
+    EXPECT_THAT(*stamps, testing::ElementsAre(2.0, 2.5, 3.0));
+}
+
+TEST(Keyframes, ErasesOnlyWhatIsOlderThanTheAgeCap)
+{
+    std::deque<KeptView> kept{ { .stamp_s = 1.0 }, { .stamp_s = 50.0 }, { .stamp_s = 100.0 } };
+    EXPECT_EQ(eraseOlder(kept, 120.0, 100.0), 1U);
+    ASSERT_EQ(kept.size(), 2U);
+    EXPECT_DOUBLE_EQ(kept.front().stamp_s, 50.0);
 }
 
 TEST(Keyframes, LookingUpAndBackGivesTheLevelViewOnce)

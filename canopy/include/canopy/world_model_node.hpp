@@ -53,6 +53,7 @@
 #include "canopy/object_map.hpp"
 #include "canopy/room_segmentation.hpp"
 #include "canopy/room_typing.hpp"
+#include "canopy/second_look.hpp"
 #include "canopy/stillness.hpp"
 #include "canopy/viewpoint_planner.hpp"
 #include "canopy/world_render.hpp"
@@ -113,6 +114,8 @@ private:
         // Keyframes given to the detector whose masks have not come back, oldest first.
         std::deque<Keyframe>  keyframes;
         std::vector<KeptView> recent_views;  // The newest keyframes' cameras in the map.
+        // The next still frame is a keyframe whatever the rules say: a second look's first.
+        bool force_keyframe = false;
     };
 
     struct RoomState
@@ -166,6 +169,10 @@ private:
 
     /// Integrates queued depth frames and masks old enough for their transform to exist.
     void integratePending();
+    /// Stops forcing a keyframe at a second look's spot.
+    void endSecondLook();
+    /// Whether the base stood at the second look being walked to when @p stamp.
+    [[nodiscard]] bool atSecondLook(double stamp) const;
     /// Publishes the colour frames up to @p horizon that are keyframes, and keeps them.
     void takeKeyframes(CameraFeed& camera, double horizon);
     void integrateMasks(CameraFeed& camera, const canopy_msgs::msg::InstanceMaskArray& masks);
@@ -242,9 +249,10 @@ private:
     double       still_linear_      = 0.05;
     double       still_angular_     = 0.05;
     double       settle_s_          = 1.0;
-    double       still_view_rad_    = 0.03;
+    double       still_view_rad_    = 0.05;
     KeyframeRule keyframe_rule_;
-    std::size_t  keyframe_max_           = 64;
+    std::size_t  keyframe_max_           = 80;
+    double       keyframe_max_age_s_     = 180.0;
     double       tf_wait_s_              = 0.2;
     double       resegment_period_s_     = 5.0;
     double       autosave_period_s_      = 60.0;
@@ -297,9 +305,12 @@ private:
     double        min_furniture_depth_ = 0.2;  // Thinner solid bands are walls to the map fit, m.
     double        second_look_reach_   = 3.0;  // Farthest walk back to a glimpse, m.
     CleanupParams cleanup_params_;             // What ~/clean_up takes out.
-    std::set<int> looked_again_;               // Glimpses already given their second look.
-    std::map<int, Footprint> fitted_;          // Object boxes taken from the map, by id.
-    std::optional<Viewpoint> heading_to_;      // The viewpoint being visited, for RViz.
+    LookLedger    looked_again_;               // Glimpses already given their second look.
+    SecondLookLimits second_look_limits_;
+    // Where the second look being walked to stands, until it is reported.
+    std::optional<Eigen::Vector2d> second_look_spot_;
+    std::map<int, Footprint>       fitted_;      // Object boxes taken from the map, by id.
+    std::optional<Viewpoint>       heading_to_;  // The viewpoint being visited, for RViz.
     struct Visit
     {
         double              x      = 0.0;
@@ -337,6 +348,7 @@ private:
     FrameTally depth_tally_;
     FrameTally mask_tally_;
     int        keyframes_taken_ = 0;  // Since the last viewpoint.
+    int        views_moving_    = 0;  // Still frames viewStill rejected, since the last viewpoint.
     // Time this node's own work takes, since the last viewpoint: what keeps the world model
     // real time beside a detector's queue.
     struct Timing

@@ -178,11 +178,6 @@ constexpr std::size_t kNumberedVisits = 5;
 constexpr double kTrailSpacing = 0.1;
 /// Widest standoff an approach request may ask for, m.
 constexpr double kMaxStandoff = 10.0;
-/// Glimpses seen from this near a second look's spot share its stop, m: where the robot stood
-/// for one keyframe stands within Nav2's goal tolerance and a turn's drift of the next.
-constexpr double kSameSpot = 0.3;
-/// Glimpses this close in bearing share a heading at that stop, rad (20 deg): one view holds both.
-constexpr double kSameHeading = 0.35;
 
 }  // namespace
 
@@ -393,6 +388,12 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
     objects.kin_similarity =
         declare_parameter<double>("objects.kin_similarity", objects.kin_similarity);
     second_look_reach_ = declare_parameter<double>("objects.second_look_reach", second_look_reach_);
+    second_look_limits_.same_spot_m = declare_parameter<double>(
+        "objects.second_look_same_spot_m",
+        second_look_limits_.same_spot_m);
+    second_look_limits_.same_heading_rad = declare_parameter<double>(
+        "objects.second_look_same_heading_rad",
+        second_look_limits_.same_heading_rad);
     objects.support_labels = declare_parameter<std::vector<std::string>>(
         "objects.support_labels",
         objects.support_labels);
@@ -511,9 +512,10 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
         declare_parameter<double>("keyframe.min_move_m", keyframe_rule_.min_move_m);
     keyframe_rule_.period_s =
         declare_parameter<double>("keyframe.period_s", keyframe_rule_.period_s);
-    keyframe_max_ = static_cast<std::size_t>(std::max<std::int64_t>(
+    keyframe_max_       = static_cast<std::size_t>(std::max<std::int64_t>(
         1,
         declare_parameter<int>("keyframe.max", static_cast<int>(keyframe_max_))));
+    keyframe_max_age_s_ = declare_parameter<double>("keyframe.max_age_s", keyframe_max_age_s_);
     for (const std::string& name : declare_parameter<std::vector<std::string>>(
              "cameras",
              std::vector<std::string>{ "camera" }))
@@ -549,7 +551,7 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
         // Reliable, as both the real and the mock detector publish them.
         camera.masks_sub = create_subscription<canopy_msgs::msg::InstanceMaskArray>(
             prefix + "instance_masks",
-            rclcpp::QoS(rclcpp::KeepLast(4)).reliable(),
+            rclcpp::QoS(rclcpp::KeepLast(keyframe_max_)).reliable(),
             [this, &camera](const canopy_msgs::msg::InstanceMaskArray::ConstSharedPtr& masks) {
                 onMasks(camera, masks);
             });
@@ -718,6 +720,7 @@ void WorldModelNode::onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& m
     cells_    = std::move(cells);
     geometry_ = geometry;
     updatePlanCells();
+    coverage_.setMap(cells_, geometry_);
     coverage_.setSurfaces(objects_.surfaces());
     map_changed_ = true;
     applyRestore();
@@ -748,7 +751,6 @@ void WorldModelNode::updatePlanCells()
         // 100 is Nav2's occupied, which its keepout filter makes lethal.
         plan_cells_ = maskedOut(cells_, geometry_, keepout_mask_->data, mask_geometry, 100);
     }
-    coverage_.setMap(plan_cells_, geometry_);
 }
 
 WorldModelNode::CameraFeed::CameraFeed(std::string feed_name, bool credits_coverage, double history_s)
@@ -1048,6 +1050,23 @@ Footprint WorldModelNode::footprintOf(const MappedObject& object) const
     return fitted != fitted_.end() ? fitted->second : object.box();
 }
 
+void WorldModelNode::endSecondLook()
+{
+    second_look_spot_.reset();
+    for (CameraFeed& camera : cameras_)
+    {
+        camera.force_keyframe = false;
+    }
+}
+
+bool WorldModelNode::atSecondLook(double stamp) const
+{
+    const auto base = mapFrom(base_frame_, rclcpp::Time(static_cast<std::int64_t>(stamp * 1e9)));
+    return second_look_spot_ && base &&
+           (base->translation().head<2>() - *second_look_spot_).norm() <=
+               second_look_limits_.same_spot_m;
+}
+
 bool WorldModelNode::wasStill(double stamp) const
 {
     return !require_stillness_ ||
@@ -1061,11 +1080,16 @@ bool WorldModelNode::viewStill(const std::string& frame, double stamp) const
         return true;
     }
     // The window's start, middle and end: a tilt still settling moves one of them.
+    const auto stamps = settleStamps(stamp, settle_s_);
+    if (!stamps)
+    {
+        return false;
+    }
     std::array<Eigen::Isometry3d, 3> poses;
     for (std::size_t i = 0; i < poses.size(); ++i)
     {
-        const double at   = stamp - (settle_s_ * static_cast<double>(2 - i) / 2.0);
-        const auto   pose = mapFrom(frame, rclcpp::Time(static_cast<std::int64_t>(at * 1e9)));
+        const auto pose =
+            mapFrom(frame, rclcpp::Time(static_cast<std::int64_t>((*stamps)[i] * 1e9)));
         if (!pose)
         {
             return false;
@@ -1083,8 +1107,9 @@ WorldModelNode::mapFrom(const std::string& frame, const builtin_interfaces::msg:
         return tf2::transformToEigen(
             tf_buffer_.lookupTransform(map_frame_, frame, rclcpp::Time(stamp)));
     }
-    catch (const tf2::TransformException&)
+    catch (const std::exception&)
     {
+        // tf2's lookup errors, and rclcpp::Time's for a stamp before time zero.
         return std::nullopt;
     }
 }
@@ -1267,18 +1292,27 @@ void WorldModelNode::integratePending()
 
 void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
 {
+    // A detector that died would pin its keyframes, depth and all, for good.
+    mask_tally_.dropped +=
+        static_cast<int>(eraseOlder(camera.keyframes, horizon, keyframe_max_age_s_));
     while (!camera.pending_color.empty() &&
            seconds(camera.pending_color.front()->header.stamp) <= horizon)
     {
         const auto color = camera.pending_color.front();
         camera.pending_color.pop_front();
         const double stamp = seconds(color->header.stamp);
-        if (!wasStill(stamp) || !viewStill(color->header.frame_id, stamp))
+        if (!wasStill(stamp))
         {
             continue;
         }
-        const auto view = mapFrom(color->header.frame_id, color->header.stamp);
-        if (!view || !isNewView(camera.recent_views, *view, stamp, keyframe_rule_))
+        if (!viewStill(color->header.frame_id, stamp))
+        {
+            ++views_moving_;
+            continue;
+        }
+        const auto view   = mapFrom(color->header.frame_id, color->header.stamp);
+        const bool forced = camera.force_keyframe && atSecondLook(stamp);
+        if (!view || !isKeyframe(camera.recent_views, *view, stamp, keyframe_rule_, forced))
         {
             continue;
         }
@@ -1299,6 +1333,7 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
             camera.keyframes.pop_front();
             ++mask_tally_.dropped;
         }
+        camera.force_keyframe = camera.force_keyframe && !forced;
         camera.recent_views.push_back({ .pose = *view, .stamp_s = stamp });
         if (camera.recent_views.size() > 16)
         {
@@ -1315,7 +1350,7 @@ void WorldModelNode::onMasks(
     // Held like depth: a fast detector answers before its frame's transform, or the frame itself,
     // has arrived here. Empty ones too: finding nothing is how an object that has gone is noticed.
     camera.pending_masks.push_back(masks);
-    while (camera.pending_masks.size() > 16)
+    while (camera.pending_masks.size() > keyframe_max_)
     {
         camera.pending_masks.pop_front();
         ++mask_tally_.dropped;
@@ -1810,9 +1845,13 @@ void WorldModelNode::onNextViewpoint(
     }
     const auto               started = std::chrono::steady_clock::now();
     std::optional<Viewpoint> look    = frontier ? std::nullopt : secondLook(*robot);
-    Plan                     plan    = look ? Plan{ PlanStatus::kViewpoint, std::move(*look), {} } :
-                                       frontier ? planner_.nextFrontier(plan_cells_, geometry_, *robot) :
-                                                  planner_.nextCoverage(coverage_, room_labels_, *robot);
+    if (!look)
+    {
+        endSecondLook();
+    }
+    Plan plan = look     ? Plan{ PlanStatus::kViewpoint, std::move(*look), {} } :
+                frontier ? planner_.nextFrontier(plan_cells_, geometry_, *robot) :
+                           planner_.nextCoverage(coverage_, room_labels_, *robot, plan_cells_);
     // The frontier pass leaves corners of the map too small to walk to, behind a wardrobe or in a
     // notch of a room, and the camera pass maps most of them on its way: the rest get a look.
     if (!frontier && plan.status == PlanStatus::kDone)
@@ -1887,7 +1926,8 @@ void WorldModelNode::onNextViewpoint(
     RCLCPP_INFO(
         get_logger(),
         "viewpoint %u at (%.2f, %.2f), %zu headings, gain %.0f, cost %.1f s, planned in %.0f ms, "
-        "%.1f m2 mapped; since the last: %d keyframes; mask frames %d used, %d moving, %d without "
+        "%.1f m2 mapped; since the last: %d keyframes, %d still frames turning; mask frames %d "
+        "used, %d moving, %d without "
         "depth, %d without pose, %d dropped; work ms mean/max (count): depth %.1f/%.1f (%d), "
         "masks %.1f/%.1f (%d), cloud %.1f/%.1f (%d), state %.1f/%.1f (%d)",
         viewpoint.id,
@@ -1899,6 +1939,7 @@ void WorldModelNode::onNextViewpoint(
         took_ms,
         cv::countNonZero(cells_ != kUnknown) * geometry_.resolution * geometry_.resolution,
         keyframes_taken_,
+        views_moving_,
         mask_tally_.used,
         mask_tally_.moving,
         mask_tally_.no_depth,
@@ -1919,6 +1960,7 @@ void WorldModelNode::onNextViewpoint(
     mask_tally_      = {};
     depth_tally_     = {};
     keyframes_taken_ = 0;
+    views_moving_    = 0;
     depth_timing_    = {};
     mask_timing_     = {};
     cloud_timing_    = {};
@@ -1933,25 +1975,14 @@ std::optional<Viewpoint> WorldModelNode::secondLook(const Pose2D& robot)
     const MappedObject* best          = nullptr;
     double              best_distance = second_look_reach_;
     bool                prepared      = false;
-    // Only where a viewpoint may stand, reached over traversable floor: the map may have grown
-    // around the spot since, and a stop inside an obstacle's inflation leaves Nav2 no way out.
-    const auto standable = [&](const Eigen::Vector2d& spot) {
-        if (!prepared)
-        {
-            planner_.prepare(plan_cells_, geometry_, robot);
-            prepared = true;
-        }
-        const CellIndex at = geometry_.toCell(spot.x(), spot.y());
-        return geometry_.contains(at) &&
-               planner_.clearance().at<float>(at.y, at.x) >=
-                   planner_.params().robot_radius + planner_.params().clearance_margin &&
-               std::isfinite(planner_.travel()[static_cast<std::size_t>(geometry_.index(at))]);
+    // Past confirm_s a glimpse is dropped whatever a look shows.
+    const auto due = [&](const MappedObject& object) {
+        return !looked_again_.contains(object.id) &&
+               stamp - object.first_seen <= objects_.params().confirm_s;
     };
     for (const MappedObject* object : objects_.glimpses())
     {
-        // Past confirm_s it is dropped whatever a look shows.
-        if (looked_again_.contains(object->id) ||
-            stamp - object->first_seen > objects_.params().confirm_s)
+        if (!due(*object))
         {
             continue;
         }
@@ -1961,7 +1992,14 @@ std::optional<Viewpoint> WorldModelNode::secondLook(const Pose2D& robot)
         {
             continue;
         }
-        if (!standable(object->seen_from))
+        // Only where a viewpoint may stand, reached over traversable floor: the map may have grown
+        // around the spot since, and a stop inside an obstacle's inflation leaves Nav2 no way out.
+        if (!prepared)
+        {
+            planner_.prepare(plan_cells_, geometry_, robot);
+            prepared = true;
+        }
+        if (!planner_.standable(geometry_, object->seen_from.x(), object->seen_from.y()))
         {
             // Never looked at again, a glimpse is dropped at confirm_s: say why it was passed over.
             RCLCPP_INFO(
@@ -1978,36 +2016,30 @@ std::optional<Viewpoint> WorldModelNode::secondLook(const Pose2D& robot)
     {
         return std::nullopt;
     }
-    // One stop for every glimpse seen from about there, one heading per direction: a stop's
-    // cameras glimpse several things at once, and the pieces of one object lie the same way.
     const Eigen::Vector2d spot = best->seen_from;
-    Viewpoint             view = planner_.glance(spot.x(), spot.y(), 0.0);
-    view.headings.clear();
-    int looks = 0;
+    std::vector<Glimpse>  candidates;
     for (const MappedObject* object : objects_.glimpses())
     {
-        if (looked_again_.contains(object->id) ||
-            stamp - object->first_seen > objects_.params().confirm_s ||
-            (object->seen_from - spot).norm() > kSameSpot)
+        if (due(*object))
         {
-            continue;
+            candidates.push_back({ .id         = object->id,
+                                   .seen_from  = object->seen_from,
+                                   .box_centre = object->box_centre });
         }
-        looked_again_.insert(object->id);
-        ++looks;
-        const Eigen::Vector2d to      = object->box_centre - spot;
-        const double          heading = std::atan2(to.y(), to.x());
-        if (std::ranges::none_of(view.headings, [heading](double other) {
-                return std::abs(std::remainder(heading - other, 2.0 * std::numbers::pi)) <
-                       kSameHeading;
-            }))
-        {
-            view.headings.push_back(heading);
-        }
+    }
+    const GlimpseGroup group = groupGlimpses(candidates, spot, second_look_limits_);
+    Viewpoint          view  = planner_.glance(spot.x(), spot.y(), 0.0);
+    view.headings            = group.headings_rad;
+    looked_again_.claim(view.id, group.ids);
+    second_look_spot_ = spot;
+    for (CameraFeed& camera : cameras_)
+    {
+        camera.force_keyframe = true;
     }
     RCLCPP_INFO(
         get_logger(),
-        "second look at %d glimpses seen from (%.2f, %.2f), %zu headings",
-        looks,
+        "second look at %zu glimpses seen from (%.2f, %.2f), %zu headings",
+        group.ids.size(),
         spot.x(),
         spot.y(),
         view.headings.size());
@@ -2059,6 +2091,11 @@ void WorldModelNode::onReportViewpoint(
                 std::numbers::pi);
     }
     planner_.report(coverage_, request->viewpoint_id, request->reached);
+    looked_again_.settle(request->viewpoint_id, request->reached);
+    if (heading_to_ && heading_to_->id == request->viewpoint_id)
+    {
+        endSecondLook();
+    }
     const auto visit = std::ranges::find(visits_, request->viewpoint_id, &Visit::id);
     if (visit != visits_.end())
     {

@@ -40,4 +40,20 @@ bool isNewView(
     });
 }
 
+bool isKeyframe(
+    std::span<const KeptView> recent, const Eigen::Isometry3d& view, double stamp_s,
+    const KeyframeRule& rule, bool forced)
+{
+    return forced || isNewView(recent, view, stamp_s, rule);
+}
+
+std::optional<std::array<double, 3>> settleStamps(double stamp_s, double settle_s)
+{
+    if (stamp_s < settle_s)
+    {
+        return std::nullopt;
+    }
+    return std::array<double, 3>{ stamp_s - settle_s, stamp_s - (0.5 * settle_s), stamp_s };
+}
+
 }  // namespace canopy

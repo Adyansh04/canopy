@@ -438,8 +438,13 @@ std::optional<WorldSnapshot> loadWorld(const std::string& directory, std::string
             object.operator_label  = node["operator_label"].as<std::string>("");
             object.operator_named  = node["operator_named"].as<bool>(false);
             object.removed_by      = node["removed_by"].as<std::string>("");
-            object.box_pinned      = node["box_pinned"].as<bool>(false);
-            object.checked         = node["checked"].as<bool>(false);
+            // Restored, the newest counted sighting is the last seen.
+            if (object.observations > 0)
+            {
+                object.sighting_stamps = { object.last_seen };
+            }
+            object.box_pinned = node["box_pinned"].as<bool>(false);
+            object.checked    = node["checked"].as<bool>(false);
             if (object.box_pinned)
             {
                 // Its saved box is the operator's, and restore() keeps it.

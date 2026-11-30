@@ -20,6 +20,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -144,6 +145,22 @@ struct ObjectEvent
 /// The kind a name names, for loading.
 [[nodiscard]] std::optional<ObjectEvent::Kind> kindNamed(std::string_view name);
 
+/// How many counted sighting stamps an object keeps.
+inline constexpr std::size_t kMaxSightingStamps = 16;
+
+/**
+ * @brief Whether a detection at @p stamp_s is a sighting of its own.
+ *
+ * Late, out-of-order keyframe masks count: only a counted sighting within @p gap_s on either side
+ * makes it one instant with that one.
+ *
+ * @param[in] counted The stamps of the sightings counted so far, any order.
+ */
+[[nodiscard]] bool isNewSighting(std::span<const double> counted, double stamp_s, double gap_s);
+
+/// Adds @p stamp_s to @p counted, keeping the newest kMaxSightingStamps in order.
+void recordSighting(std::vector<double>& counted, double stamp_s);
+
 struct MappedObject
 {
     int                          id = 0;
@@ -172,6 +189,9 @@ struct MappedObject
     int         misses       = 0;
     ObjectState state        = ObjectState::kActive;
     int         support      = 0;  ///< Id of the object it rests on, 0 if none.
+    /// Stamps of the latest counted sightings, oldest first, s: a mask that comes back late counts
+    /// against these, not only against the newest.
+    std::vector<double> sighting_stamps;
     /// Its best view so far, for crops and captions: mask area weighted towards the image centre.
     double best_view_score = 0.0;
 

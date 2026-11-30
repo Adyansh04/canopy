@@ -188,6 +188,10 @@ struct PlanGaps
  * @param occupied_above Values at or above this are occupied; between the two is unknown.
  * @return A CV_8U image of Cell values, height rows by width columns.
  */
+cv::Mat classifyOccupancy(
+    const std::int8_t* data, const GridGeometry& geometry, int free_below = 25,
+    int occupied_above = 65);
+
 /**
  * @brief A copy of @p cells with every cell a keep-out mask holds marked occupied.
  *
@@ -202,13 +206,9 @@ struct PlanGaps
  *                      reads 100 as occupied).
  * @return The masked copy; @p cells cloned when the mask does not match its own grid.
  */
-cv::Mat maskedOut(
+[[nodiscard]] cv::Mat maskedOut(
     const cv::Mat& cells, const GridGeometry& geometry, std::span<const std::int8_t> mask,
     const GridGeometry& mask_geometry, int keep_out_from);
-
-cv::Mat classifyOccupancy(
-    const std::int8_t* data, const GridGeometry& geometry, int free_below = 25,
-    int occupied_above = 65);
 
 }  // namespace canopy
 

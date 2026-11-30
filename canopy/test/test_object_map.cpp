@@ -5,6 +5,7 @@
 
 #include <gmock/gmock.h>
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -698,6 +699,35 @@ TEST(ObjectMap, CountsTwoCamerasAtOneInstantAsOneSighting)
     EXPECT_EQ(map.pruneUnconfirmed(ObjectMapParams{}.confirm_s + 10.0), 1);
     EXPECT_EQ(byLabel(map, "vase"), nullptr);
     EXPECT_NE(byLabel(map, "table"), nullptr);
+}
+
+TEST(ObjectMap, CountsALateKeyframeMaskAsASightingOfItsOwn)
+{
+    // A slow detector's masks for an older keyframe arrive after those of a newer one.
+    const Camera camera;
+    ObjectMap    map;
+    const auto   pose = camera.pose(2.6, 0.6, std::numbers::pi / 2.0);
+    for (const double stamp : { 20.0, 1.0 })
+    {
+        Frame frame = render(camera, pose, { kTable, kWall }, { kTable }, stamp);
+        map.integrate(frame.inputs, frame.input);
+    }
+
+    EXPECT_EQ(byLabel(map, "table")->observations, 2);
+}
+
+TEST(ObjectMap, KeepsTheSightingStampsAcrossAMerge)
+{
+    std::vector<double> counted;
+    for (int i = 0; i < 20; ++i)
+    {
+        recordSighting(counted, static_cast<double>(19 - i));
+    }
+    EXPECT_EQ(counted.size(), kMaxSightingStamps);
+    EXPECT_TRUE(std::ranges::is_sorted(counted));
+    EXPECT_DOUBLE_EQ(counted.back(), 19.0);
+    EXPECT_FALSE(isNewSighting(counted, 18.97, 0.05));
+    EXPECT_TRUE(isNewSighting(counted, 18.5, 0.05));
 }
 
 TEST(ObjectMap, JoinsTwoGlimpsesOfATableBeforeDroppingEither)

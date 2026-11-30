@@ -32,6 +32,7 @@ add_library(canopy_core
   src/object_map.cpp
   src/room_segmentation.cpp
   src/room_typing.cpp
+  src/second_look.cpp
   src/stillness.cpp
   src/viewpoint_planner.cpp
   src/world_render.cpp
@@ -97,6 +98,9 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_keyframes test/test_keyframes.cpp)
   target_link_libraries(test_keyframes canopy_core)
+
+  ament_add_gmock(test_second_look test/test_second_look.cpp)
+  target_link_libraries(test_second_look canopy_core)
 
   ament_add_gmock(test_world_parts test/test_world_parts.cpp)
   target_link_libraries(test_world_parts canopy_core)
