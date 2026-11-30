@@ -26,18 +26,28 @@
     # The camera itself must hold its view over settle_s too (TF in the map, the window's start,
     # middle and end): the optical axis within still_view_rad (rad) and the camera within
     # still_linear * settle_s. A body tilting for a posture is still to the odometry, not to this.
-    still_view_rad: 0.03
+    # 0.05 is still_angular * settle_s, the turn the odometry itself allows over the window: a
+    # tighter bound than the base's own rejects frames of a base the gate above calls still.
+    # Raise it for a robot whose gait sways the head more; the viewpoint log counts the frames
+    # this rejects ("still frames turning").
+    still_view_rad: 0.05
     # Keyframes, on ~/<camera>/still_image while a detector reads them: one frame per view from a
     # still base and camera, segmented however long the detector takes. A view is new once the
     # optical axis turned keyframe.min_turn_rad (10 deg; a 17 deg posture tilt counts) or the
     # camera moved keyframe.min_move_m since the last keyframe, or after keyframe.period_s on one
-    # view. Each is kept with its depth and poses until its masks come back, at most keyframe.max
-    # per camera (the oldest go).
+    # view; a short period keeps a standing robot's detections fresh for a consumer that reads only
+    # recent stills (grove-g1 reads them up to 12 s old). Each is kept with its depth and poses
+    # until its masks come back, at most keyframe.max per camera (the oldest go) and
+    # keyframe.max_age_s long: a detector that died frees them. keyframe.max is above the
+    # detector's max_queue (64) plus the one it works on, or the newest keyframe would push the one
+    # in flight out; the mask queues here are as deep.
     keyframe:
       min_turn_rad: 0.17
       min_move_m: 0.3
-      period_s: 20.0
-      max: 64
+      period_s: 5.0
+      max: 80
+      # Several times the detector's queue at its pace (about 1 s a frame).
+      max_age_s: 180.0
     # Depth is integrated this long after its stamp, once AMCL's map -> odom has caught up.
     tf_wait_s: 0.2
     # How old a mask's frame may be when it arrives, for masks of frames that were not keyframes
@@ -215,6 +225,12 @@
       # at it again: the TV on its stand shows only a strip at the image's upper edge, and one
       # dwell caught it in a single frame.
       second_look_reach: 3.0
+      # Glimpses seen from within this of the second look's spot, m, share its stop: where the
+      # robot stood for one keyframe is within Nav2's goal tolerance and a turn's drift of the next.
+      second_look_same_spot_m: 0.3
+      # Glimpses within this bearing of each other share a heading there, rad (20 deg): one view
+      # holds both.
+      second_look_same_heading_rad: 0.35
       # Floor objects take the outline the floor plan shows under them. A blob this near a box
       # competes for it; each cell goes to the box it lies deepest in, unless further outside it
       # than fit_max_stretch; an object keeps its share if it comes to between these many times
