@@ -131,9 +131,9 @@ private:
 
     void onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& map);
     /// The cells the planner and the coverage read: the map's, with the keep-out mask's occupied.
-    void updatePlanCells();
-    void onDepth(CameraFeed& camera, sensor_msgs::msg::Image::ConstSharedPtr depth);
-    void onColor(CameraFeed& camera, sensor_msgs::msg::Image::ConstSharedPtr color);
+    void        updatePlanCells();
+    void        onDepth(CameraFeed& camera, sensor_msgs::msg::Image::ConstSharedPtr depth);
+    static void onColor(CameraFeed& camera, sensor_msgs::msg::Image::ConstSharedPtr color);
     static void
     onCameraInfo(CameraFeed& camera, const sensor_msgs::msg::CameraInfo::ConstSharedPtr& info);
     void

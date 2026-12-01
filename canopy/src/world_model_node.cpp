@@ -535,7 +535,7 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
         camera.color_sub = create_subscription<sensor_msgs::msg::Image>(
             prefix + "color/image_raw",
             sensorQos(),
-            [this, &camera](sensor_msgs::msg::Image::ConstSharedPtr color) {
+            [&camera](sensor_msgs::msg::Image::ConstSharedPtr color) {
                 onColor(camera, std::move(color));
             });
         // Reliable and deep: a keyframe dropped is a view never segmented.

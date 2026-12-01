@@ -135,6 +135,10 @@ ros2 launch canopy world_model.launch.py world_dir:=/data/worlds/home rviz:=true
 ```
 
 - `cameras`: each camera's name and its RealSense-style driver namespace.
+- `camera_transport:=compressed` reads each camera's `compressed` color and `compressedDepth`
+  images instead of the raw ones and decodes them on this machine under `/decoded<namespace>`,
+  for a link too slow for raw images, such as a robot over WiFi. `camera_info` still comes from
+  the camera.
 - `detector:=true` starts canopy_perception's detector per camera, against the host model server
   in `servers/` (start that first). In a simulator, `mock_detector` can publish the same masks.
 - `params_file`: the robot's own values over `config/canopy.yaml`, such as its footprint radius,

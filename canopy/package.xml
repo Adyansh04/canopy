@@ -31,6 +31,9 @@
   <depend>yaml-cpp</depend>
 
   <exec_depend>launch</exec_depend>
+  <exec_depend>image_transport</exec_depend>
+  <exec_depend>compressed_image_transport</exec_depend>
+  <exec_depend>compressed_depth_image_transport</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>rviz2</exec_depend>
   <!-- The run tools in scripts/. -->
