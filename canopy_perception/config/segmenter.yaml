@@ -1,0 +1,15 @@
+# The segmenter: answers ~/segment with masks for one phrase in a camera's newest frame, from the
+# semantic server (servers/semantic_server.py) or, with segment_service set, a ROS service.
+/**:
+  ros__parameters:
+    server_address: tcp://127.0.0.1:5561
+    # A SegmentObjects service to ask in place of the server; empty: the server.
+    segment_service: ""
+    # name=topic of each camera it may be asked about.
+    cameras: ["main=color/image_raw"]
+    # A frame older than this, s, is refused rather than segmented.
+    max_image_age_s: 2.0
+    box_threshold: 0.30
+    text_threshold: 0.25
+    # Past a first request's warm-up; also how long a service answer is waited for.
+    zmq_timeout_ms: 20000

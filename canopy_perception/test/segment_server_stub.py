@@ -5,10 +5,11 @@ Stands in for the models so the detector client's protocol, encoding and message
 tested without a GPU. It is as strict about the request as the real server, so a client that
 sends a transposed or float image fails the test here rather than reading as a model problem.
 
-Usage: segment_server_stub.py <port>
+Usage: segment_server_stub.py <port> [<reply delay, s>]
 """
 
 import sys
+import time
 
 import msgpack
 import msgpack_numpy as mnp
@@ -67,6 +68,7 @@ def main():
     context = zmq.Context()
     socket = context.socket(zmq.REP)
     socket.bind(f"tcp://127.0.0.1:{int(sys.argv[1])}")
+    delay_s = float(sys.argv[2]) if len(sys.argv) > 2 else 0.0
     try:
         while True:
             request = msgpack.unpackb(socket.recv(), object_hook=mnp.decode, raw=False)
@@ -74,6 +76,7 @@ def main():
             if endpoint == "ping":
                 reply = {"status": "ok", "backend": "stub", "device": "cpu"}
             elif endpoint == "segment":
+                time.sleep(delay_s)
                 reply = _segment(request.get("data") or {})
             else:
                 reply = {"error": f"unknown endpoint {endpoint!r}"}

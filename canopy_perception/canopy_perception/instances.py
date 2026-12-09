@@ -5,13 +5,22 @@ instance alone on a grey square. Instances that came from a segmentation service
 get the same here, so the world model cannot tell the two apart.
 """
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
+    from sam3_inference_msgs.msg import Segment
 
 # The background an instance is embedded on, as servers/semantic/embedding.py's.
 GREY = 128
 
 
-def box_iou(a, b):
+def box_iou(a: Sequence[float], b: Sequence[float]) -> float:
     """Intersection over union of two [x, y, w, h] boxes."""
     width = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
     height = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
@@ -21,7 +30,9 @@ def box_iou(a, b):
     return overlap / (a[2] * a[3] + b[2] * b[3] - overlap)
 
 
-def suppress_duplicates(instances, iou_threshold=0.7):
+def suppress_duplicates(
+    instances: Iterable[dict[str, Any]], iou_threshold: float = 0.7
+) -> list[dict[str, Any]]:
     """Drops an instance whose box repeats a better-scored one's, whatever either is called.
 
     Each phrase is segmented on its own, so a chair can also be an armchair: one track each
@@ -34,7 +45,9 @@ def suppress_duplicates(instances, iou_threshold=0.7):
     return kept
 
 
-def masked_crop(image, roi, mask, pad=0.1):
+def masked_crop(
+    image: np.ndarray, roi: Sequence[float], mask: np.ndarray, pad: float = 0.1
+) -> np.ndarray:
     """The instance alone on a grey square with a margin: what gets embedded for it."""
     x, y, w, h = (int(value) for value in roi)
     side = int(round(max(w, h) * (1.0 + 2.0 * pad)))
@@ -48,7 +61,7 @@ def masked_crop(image, roi, mask, pad=0.1):
     return canvas
 
 
-def instances_from_segments(segments):
+def instances_from_segments(segments: Iterable[Segment]) -> list[dict[str, Any]]:
     """A SegmentObjects answer's segments as the server's instances: label, score, roi, mask."""
     instances = []
     for segment in segments:

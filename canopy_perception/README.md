@@ -77,6 +77,9 @@ The segmenter takes `server_address`, `segment_service` (as the detector's), `ma
 
 `config/mock_detector.yaml` sets the mock's latency, rate, box margin and minimum mask size.
 
+`config/object_describer.yaml` and `config/segmenter.yaml` hold the describer's and the
+segmenter's server address, timeout and limits; canopy's `world_model.launch.py` loads the first.
+
 ## Library
 
 `canopy_perception_core`, for any node that pairs masks with depth:

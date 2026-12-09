@@ -8,8 +8,11 @@ and `ros2 param set /detector phrases "['red block', 'blue sphere']"` is what th
 and the instruction grounder write.
 """
 
+from __future__ import annotations
+
 import colorsys
 import hashlib
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import rclpy
@@ -25,7 +28,12 @@ from canopy_perception.host_clients import VisionClient, image_to_array, masks_f
 from canopy_perception.instances import instances_from_segments, masked_crop, suppress_duplicates
 from canopy_perception.keyframe_queue import KeyframeQueue
 
-# A live stream: best effort to match the relay, depth 1, the newest frame is the one to ask about.
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from rclpy.task import Future
+
+# A live stream: best effort, as camera drivers publish, depth 1, the newest frame is the one to ask about.
 STREAM_QOS = QoSProfile(
     history=HistoryPolicy.KEEP_LAST,
     depth=1,
@@ -52,7 +60,7 @@ QUEUE_QOS = QoSProfile(
 
 
 class Detector(Node):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__("detector", automatically_declare_parameters_from_overrides=True)
         self._address = self._param("server_address", "tcp://127.0.0.1:5561")
         self._max_image_age_s = float(self._param("max_image_age_s", 1.0))
@@ -116,12 +124,12 @@ class Detector(Node):
             1.0 / (max(rate_hz, 20.0) if self._still else max(rate_hz, 0.01)), self._tick
         )
 
-    def _param(self, name, default):
+    def _param(self, name: str, default: Any) -> Any:
         # get_parameter_or: a type-only declaration stays unset until written, and get_parameter
         # raises on it.
         return self.get_parameter_or(name, rclpy.parameter.Parameter(name, value=default)).value
 
-    def _handshake(self):
+    def _handshake(self) -> None:
         try:
             reply = self._client.call("ping")
         except RuntimeError as error:
@@ -134,10 +142,10 @@ class Detector(Node):
             f"model server at {self._address}: {reply.get('backend')} on {reply.get('device')}"
         )
 
-    def _now_s(self):
+    def _now_s(self) -> float:
         return self.get_clock().now().nanoseconds / 1e9
 
-    def _on_image(self, msg):
+    def _on_image(self, msg: Image) -> None:
         # No phrases is the off switch: nothing is queued, so the count reads 0.
         if not self._phrases():
             return
@@ -147,14 +155,14 @@ class Detector(Node):
             )
         self._report_queue()
 
-    def _report_queue(self):
+    def _report_queue(self) -> None:
         """Publish how many frames wait or are being segmented, when that changes."""
         waiting = self._queue.count
         if waiting != self._reported:
             self._reported = waiting
             self._queue_pub.publish(UInt32(data=waiting))
 
-    def _phrases(self):
+    def _phrases(self) -> list[tuple[str, str]]:
         """(name, phrase) pairs, one per distinct phrase, in the order they were asked for.
 
         An entry may be "name=phrase": the wording that best separates an object from its
@@ -175,7 +183,7 @@ class Detector(Node):
             pairs.append((name, phrase))
         return pairs
 
-    def _tick(self):
+    def _tick(self) -> None:
         pairs = self._phrases()
         if not pairs:
             self._queue.clear()
@@ -227,12 +235,12 @@ class Detector(Node):
         finally:
             self._done()
 
-    def _done(self):
+    def _done(self) -> None:
         """The frame in flight is answered or given up on."""
         self._queue.done()
         self._report_queue()
 
-    def _abandon(self, image):
+    def _abandon(self, image: Image) -> None:
         """A request that was never answered: forget it, so a late answer is ignored, and retry."""
         self.get_logger().warning(
             f"{self._segment_service} did not answer in time; asking again later",
@@ -245,7 +253,7 @@ class Detector(Node):
         self._done()
         self._retry(image)
 
-    def _retry(self, image):
+    def _retry(self, image: Image) -> None:
         """Queue a keyframe whose segmentation failed once more, first.
 
         Its view is the world model's only one from there for a while (a keyframe is not taken
@@ -261,7 +269,7 @@ class Detector(Node):
                 f"a keyframe {why}; its view goes unsegmented", throttle_duration_sec=5.0
             )
 
-    def _ask_service(self, image, phrases, names):
+    def _ask_service(self, image: Image, phrases: list[str], names: dict[str, str]) -> None:
         if not self._segmenter.service_is_ready():
             self.get_logger().warning(
                 f"no segmentation service at {self._segment_service}; is sam3_inference running?",
@@ -277,7 +285,7 @@ class Detector(Node):
         self._pending = future
         future.add_done_callback(lambda done: self._on_segmented(image, names, done))
 
-    def _on_segmented(self, image, names, future):
+    def _on_segmented(self, image: Image, names: dict[str, str], future: Future) -> None:
         # An answer to a request given up on is not this frame's any more.
         if future is not self._pending:
             return
@@ -290,7 +298,7 @@ class Detector(Node):
         if self._still:
             self._tick()
 
-    def _segmented(self, image, names, future):
+    def _segmented(self, image: Image, names: dict[str, str], future: Future) -> None:
         try:
             result = future.result()
         except Exception as error:  # noqa: BLE001 - any failure of the call is a lost answer
@@ -325,21 +333,21 @@ class Detector(Node):
             except (ValueError, KeyError, IndexError) as error:
                 self.get_logger().warning(f"overlay not drawn: {error}", throttle_duration_sec=5.0)
 
-    def close(self):
+    def close(self) -> None:
         if self._client is not None:
             self._client.close()
 
-    def _publish(self, image, reply, names):
+    def _publish(self, image: Image, reply: dict[str, Any], names: dict[str, str]) -> None:
         warn = self.get_logger().warning
         self._publisher.publish(masks_from_reply(image, reply, names, warn))
 
 
-def _colour(label):
+def _colour(label: str) -> tuple[int, int, int]:
     hue = int(hashlib.md5(label.encode()).hexdigest()[:6], 16) / 0xFFFFFF
     return tuple(int(c * 255) for c in colorsys.hsv_to_rgb(hue, 0.75, 1.0))
 
 
-def overlay(image, instances):
+def overlay(image: Image, instances: Sequence[dict[str, Any]]) -> Image:
     """The image with each instance's mask tinted and its box labelled, as rgb8 on its header."""
     frame = image_to_array(image).astype(np.float32)
     boxes = []
@@ -361,7 +369,7 @@ def overlay(image, instances):
     return out
 
 
-def main():
+def main() -> None:
     rclpy.init()
     node = Detector()
     try:
