@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -17,10 +18,53 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
+# The path edit comes first so the module beside this file imports; hence E402 below.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import canopy_editor as editor  # noqa: E402
+import yaml  # noqa: E402
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "canopy" / "doc" / "apartment"
+CANOPY = Path(__file__).resolve().parents[1] / "canopy"
+EXAMPLE = CANOPY / "doc" / "apartment"
+
+
+def canopy_constant(path, pattern):
+    """The first group of @p pattern in one of canopy's source files."""
+    match = re.search(pattern, (CANOPY / path).read_text())
+    if match is None:
+        raise AssertionError(f"{pattern} not found in {path}")
+    return match.group(1)
+
+
+class MirrorsCanopyTest(unittest.TestCase):
+    """The editor repeats canopy's file format and clean-up rules; a change on one side fails here."""
+
+    def test_the_file_header_is_world_stores(self):
+        magic = canopy_constant("src/world_store.cpp", r"kMagic\s*=\s*(0x[0-9A-Fa-f]+)U")
+        self.assertEqual(editor.MAGIC, int(magic, 16))
+        version = canopy_constant("src/world_store.cpp", r"kVersion\s*=\s*(\d+);")
+        self.assertEqual(editor.BIN_VERSION, int(version))
+
+    def test_the_voxel_keys_are_object_maps(self):
+        offset = canopy_constant(
+            "src/object_map.cpp", r"kKeyOffset\s*=\s*std::int64_t\{ 1 \} << (\d+);"
+        )
+        self.assertEqual(editor.KEY_OFFSET, 1 << int(offset))
+        bits = canopy_constant(
+            "src/object_map.cpp", r"kKeyMask\s*=\s*\(std::uint64_t\{ 1 \} << (\d+)\)"
+        )
+        self.assertEqual(editor.KEY_BITS, int(bits))
+        trim = canopy_constant("include/canopy/object_map.hpp", r"box_trim\s*=\s*([0-9.]+);")
+        self.assertEqual(editor.BOX_TRIM, float(trim))
+
+    def test_the_review_rules_are_the_clean_ups(self):
+        with open(CANOPY / "config" / "canopy.yaml") as stream:
+            (node,) = yaml.safe_load(stream).values()
+        cleanup = node["ros__parameters"]["cleanup"]
+        self.assertEqual(editor.FLOOR_TOP, cleanup["floor_top"])
+        self.assertEqual(editor.FLAT_LABELS, set(cleanup["flat_labels"]))
+        self.assertEqual(editor.FLOOR_STANDING, cleanup["floor_standing"])
+        self.assertEqual(editor.PIECE_SHARE, cleanup["fragment_share"])
+        self.assertEqual(editor.PIECE_RATIO, cleanup["fragment_ratio"])
 
 
 class EditorTest(unittest.TestCase):

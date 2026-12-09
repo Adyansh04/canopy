@@ -10,6 +10,8 @@ refuses to save over them. Python, not C++: a human-paced tool whose work is fil
 page, run beside the robot rather than on it.
 """
 
+from __future__ import annotations
+
 import argparse
 import array
 import contextlib
@@ -33,8 +35,15 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import yaml
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+
+    # A world.yaml object or room record: its fields and the editor's private _-prefixed ones.
+    Record = dict[str, Any]
 
 HERE = Path(__file__).resolve().parent
 CONFIG = HERE.parent / "canopy" / "config"
@@ -47,7 +56,7 @@ KEY_OFFSET = 1 << 20
 # objects.bin's header, as world_store.cpp writes it.
 MAGIC = 0x4D573147
 BIN_VERSION = 1
-# Share of footprint points left off each box side, as canopy's ObjectParams::box_trim.
+# Share of footprint points left off each box side, as canopy's ObjectMapParams::box_trim.
 BOX_TRIM = 0.02
 UNDO_DEPTH = 100
 
@@ -83,7 +92,7 @@ ROOM_DEFAULTS = {
 }
 ROOM_TEXT = ("id", "name", "type", "type_source")
 
-# Review rules, measured on four real-detector runs of the test flat: the weak and floor rules
+# Review rules, measured on four real-detector runs of a test world: the weak and floor rules
 # flagged 33 of 77 objects that matched nothing, and 2 of 132 true ones.
 WEAK_WEIGHT = 1.2
 WEAK_SIGHTINGS = 4
@@ -104,48 +113,45 @@ class Conflict(RuntimeError):
     """Someone else wrote the world since it was opened; the API answers 409."""
 
 
-def text(value):
+def text(value: object) -> str:
     """A free-text field as text: YAML reads an unquoted 3 as a number, and JSON has null."""
     return "" if value is None else str(value)
 
 
-def number(value, what):
+def number(value: object, what: str) -> float:
     """A finite number from an edit; JSON's true is no number, and Python's JSON reads NaN."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise EditError(f"{what} must be a finite number")
     return float(value)
 
 
-def pair(value, what):
+def pair(value: object, what: str) -> list[float]:
     if not isinstance(value, list) or len(value) != 2:
         raise EditError(f"{what} must be two numbers")
     return [number(v, what) for v in value]
 
 
-def top_vote(votes):
+def top_vote(votes: Mapping[str, float]) -> str:
     return max(votes, key=votes.get) if votes else ""
 
 
-# --- voxels ---------------------------------------------------------------------------------
-
-
-def key_of(x, y, z, voxel):
-    def axis(value):
+def key_of(x: float, y: float, z: float, voxel: float) -> int:
+    def axis(value: float) -> int:
         cell = math.floor(value / voxel) + KEY_OFFSET
         return min(max(cell, 0), KEY_MASK)
 
     return (axis(x) << (2 * KEY_BITS)) | (axis(y) << KEY_BITS) | axis(z)
 
 
-def centre_of(key, voxel):
-    def axis(bits):
+def centre_of(key: int, voxel: float) -> tuple[float, float, float]:
+    def axis(bits: int) -> float:
         return ((bits & KEY_MASK) - KEY_OFFSET + 0.5) * voxel
 
     return axis(key >> (2 * KEY_BITS)), axis(key >> KEY_BITS), axis(key)
 
 
-def shifted(key, dx, dy, dz):
-    def step(bits, delta):
+def shifted(key: int, dx: int, dy: int, dz: int) -> int:
+    def step(bits: int, delta: int) -> int:
         return ((bits & KEY_MASK) + delta) & KEY_MASK
 
     return (
@@ -155,7 +161,7 @@ def shifted(key, dx, dy, dz):
     )
 
 
-def overlap(inner, outer):
+def overlap(inner: Collection[int], outer: Collection[int]) -> float:
     """Share of a sample of `inner`'s voxels within one voxel of `outer`'s, as canopy measures it."""
     if not inner or not outer:
         return 0.0
@@ -174,7 +180,7 @@ def overlap(inner, outer):
     return near / len(sample)
 
 
-def fit_box(keys, voxel, yaw):
+def fit_box(keys: Iterable[int], voxel: float, yaw: float) -> tuple[list[float], list[float]]:
     """The footprint box of `keys` along `yaw`, trimmed as canopy trims it: (centre, size)."""
     c, s = math.cos(yaw), math.sin(yaw)
     along, across = [], []
@@ -192,12 +198,12 @@ def fit_box(keys, voxel, yaw):
     return centre, [high_u - low_u + voxel, high_v - low_v + voxel]
 
 
-def z_range(keys, voxel):
+def z_range(keys: Iterable[int], voxel: float) -> tuple[float, float]:
     zs = [centre_of(key, voxel)[2] for key in keys]
     return min(zs) - voxel / 2, max(zs) + voxel / 2
 
 
-def inside(polygon, x, y):
+def inside(polygon: Sequence[Sequence[float]], x: float, y: float) -> bool:
     """Even-odd test of a point against a polygon of [x, y] corners."""
     hit = False
     for i, (x0, y0) in enumerate(polygon):
@@ -207,7 +213,7 @@ def inside(polygon, x, y):
     return hit
 
 
-def box_corners(centre, size, yaw):
+def box_corners(centre: Sequence[float], size: Sequence[float], yaw: float) -> list[list[float]]:
     c, s = math.cos(yaw), math.sin(yaw)
     return [
         [centre[0] + c * u - s * v, centre[1] + s * u + c * v]
@@ -220,7 +226,14 @@ def box_corners(centre, size, yaw):
     ]
 
 
-def shell(centre, size, yaw, z_min, z_max, voxel):
+def shell(
+    centre: Sequence[float],
+    size: Sequence[float],
+    yaw: float,
+    z_min: float,
+    z_max: float,
+    voxel: float,
+) -> set[int]:
     """Voxel keys over a box's sides and top: what a camera would have measured of it."""
     keys = set()
     c, s = math.cos(yaw), math.sin(yaw)
@@ -230,7 +243,7 @@ def shell(centre, size, yaw, z_min, z_max, voxel):
     vs = [-half_v + i * step for i in range(int(size[1] / step) + 1)] + [half_v]
     zs = [z_min + voxel / 2 + i * step for i in range(max(1, int((z_max - z_min) / step)))]
 
-    def add(u, v, z):
+    def add(u: float, v: float, z: float) -> None:
         keys.add(key_of(centre[0] + c * u - s * v, centre[1] + s * u + c * v, z, voxel))
 
     for z in zs:
@@ -247,13 +260,12 @@ def shell(centre, size, yaw, z_min, z_max, voxel):
     return keys
 
 
-# --- the world on disk ----------------------------------------------------------------------
-
-
 @contextlib.contextmanager
-def world_lock(directory, exclusive):
-    """canopy's WorldLock on world_dir/.lock: no save interleaves with another save or a load,
-    whichever program makes it."""
+def world_lock(directory: Path, exclusive: bool) -> Iterator[None]:
+    """Holds canopy's WorldLock on world_dir/.lock while a world is read or written.
+
+    No save interleaves with another save or a load, whichever program makes it.
+    """
     handle = None
     # Read-only when another user made the file: flock needs no write access.
     for flags in (os.O_RDWR | os.O_CREAT, os.O_RDONLY):
@@ -269,14 +281,16 @@ def world_lock(directory, exclusive):
             os.close(handle)
 
 
-def stamp_of(path):
-    """Which save of world.yaml is on disk: canopy replaces the file, so a save within one mtime
-    tick still has a new inode."""
+def stamp_of(path: str | Path) -> tuple[int, int]:
+    """Which save of world.yaml is on disk, as an (inode, mtime in ns) pair.
+
+    canopy replaces the file, so a save within one mtime tick still has a new inode.
+    """
     info = os.stat(path)
     return info.st_ino, info.st_mtime_ns
 
 
-def standing(edits):
+def standing(edits: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """The edits that undo and redo left standing, in order."""
     done, undone = [], []
     for entry in edits:
@@ -293,7 +307,7 @@ def standing(edits):
 class World:
     """A canopy world directory: world.yaml, objects.bin, the map and the crops."""
 
-    def __init__(self, directory, config=CONFIG):
+    def __init__(self, directory: str | Path, config: str | Path = CONFIG) -> None:
         self.directory = Path(directory)
         self.lock = threading.RLock()
         self.history = []  # (before, after) images of what each edit touched, since the save.
@@ -302,9 +316,7 @@ class World:
         self.labels, self.synonyms, self.room_types, self.default_voxel = read_config(Path(config))
         self.load()
 
-    # -- loading and saving --
-
-    def load(self):
+    def load(self) -> None:
         """Reads the world as it is on disk; nothing here changes unless all of it reads."""
         with world_lock(self.directory, exclusive=False):
             stamp = stamp_of(self.directory / "world.yaml")
@@ -358,11 +370,11 @@ class World:
             self.future.clear()
             self.edits.clear()
 
-    def reload(self):
+    def reload(self) -> str:
         self.load()
         return "read the world from disk again"
 
-    def save(self):
+    def save(self) -> str:
         with self.lock, world_lock(self.directory, exclusive=True):
             if stamp_of(self.directory / "world.yaml") != self.stamp:
                 raise Conflict(
@@ -400,7 +412,7 @@ class World:
             self.future.clear()
             return f"saved {saved} edit{'' if saved == 1 else 's'} to {self.directory}"
 
-    def rebase(self):
+    def rebase(self) -> str:
         """Reads the world canopy saved since, and makes this session's edits again on it."""
         with self.lock:
             ops = standing(self.edits)
@@ -423,9 +435,7 @@ class World:
             message = f"made {len(ops) - len(failed)} of {len(ops)} edits again on canopy's world"
             return message + (f"; not {', '.join(failed)}" if failed else "")
 
-    # -- edits --
-
-    def apply(self, op):
+    def apply(self, op: object) -> list[int]:
         with self.lock:
             if not isinstance(op, dict):
                 raise EditError("an edit is a JSON object")
@@ -456,7 +466,7 @@ class World:
             self.edits.append(entry)
             return created
 
-    def undo(self):
+    def undo(self) -> None:
         with self.lock:
             if not self.history:
                 raise EditError("nothing to undo since the save")
@@ -465,7 +475,7 @@ class World:
             self.future.append((before, after))
             self.edits.append({"time": time.time(), "op": "undo"})
 
-    def redo(self):
+    def redo(self) -> None:
         with self.lock:
             if not self.future:
                 raise EditError("nothing to redo")
@@ -474,7 +484,7 @@ class World:
             self.history.append((before, after))
             self.edits.append({"time": time.time(), "op": "redo"})
 
-    def _touched(self, op):
+    def _touched(self, op: dict[str, Any]) -> tuple[set[int], set[str]]:
         ids = set()
         for key in ("id", "into"):
             if key in op:
@@ -484,13 +494,13 @@ class World:
         rooms = {self._room(op["room"])} if "room" in op else set()
         return ids, rooms
 
-    def _image(self, objects, rooms):
+    def _image(self, objects: Iterable[int], rooms: Iterable[str]) -> dict[str, dict[Any, Any]]:
         return {
             "objects": {i: copy.deepcopy(self.objects.get(i)) for i in objects},
             "rooms": {r: copy.deepcopy(self.rooms[r]) for r in rooms},
         }
 
-    def _restore(self, image):
+    def _restore(self, image: dict[str, dict[Any, Any]]) -> None:
         for object_id, record in image["objects"].items():
             if record is None:
                 self.objects.pop(object_id, None)
@@ -499,10 +509,10 @@ class World:
         for room_id, record in image["rooms"].items():
             self.rooms[room_id] = copy.deepcopy(record)
 
-    def _object(self, value):
+    def _object(self, value: object) -> int:
         digits = str(value).lstrip("O")
         if not digits.isdigit():
-            # A room's id here came back as a bare int() error, which a model resent three times.
+            # A room's id is an easy mistake here, so the error names the room ops.
             rooms = " (a room: its own ops are room_name, room_type and room_check)"
             raise EditError(f"no object {value}{rooms if value in self.rooms else ''}")
         object_id = int(digits)
@@ -510,22 +520,22 @@ class World:
             raise EditError(f"no object O{object_id}")
         return object_id
 
-    def _ids(self, op):
+    def _ids(self, op: dict[str, Any]) -> list[int]:
         if not isinstance(op.get("ids"), list) or not op["ids"]:
             raise EditError(f"{op['op']} needs ids, a list")
         return list(dict.fromkeys(self._object(value) for value in op["ids"]))
 
-    def _room(self, value):
+    def _room(self, value: str) -> str:
         if value not in self.rooms:
             raise EditError(f"no room {value}")
         return value
 
-    def _next_id(self):
+    def _next_id(self) -> int:
         new_id = self.next_object
         self.next_object += 1
         return new_id
 
-    def _refit(self, record, yaw=None):
+    def _refit(self, record: Record, yaw: float | None = None) -> None:
         """Recompute a record's box from its voxels, as canopy will when it loads the world."""
         if not record["_voxels"]:
             raise EditError(f"O{record['id']} would have no voxels left")
@@ -534,32 +544,34 @@ class World:
         z_low, z_high = z_range(record["_voxels"], self.voxel)
         record.update(centre=centre, size=[size[0], size[1], z_high - z_low], yaw=yaw)
 
-    def _op_label(self, op):
+    def _op_label(self, op: dict[str, Any]) -> None:
         record = self.objects[self._object(op["id"])]
         record["operator_label"] = text(op.get("label")).strip().lower()
         # As canopy writes it: the operator's label, or the votes' when that is cleared.
         record["label"] = record["operator_label"] or top_vote(record["votes"])
 
-    def _op_name(self, op):
+    def _op_name(self, op: dict[str, Any]) -> None:
         record = self.objects[self._object(op["id"])]
         record["name"] = text(op.get("name")).strip()
         # The describer leaves a name an operator gave alone; clearing it hands it back.
         record["operator_named"] = bool(record["name"])
 
-    def _op_check(self, op):
+    def _op_check(self, op: dict[str, Any]) -> None:
         self.objects[self._object(op["id"])]["checked"] = bool(op.get("checked", True))
 
-    def _op_delete(self, op):
+    def _op_delete(self, op: dict[str, Any]) -> None:
         del self.objects[self._object(op["id"])]
 
-    def _op_remove(self, op):
-        """Out of the map but kept in the file, with why, as canopy's clean-up leaves what it
-        takes: restore brings it back."""
+    def _op_remove(self, op: dict[str, Any]) -> None:
+        """Takes an object out of the map but keeps it in the file, with why; restore undoes it.
+
+        This is how canopy's clean-up leaves what it removes.
+        """
         reason = text(op.get("reason")).strip() or "removed by hand"
         for object_id in self._ids(op):
             self.objects[object_id].update(state="removed", removed_by=reason)
 
-    def _op_restore(self, op):
+    def _op_restore(self, op: dict[str, Any]) -> None:
         for object_id in self._ids(op):
             record = self.objects[object_id]
             # Vouched for: canopy's clean-up leaves a checked object be, and misses start again.
@@ -571,7 +583,7 @@ class World:
                 observations=max(record["observations"], 2),
             )
 
-    def _op_merge(self, op):
+    def _op_merge(self, op: dict[str, Any]) -> None:
         into = self.objects[self._object(op["into"])]
         others = [self.objects[i] for i in self._ids(op) if i != into["id"]]
         if not others:
@@ -610,7 +622,7 @@ class World:
         into.update(state="active", removed_by="", box_pinned=False)
         self._refit(into)
 
-    def _op_box(self, op):
+    def _op_box(self, op: dict[str, Any]) -> None:
         record = self.objects[self._object(op["id"])]
         centre, size = pair(op.get("centre"), "centre"), pair(op.get("size"), "size")
         yaw = number(op.get("yaw"), "yaw")
@@ -633,7 +645,7 @@ class World:
         record["_voxels"] = moved
         record.update(centre=centre, size=[size[0], size[1], old_s[2]], yaw=yaw, box_pinned=True)
 
-    def _op_split(self, op):
+    def _op_split(self, op: dict[str, Any]) -> list[int]:
         parent = self.objects[self._object(op["id"])]
         label = text(op.get("label")).strip().lower()
         if not label:
@@ -675,7 +687,7 @@ class World:
         self.objects[new_id] = child
         return [new_id]
 
-    def _op_add(self, op):
+    def _op_add(self, op: dict[str, Any]) -> list[int]:
         label = text(op.get("label")).strip().lower()
         if not label:
             raise EditError("a new object needs a label")
@@ -712,10 +724,10 @@ class World:
         }
         return [new_id]
 
-    def _op_room_name(self, op):
+    def _op_room_name(self, op: dict[str, Any]) -> None:
         self.rooms[self._room(op["room"])]["name"] = text(op.get("name")).strip()
 
-    def _op_room_type(self, op):
+    def _op_room_type(self, op: dict[str, Any]) -> None:
         room = self.rooms[self._room(op["room"])]
         kind = text(op.get("type")).strip().lower()
         # Cleared, the room goes back to canopy's typer.
@@ -725,12 +737,10 @@ class World:
             type_source="operator" if kind else "",
         )
 
-    def _op_room_check(self, op):
+    def _op_room_check(self, op: dict[str, Any]) -> None:
         self.rooms[self._room(op["room"])]["checked"] = bool(op.get("checked", True))
 
-    # -- what the page shows --
-
-    def view(self):
+    def view(self) -> dict[str, Any]:
         with self.lock:
             objects = [self._object_view(r) for r in self.objects.values()]
             rooms = [{**room, "outline": room.get("outline") or []} for room in self.rooms.values()]
@@ -748,7 +758,7 @@ class World:
                 "unsaved": len(self.edits),
             }
 
-    def _object_view(self, record):
+    def _object_view(self, record: Record) -> dict[str, Any]:
         z_low, z_high = z_range(record["_voxels"], self.voxel) if record["_voxels"] else (0.0, 0.0)
         votes = record["votes"]
         return {
@@ -776,9 +786,11 @@ class World:
             "shown": record["state"] != "removed" and record["observations"] >= 2,
         }
 
-    def suggestions(self):
+    def suggestions(self) -> list[dict[str, Any]]:
         """What deserves a second look, most doubtful first; nothing checked, nothing removed.
-        `phantom` marks what is likely no object at all, for removing in one go."""
+
+        `phantom` marks what is likely no object at all, for removing in one go.
+        """
         out = []
         live = [
             r
@@ -851,7 +863,7 @@ class World:
         out.sort(key=lambda s: -len(s["reasons"]))
         return out
 
-    def _agrees(self, label, name):
+    def _agrees(self, label: str, name: str) -> bool:
         """Whether a describer's name is the label or one of its synonyms, word for word."""
         canonical = self.synonyms.get(label, label)
         words = set(re.findall(r"[a-z]+", name))
@@ -861,9 +873,11 @@ class World:
         }
 
 
-def read_config(config):
-    """Known labels, synonyms (other word -> the table's), room types and the voxel size, from
-    canopy's config and the detector's word list."""
+def read_config(config: Path) -> tuple[set[str], dict[str, str], list[str], float]:
+    """Known labels, synonyms (other word -> the table's), room types and the voxel size.
+
+    They are read from canopy's config and the detector's word list.
+    """
     labels, synonyms, types, voxel = set(), {}, [], 0.04
     if VOCABULARY.exists():
         with open(VOCABULARY) as stream:
@@ -892,7 +906,7 @@ def read_config(config):
     return labels, synonyms, sorted(set(types) | {"hallway"}), voxel
 
 
-def read_map(directory):
+def read_map(directory: Path) -> dict[str, Any]:
     """map.yaml and map.pgm: resolution, origin, size and the PNG the page draws."""
     with open(directory / "map.yaml") as stream:
         meta = yaml.safe_load(stream)
@@ -924,10 +938,10 @@ def read_map(directory):
     }
 
 
-def png(width, height, grey):
+def png(width: int, height: int, grey: bytes) -> bytes:
     """An 8-bit greyscale PNG, with the standard library alone."""
 
-    def chunk(kind, body):
+    def chunk(kind: bytes, body: bytes) -> bytes:
         return (
             struct.pack(">I", len(body))
             + kind
@@ -944,7 +958,7 @@ def png(width, height, grey):
     )
 
 
-def write_atomically(path, data):
+def write_atomically(path: Path, data: bytes) -> None:
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(handle, "wb") as out:
@@ -965,9 +979,6 @@ def write_atomically(path, data):
         raise
 
 
-# --- HTTP -----------------------------------------------------------------------------------
-
-
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
@@ -976,14 +987,14 @@ STATIC = {
 LOOPBACK = {"127.0.0.1", "localhost"}
 
 
-def handler_for(world):
+def handler_for(world: World) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "canopy-editor"
 
-        def log_message(self, fmt, *args):
+        def log_message(self, fmt: str, *args: Any) -> None:
             sys.stderr.write("%s\n" % (fmt % args))
 
-        def _token(self):
+        def _token(self) -> str:
             """The token a request shows: the cookie the page keeps, or the printed URL's."""
             cookie = SimpleCookie(self.headers.get("Cookie") or "")
             if "canopy_token" in cookie:
@@ -991,11 +1002,14 @@ def handler_for(world):
             query = urllib.parse.urlsplit(self.path).query
             return urllib.parse.parse_qs(query).get("token", [""])[0]
 
-        def _trusted(self):
-            """Whether a request can be the page's own. Off loopback anyone on the network can
-            reach the port, so only the printed URL's token gets in. On loopback only a loopback
-            Host does (a rebound DNS name does not). A POST must be JSON from this origin, which
-            no other web page can send without a preflight this server never answers."""
+        def _trusted(self) -> bool:
+            """Whether a request can be the page's own.
+
+            Off loopback anyone on the network can reach the port, so only the printed URL's
+            token gets in. On loopback only a loopback Host does (a rebound DNS name does not). A
+            POST must be JSON from this origin, which no other web page can send without a
+            preflight this server never answers.
+            """
             host = self.headers.get("Host") or ""
             if self.server.token:
                 if not hmac.compare_digest(self._token().encode(), self.server.token.encode()):
@@ -1008,13 +1022,13 @@ def handler_for(world):
             kind = (self.headers.get("Content-Type") or "").split(";")[0].strip()
             return kind == "application/json" and origin in (None, f"http://{host}")
 
-        def do_GET(self):
+        def do_GET(self) -> None:
             self._answer(self._get)
 
-        def do_POST(self):
+        def do_POST(self) -> None:
             self._answer(self._post)
 
-        def _answer(self, route):
+        def _answer(self, route: Callable[[], None]) -> None:
             try:
                 if not self._trusted():
                     return self._json(
@@ -1033,7 +1047,7 @@ def handler_for(world):
                 message = f"{type(error).__name__}: {error}"
                 return self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": message})
 
-        def _get(self):
+        def _get(self) -> None:
             url = urllib.parse.urlsplit(self.path)
             if url.path == "/" and url.query and self.server.token:
                 # The printed URL: its token moves to a cookie, out of the address bar.
@@ -1060,7 +1074,7 @@ def handler_for(world):
                     return self._send(HTTPStatus.OK, crop.read_bytes(), "image/jpeg")
             return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
-        def _post(self):
+        def _post(self) -> None:
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length) or b"{}")
             path = urllib.parse.urlsplit(self.path).path
@@ -1079,10 +1093,10 @@ def handler_for(world):
             message = actions[path]()
             return self._json(HTTPStatus.OK, {"message": message, "world": world.view()})
 
-        def _json(self, status, body):
+        def _json(self, status: HTTPStatus, body: dict[str, Any]) -> None:
             self._send(status, json.dumps(body).encode(), "application/json")
 
-        def _send(self, status, body, kind):
+        def _send(self, status: HTTPStatus, body: bytes, kind: str) -> None:
             self.send_response(status)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
@@ -1093,14 +1107,14 @@ def handler_for(world):
     return Handler
 
 
-def serve(world, host="127.0.0.1", port=8765):
+def serve(world: World, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer((host, port), handler_for(world))
     # Bound off loopback, anyone on the network can reach it: a token keeps them out.
     server.token = None if host in LOOPBACK else secrets.token_urlsafe(16)
     return server
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("world", help="a saved world directory (world.yaml, objects.bin, map)")
     parser.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to edit from a tablet")
@@ -1114,7 +1128,7 @@ def main():
     server = serve(world, args.host, args.port)
     address = f"http://{args.host}:{server.server_address[1]}/"
     if server.token:
-        # Open once from the device that edits (this host's address rather than 0.0.0.0).
+        # Open once from the device that edits, with 0.0.0.0 replaced by this host's address.
         address += f"?token={server.token}"
     print(f"editing {args.world} at {address}", flush=True)
     try:
