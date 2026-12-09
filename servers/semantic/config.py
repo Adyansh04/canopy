@@ -1,8 +1,14 @@
 """The server's configuration: DEFAULTS, then a --config file, the flags and --set overrides."""
 
+from __future__ import annotations
+
 import copy
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import argparse
 
 VENV_HINT = "servers/setup.sh has not been run, or the wrong interpreter is being used"
 REPO = Path(__file__).resolve().parents[2]
@@ -35,10 +41,11 @@ DEFAULTS = {
     "gemini": {
         "key_file": "~/.config/canopy/gemini.env",
         "usage_file": "~/.config/canopy/gemini_usage.json",
-        # One budget for a whole route: canopy_perception's detector waits 20 s for this server, its
-        # describer 30, and a describe call holds up every segment behind it.
+        # One budget for a whole route: canopy_perception's describer waits 30 s for this server,
+        # and a describe call holds up the describes queued behind it.
         "timeout_s": 10.0,
-        # Less of the budget than a model needs to answer, and it is not asked: the request counts.
+        # A model is not asked when less than this much of the route's budget is left, and then
+        # spends none of its caps.
         "min_attempt_s": 2.0,
         # Google limits each model separately, per Cloud project (AI Studio, Rate limits). The caps
         # sit a little under those, since other apps may share the project.
@@ -50,9 +57,9 @@ DEFAULTS = {
             "gemini-3.6-flash": {"per_minute": 4, "per_day": 18, "thinking": "low"},
         },
         # Asked in order. Objects are many, so they go to Gemma's 14,400 a day, which their small
-        # prompts fit, and leave the Flash-Lites' 500 to whatever else shares the key (NervROS's
-        # chat). Rooms are few and steer every search in them, so they go to the larger models
-        # only: a room no Gemini model answers keeps its objects' type, where Gemma's guess stuck.
+        # prompts fit, and leave the Flash-Lites' 500 to whatever else shares the key (a
+        # chat agent, say). Rooms are few and steer every search in them, so they go to the larger
+        # models only: a room no Gemini model answers keeps its objects' type.
         "object": ["gemma-4-26b-a4b-it", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
         "room": ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"],
     },
@@ -61,7 +68,7 @@ DEFAULTS = {
 }
 
 
-def _merge(base, update):
+def _merge(base: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
     for key, value in update.items():
         if isinstance(value, dict) and isinstance(base.get(key), dict):
             _merge(base[key], value)
@@ -70,7 +77,7 @@ def _merge(base, update):
     return base
 
 
-def load_config(args):
+def load_config(args: argparse.Namespace) -> dict[str, Any]:
     """DEFAULTS, then --config, then the backend flags, then each --set section.key=value."""
     import yaml
 

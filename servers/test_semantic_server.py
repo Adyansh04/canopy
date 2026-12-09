@@ -6,6 +6,7 @@ $CANOPY_HOME/.venv/bin/python -m unittest servers/test_semantic_server.py
 import argparse
 import base64
 import contextlib
+import importlib.util
 import io
 import json
 import pickle
@@ -21,6 +22,7 @@ from types import SimpleNamespace
 import numpy as np
 from PIL import Image
 
+# The path edit comes first so the modules beside this file import; hence E402 below.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from semantic.config import load_config  # noqa: E402
 from semantic.describers import (  # noqa: E402
@@ -29,7 +31,7 @@ from semantic.describers import (  # noqa: E402
     OpenAIDescriber,
     Unavailable,
 )
-from semantic.detection import YoloeDetector  # noqa: E402
+from semantic.detection import YoloeDetector, _box_iou, _suppress_duplicates  # noqa: E402
 from semantic.embedding import GREY, masked_crop  # noqa: E402
 from semantic.gemini import (  # noqa: E402
     FREE_TIER,
@@ -38,7 +40,14 @@ from semantic.gemini import (  # noqa: E402
     GeminiLimiter,
 )
 from semantic.prompts import parse_answer  # noqa: E402
-from semantic.server import DESCRIBERS, SemanticServer, _answer, _decode  # noqa: E402
+from semantic.server import (  # noqa: E402
+    DESCRIBERS,
+    SemanticServer,
+    _answer,
+    _decode,
+    _phrase_list,
+    _threshold,
+)
 
 
 def utc(*fields):
@@ -776,6 +785,71 @@ class ServerTest(unittest.TestCase):
         self.assertNotIn("error", self.server.handle(request, {"ping", "embed_text"}))
 
 
+def _load_instances():
+    """canopy_perception's instances.py, loaded by path: it imports nothing from ROS."""
+    path = (
+        Path(__file__).resolve().parent.parent / "canopy_perception/canopy_perception/instances.py"
+    )
+    spec = importlib.util.spec_from_file_location("canopy_perception_instances", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class InstancesParityTest(unittest.TestCase):
+    """The detector node treats a segmentation service's instances as the server treats its own."""
+
+    def setUp(self):
+        self.instances = _load_instances()
+
+    def test_the_grey_and_the_crop_match(self):
+        self.assertEqual(self.instances.GREY, GREY)
+        rng = np.random.default_rng(7)
+        image = rng.integers(0, 256, (48, 64, 3), dtype=np.uint8)
+        for roi in ([3, 5, 20, 11], [0, 0, 64, 48], [40, 30, 1, 17]):
+            mask = rng.integers(0, 2, (roi[3], roi[2]), dtype=np.uint8)
+            for pad in (0.0, 0.1, 0.35):
+                np.testing.assert_array_equal(
+                    self.instances.masked_crop(image, roi, mask, pad),
+                    masked_crop(image, roi, mask, pad),
+                )
+
+    def test_overlap_and_duplicates_match(self):
+        boxes = ([0, 0, 10, 10], [5, 5, 10, 10], [20, 20, 4, 4], [0, 0, 10, 10], [9, 9, 1, 1])
+        for a in boxes:
+            for b in boxes:
+                self.assertEqual(self.instances.box_iou(a, b), _box_iou(a, b))
+        candidates = [
+            {"label": label, "score": score, "roi": roi}
+            for label, score, roi in (
+                ("chair", 0.9, [0, 0, 10, 10]),
+                ("armchair", 0.8, [1, 0, 10, 10]),
+                ("table", 0.7, [30, 30, 12, 8]),
+                ("desk", 0.95, [31, 30, 12, 8]),
+            )
+        ]
+        for threshold in (0.5, 0.7, 0.95):
+            self.assertEqual(
+                self.instances.suppress_duplicates(candidates, threshold),
+                _suppress_duplicates(candidates, threshold),
+            )
+
+
+class RequestValidationTest(unittest.TestCase):
+    def test_phrases_are_a_list(self):
+        self.assertEqual(_phrase_list([" mug ", "mug", "", "tray"]), ["mug", "tray"])
+        self.assertEqual(_phrase_list(None), [])
+        with self.assertRaises(ValueError):
+            _phrase_list("mug")
+
+    def test_thresholds_are_from_zero_to_one(self):
+        self.assertEqual(_threshold({}, "box_threshold", 0.3), 0.3)
+        self.assertEqual(_threshold({"box_threshold": "0.5"}, "box_threshold", 0.3), 0.5)
+        for value in (float("nan"), -0.1, 1.5, None, "high"):
+            with self.assertRaises(ValueError):
+                _threshold({"box_threshold": value}, "box_threshold", 0.3)
+
+
 class SocketTest(unittest.TestCase):
     """The loop on a real socket, with a stand-in for the models."""
 
@@ -816,6 +890,33 @@ class SocketTest(unittest.TestCase):
         finally:
             for client in clients.values():
                 client.close(linger=0)
+            context.term()
+
+    def test_a_reply_that_cannot_be_packed_is_answered_and_the_loop_goes_on(self):
+        import msgpack
+        import zmq
+
+        class Server:
+            def handle(self, request, endpoints):
+                return {"value": object()} if request["tag"] == "broken" else {"tag": "ok"}
+
+        context = zmq.Context()
+        router = context.socket(zmq.ROUTER)
+        port = router.bind_to_random_port("tcp://127.0.0.1")
+        threading.Thread(target=_answer, args=(router, Server(), set()), daemon=True).start()
+        client = context.socket(zmq.REQ)
+        client.connect(f"tcp://127.0.0.1:{port}")
+        try:
+            for tag in ("broken", "after"):
+                client.send(msgpack.packb({"tag": tag}))
+                self.assertTrue(client.poll(5000), f"{tag} got no answer")
+                reply = msgpack.unpackb(client.recv())
+                if tag == "broken":
+                    self.assertIn("reply not packed", reply["error"])
+                else:
+                    self.assertEqual(reply, {"tag": "ok"})
+        finally:
+            client.close(linger=0)
             context.term()
 
 

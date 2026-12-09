@@ -59,7 +59,7 @@ Rate limits), so the server spreads its calls over several:
 | room | Gemini 3.8 Flash, 3.6 Flash, 3.5 Flash-Lite | 5, 20 for the Flash models |
 
 Objects go to Gemma first: it allows the most a day, and leaves the Flash-Lites to anything else
-on the same key, such as NervROS's chat. Rooms go to Gemini models only, since a room's type steers
+on the same key, such as an agent's chat. Rooms go to Gemini models only, since a room's type steers
 every search in it: a room none of them answers keeps the type its objects give.
 
 - Each model has its own caps, a little under Google's, counted in a file beside the key across

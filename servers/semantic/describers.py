@@ -1,6 +1,11 @@
-"""Describers: `name` and describe(task, images, context) -> {"model", "name", "caption",
+"""Describers that name an object or a room from images.
+
+Each has a `name` and describe(task, images, context) -> {"model", "name", "caption",
 "label_ok", "room_type", "confidence"}, raising Unavailable (or anything) to fall through to the
-next one in the chain."""
+next one in the chain.
+"""
+
+from __future__ import annotations
 
 import base64
 import http.client
@@ -9,10 +14,26 @@ import json
 import sys
 import urllib.error
 import urllib.request
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from .prompts import answer_schema, parse_answer, prompt_for, room_type_of, votes_in
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from typing import Protocol
+
+    # (url, headers, body, timeout) to (HTTP status, response body).
+    Transport = Callable[[str, Mapping[str, str], bytes, float], tuple[int, bytes]]
+
+    class Describer(Protocol):
+        name: str
+
+        def describe(
+            self, task: str, images: Sequence[np.ndarray], context: dict[str, Any]
+        ) -> dict[str, Any]: ...
+
 
 # Longest side of an image sent to a describer: past this the tokens cost more than they tell.
 MAX_IMAGE_SIDE = 512
@@ -22,7 +43,9 @@ class Unavailable(Exception):
     """A describer that cannot answer now: rate limited, out of quota, or unreachable."""
 
 
-def http_post(url, headers, body, timeout):
+def http_post(
+    url: str, headers: Mapping[str, str], body: bytes, timeout: float
+) -> tuple[int, bytes]:
     """(status, body) of a POST; Unavailable when the server cannot be reached at all."""
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
@@ -34,7 +57,7 @@ def http_post(url, headers, body, timeout):
         raise Unavailable(f"{url.split('/')[2]} is unreachable: {error}") from error
 
 
-def jpeg_base64(image):
+def jpeg_base64(image: np.ndarray) -> str:
     from PIL import Image
 
     picture = Image.fromarray(np.asarray(image, dtype=np.uint8))
@@ -44,7 +67,7 @@ def jpeg_base64(image):
     return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
-def padded_crop(image, roi, pad=0.1):
+def padded_crop(image: np.ndarray, roi: Sequence[float], pad: float = 0.1) -> np.ndarray:
     """The instance's box and some surroundings: what a describer is shown."""
     x, y, w, h = (int(value) for value in roi)
     dx, dy = int(w * pad), int(h * pad)
@@ -56,13 +79,17 @@ class OpenAIDescriber:
 
     name = "openai"
 
-    def __init__(self, base_url, model, timeout_s=60.0, transport=http_post):
+    def __init__(
+        self, base_url: str, model: str, timeout_s: float = 60.0, transport: Transport = http_post
+    ) -> None:
         self.model = model
         self._url = base_url.rstrip("/") + "/chat/completions"
         self._timeout_s = float(timeout_s)
         self._transport = transport
 
-    def describe(self, task, images, context):
+    def describe(
+        self, task: str, images: Sequence[np.ndarray], context: dict[str, Any]
+    ) -> dict[str, Any]:
         content = [
             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{jpeg_base64(i)}"}}
             for i in images
@@ -97,7 +124,9 @@ class NoDescriber:
 
     name = "none"
 
-    def describe(self, task, images, context):
+    def describe(
+        self, task: str, images: Sequence[np.ndarray], context: dict[str, Any]
+    ) -> dict[str, Any]:
         del images
         if task == "object":
             votes = votes_in(context, "labels")
@@ -121,14 +150,16 @@ class NoDescriber:
 class DescriberChain:
     """Asks each describer in turn until one answers; the order is the preference."""
 
-    def __init__(self, describers):
+    def __init__(self, describers: Iterable[Describer]) -> None:
         self.describers = list(describers)
 
     @property
-    def names(self):
+    def names(self) -> list[str]:
         return [describer.name for describer in self.describers]
 
-    def describe(self, task, images, context):
+    def describe(
+        self, task: str, images: Sequence[np.ndarray], context: dict[str, Any]
+    ) -> dict[str, Any]:
         failures = []
         for describer in self.describers:
             try:
