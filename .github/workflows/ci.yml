@@ -1,0 +1,66 @@
+# Builds canopy's packages on stock ROS 2 Jazzy and runs every test that needs no simulator, GPU
+# or model: the unit and launch tests, the lint tests, and the host servers' and editor's tests.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The lint tests' rules change between versions; these are the ones the projects using canopy
+  # develop with.
+  RUFF_VERSION: "0.16.1"
+  LLVM_VERSION: "18"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: ros:jazzy-ros-base
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src/canopy
+
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3-pip \
+            "clang-format-${LLVM_VERSION}" "clang-tidy-${LLVM_VERSION}"
+          for tool in clang-format clang-tidy run-clang-tidy; do
+            update-alternatives --install "/usr/bin/${tool}" "${tool}" \
+              "/usr/bin/${tool}-${LLVM_VERSION}" 100
+          done
+          # msgpack-numpy has no rosdep key.
+          python3 -m pip install --break-system-packages "ruff==${RUFF_VERSION}" msgpack-numpy==0.4.8
+          rosdep update --rosdistro jazzy
+          rosdep install --from-paths src --ignore-src --rosdistro jazzy -y
+
+      - name: Build
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          colcon build --cmake-args -DCMAKE_BUILD_TYPE=RelWithDebInfo
+
+      - name: Test
+        run: |
+          source install/setup.bash
+          status=0
+          colcon test --executor sequential --return-code-on-test-failure || status=$?
+          colcon test-result --verbose
+          exit "${status}"
+
+      - name: Servers and editor
+        working-directory: src/canopy
+        run: |
+          python3 -m unittest servers/test_semantic_server.py
+          python3 -m unittest editor/test_canopy_editor.py
