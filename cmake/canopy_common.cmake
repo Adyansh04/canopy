@@ -5,6 +5,9 @@
 #   canopy_target_defaults(<target>)   include dir, C++20, warnings
 #   canopy_add_lint_tests()            inside if(BUILD_TESTING); clang-format, clang-tidy, ruff
 #
+# -DCANOPY_SANITIZE=address,undefined (or thread) builds every canopy target, and what links it,
+# with those sanitizers; empty, the default, builds without.
+#
 # A missing tool warns and skips rather than failing configure.
 
 set(CANOPY_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
@@ -15,6 +18,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 set(CANOPY_PYTHON_DIRS test launch scripts ${PROJECT_NAME})
+set(CANOPY_SANITIZE "" CACHE STRING "Sanitizers, as -fsanitize= takes them; empty for none")
 
 function(canopy_target_defaults target)
   target_include_directories(${target} PUBLIC
@@ -24,6 +28,11 @@ function(canopy_target_defaults target)
   target_compile_features(${target} PUBLIC cxx_std_20)
   if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     target_compile_options(${target} PRIVATE -Wall -Wextra)
+  endif()
+  if(CANOPY_SANITIZE)
+    # Public, so tests and nodes that link the target are built and linked the same way.
+    target_compile_options(${target} PUBLIC -fsanitize=${CANOPY_SANITIZE} -fno-omit-frame-pointer)
+    target_link_options(${target} PUBLIC -fsanitize=${CANOPY_SANITIZE})
   endif()
 endfunction()
 
