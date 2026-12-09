@@ -128,7 +128,7 @@ class TestSegmenter(unittest.TestCase):
     def test_an_unknown_camera_or_an_empty_prompt_is_answered_plainly(self):
         out = self._ask("head", "the floor")
         self.assertFalse(out.success)
-        self.assertIn("chest", out.message)
+        self.assertIn("no frame from camera 'head'", out.message)
         out = self._ask("chest", "  ")
         self.assertFalse(out.success)
         self.assertIn("empty", out.message)
