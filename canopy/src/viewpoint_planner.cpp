@@ -512,7 +512,6 @@ Plan ViewpointPlanner::nextFrontier(
     computeTraversable(known, geometry);
     computeTravel(geometry, robot);
 
-    // Free cells beside unknown ones.
     cv::Mat frontier = cv::Mat::zeros(known.size(), CV_8UC1);
     for (int y = 1; y + 1 < known.rows; ++y)
     {
@@ -772,8 +771,7 @@ std::vector<ViewpointPlanner::PocketLook> ViewpointPlanner::planPocketLooks(
     }
 
     // A camera pose's margin from what is mapped solid, and a frontier's from the unknown: a
-    // pocket may hide what the robot walks into, as when run 39 wedged it beside an armchair
-    // looking into a corner, while mapped furniture is where Nav2 expects it.
+    // pocket may hide what the robot walks into, while mapped furniture is where Nav2 expects it.
     cv::Mat known;
     cv::distanceTransform(cells != kUnknown, known, cv::DIST_L2, cv::DIST_MASK_PRECISE);
     known *= geometry.resolution;
@@ -928,8 +926,8 @@ Plan ViewpointPlanner::nextPocketLook(
         return plan;
     }
 
-    // The first stop of the shortest walk through them all: the nearest alone sent run 42 across
-    // the flat and back.
+    // The first stop of the shortest walk through them all, not the nearest alone, which can cross
+    // the whole map and back.
     const auto next = pocket_looks_->begin() +
                       static_cast<std::ptrdiff_t>(reachable[shortestWalkStart(stops, geometry)]);
     const double travel  = travel_[static_cast<std::size_t>(
@@ -1242,7 +1240,8 @@ std::optional<Plan> ViewpointPlanner::planCoverage(
                 continue;
             }
 
-            // Gain of heading j over targets no chosen heading covers yet.
+            // Gain of a heading over targets no chosen heading covers yet; `commit` marks them
+            // chosen.
             const auto heading_gain = [&](int heading, bool commit, std::vector<int>* seen) {
                 ++heading_value_;
                 double gain = 0.0;
@@ -1361,8 +1360,7 @@ std::optional<Plan> ViewpointPlanner::planCoverage(
             }
         }
         // The room the robot stands in keeps it while short of its share, or while a viewpoint
-        // there still pays the pass's rate: leaving either way meant walking back for it later
-        // (run 31: 15 m for 629 targets; run 34: 13 m for 669 in a room already past its share).
+        // there still pays the pass's rate: leaving either way means walking back for it later.
         const auto in_room = [&](const Viewpoint& option) { return option.room == current_room; };
         const auto rate = [](const Viewpoint& option) { return option.gain / option.cost; };
         const bool stay =
@@ -1389,7 +1387,7 @@ std::optional<Plan> ViewpointPlanner::planCoverage(
         (best_utility < params_.min_viewpoint_rate && !any_short))
     {
         // A room given up on gets one more round once nothing else is left: its walks can fail
-        // on a slow moment, as Nav2's starved controller refusing a doorway three times in 90 s.
+        // on a slow moment, such as Nav2 refusing a doorway.
         const auto rooms = std::views::iota(1, std::max(1, static_cast<int>(attempts.size())));
         if (!last_round_ && std::ranges::any_of(rooms, given_up))
         {

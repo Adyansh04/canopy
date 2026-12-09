@@ -3,7 +3,7 @@
 
 /**
  * @file coverage_map.hpp
- * @brief What the head camera has seen of the map, and how well.
+ * @brief What a camera has seen of the map, and how well.
  *
  * Three kinds of target share the occupancy grid's cells: floor (free cells), faces (the sides
  * of walls and furniture, i.e. occupied cells next to free space) and surfaces (the tops of
@@ -99,6 +99,12 @@ struct CoverageTally
     int unobservable = 0;
 };
 
+/**
+ * @brief The view quality of every floor, face and surface target on an occupancy grid.
+ *
+ * Targets are indexed by cell, row major on the grid's geometry. A surface's cells keep a quality
+ * of their own, besides the quality of the floor or face in the same cell.
+ */
 class CoverageMap
 {
 public:
@@ -107,12 +113,13 @@ public:
     /**
      * @brief Rebuilds the targets for an occupancy grid.
      *
-     * Qualities carry over cell by cell when the geometry is unchanged, so a map that only
-     * gained a few obstacles keeps what the camera already saw.
+     * Qualities carry over: cell by cell on the same grid, by position when the grid grew or
+     * shifted. A cell that changed kind keeps nothing it earned as the other kind.
      */
     void setMap(const cv::Mat& cells, const GridGeometry& geometry);
 
-    /// Replaces the registered surfaces. Their cells keep their quality if they stay covered.
+    /// Replaces the registered surfaces. Their cells keep their quality if they
+    /// stay covered, unless the surface's top is found higher than before.
     void setSurfaces(const std::vector<Surface>& surfaces);
 
     /**
@@ -159,7 +166,7 @@ public:
 
     [[nodiscard]] bool wellSeen(int index) const { return quality(index) >= params_.well_seen; }
 
-    /// Surface id at a cell, or -1.
+    /// Slot of the surface over a cell, as surfaceHeight() takes it, or -1.
     [[nodiscard]] int surfaceAt(int index) const
     {
         return surface_at_[static_cast<std::size_t>(index)];
@@ -230,7 +237,8 @@ public:
      * @brief Counts per label of @p labels (CV_32S, same geometry); element 0 is unlabelled space.
      *
      * Targets written off unseen are left out of the floor, face and surface counts, which are
-     * therefore of what can be seen, and counted in `unobservable` instead.
+     * therefore of what can be seen. `unobservable` counts every target written off, seen after
+     * all or not.
      */
     [[nodiscard]] std::vector<CoverageTally> tally(const cv::Mat& labels, int count) const;
 

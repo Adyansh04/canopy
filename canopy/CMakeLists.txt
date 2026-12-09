@@ -3,8 +3,6 @@ project(canopy)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/canopy_common.cmake)
 
-# --- dependencies ----------------------------------------------------------
-
 find_package(ament_cmake REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(canopy_msgs REQUIRED)
@@ -21,8 +19,6 @@ find_package(tf2_ros REQUIRED)
 find_package(visualization_msgs REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
-# --- libraries -------------------------------------------------------------
-
 # The algorithms, free of ROS so the unit tests run in milliseconds.
 add_library(canopy_core
   src/approach_pose.cpp
@@ -30,11 +26,13 @@ add_library(canopy_core
   src/grid.cpp
   src/keyframes.cpp
   src/object_map.cpp
+  src/object_search.cpp
   src/room_segmentation.cpp
   src/room_typing.cpp
   src/second_look.cpp
   src/stillness.cpp
   src/viewpoint_planner.cpp
+  src/wall_layers.cpp
   src/world_render.cpp
   src/world_store.cpp
 )
@@ -63,13 +61,9 @@ target_link_libraries(canopy_node PUBLIC
   ${visualization_msgs_TARGETS}
 )
 
-# --- executables -----------------------------------------------------------
-
 add_executable(world_model src/world_model_main.cpp)
 canopy_target_defaults(world_model)
 target_link_libraries(world_model PUBLIC canopy_node)
-
-# --- install ---------------------------------------------------------------
 
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
@@ -81,7 +75,17 @@ install(
     scripts/snapshot_map.py
   DESTINATION lib/${PROJECT_NAME})
 
-# --- tests -----------------------------------------------------------------
+# Timings, not tests: -DCANOPY_BENCHMARKS=ON, then run bench_canopy from the build directory.
+# Needs Google Benchmark (libbenchmark-dev, in the dev image).
+option(CANOPY_BENCHMARKS "Build the benchmarks in bench/" OFF)
+if(CANOPY_BENCHMARKS)
+  find_package(benchmark REQUIRED)
+  add_executable(bench_canopy bench/bench_core.cpp)
+  canopy_target_defaults(bench_canopy)
+  target_compile_definitions(bench_canopy PRIVATE
+    CANOPY_BENCH_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/test/maps")
+  target_link_libraries(bench_canopy PRIVATE canopy_core opencv_imgcodecs benchmark::benchmark)
+endif()
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
@@ -95,6 +99,12 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_object_map test/test_object_map.cpp TIMEOUT 120)
   target_link_libraries(test_object_map canopy_core)
+
+  ament_add_gmock(test_object_search test/test_object_search.cpp)
+  target_link_libraries(test_object_search canopy_core)
+
+  ament_add_gmock(test_wall_layers test/test_wall_layers.cpp)
+  target_link_libraries(test_wall_layers canopy_core)
 
   ament_add_gmock(test_keyframes test/test_keyframes.cpp)
   target_link_libraries(test_keyframes canopy_core)
@@ -116,8 +126,6 @@ if(BUILD_TESTING)
 
   canopy_add_lint_tests()
 endif()
-
-# --- export ----------------------------------------------------------------
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
 ament_export_include_directories(include)

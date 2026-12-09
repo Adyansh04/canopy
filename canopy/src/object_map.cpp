@@ -481,8 +481,7 @@ void ObjectMap::refreshShape(MappedObject& object) const
     object.z_min    = z_min - (0.5 * params_.voxel);
     object.z_max    = z_max + (0.5 * params_.voxel);
     // A mug's edge the table's mask took in stands above the table: its top is the highest layer
-    // with a good share of the voxels of the densest one in the band clutter stands in. Run 49's
-    // coffee table read 0.52 m for 0.39 m, and no depth sample on it counted as its top; a shelf's
+    // with a good share of the voxels of the densest one in the band clutter stands in. A shelf's
     // front face fills every layer alike, so its top stays its highest voxel.
     std::vector<int> layers(
         static_cast<std::size_t>(std::lround((z_max - z_min) / params_.voxel)) + 1,
@@ -597,7 +596,7 @@ void ObjectMap::absorb(
                 Eigen::Vector2d(frame.map_from_camera.translation().head<2>());
     }
     // Two cameras of one render, or two masks of one frame, are one sighting: confirming wants a
-    // second look, and one instant confirmed the phantoms of runs 37, 42 and 44.
+    // second look.
     if (object.observations == 0 ||
         isNewSighting(object.sighting_stamps, frame.stamp, params_.sighting_gap_s))
     {
@@ -618,7 +617,7 @@ void ObjectMap::absorb(
     const bool clipped = mask.x <= 1 || mask.y <= 1 || mask.x + mask.width >= k.width - 1 ||
                          mask.y + mask.height >= k.height - 1;
     const double view_score = static_cast<double>(mask.width) * mask.height * centrality *
-                              (clipped ? 0.4 : 1.0) * mask.score;
+                              (clipped ? params_.clipped_view : 1.0) * mask.score;
     if (view_score > object.best_view_score)
     {
         object.best_view_score = view_score;
@@ -676,9 +675,10 @@ ObjectMap::integrate(const std::vector<MaskInput>& masks, const FrameInput& fram
                                            static_cast<double>(vote->second) / total;
             const double geometric =
                 std::max(shared, label_share > 0.0 ? proximity(detection, object) : 0.0);
-            const double cosine = similarity(masks[m].embedding, object.embedding);
-            const double semantic =
-                std::max(label_share, std::clamp((cosine - 0.5) / 0.4, 0.0, 1.0));
+            const double cosine   = similarity(masks[m].embedding, object.embedding);
+            const double semantic = std::max(
+                label_share,
+                std::clamp((cosine - params_.embedding_floor) / params_.embedding_span, 0.0, 1.0));
             const double score =
                 (params_.geometry_weight * geometric) + (params_.semantic_weight * semantic);
             // Overlap alone decides only between comparable sizes: a mug's few voxels all sit
@@ -690,7 +690,7 @@ ObjectMap::integrate(const std::vector<MaskInput>& masks, const FrameInput& fram
             // Without a shared label only a close embedding makes them one kind of thing:
             // overlap alone would put a book on a shelf into the shelf whose mask took it in.
             const bool kin = label_share > 0.0 || cosine >= params_.kin_similarity;
-            if ((kin && score >= params_.min_match && geometric >= 0.15) || strong)
+            if ((kin && score >= params_.min_match && geometric >= params_.min_geometric) || strong)
             {
                 pairs.push_back({ score + (strong ? 1.0 : 0.0), m, o });
             }
@@ -766,7 +766,7 @@ void ObjectMap::checkAbsence(const FrameInput& frame, const std::vector<int>& ma
             continue;
         }
         const Eigen::Vector3d centre = camera_from_map * object.centroid;
-        if (centre.z() < params_.min_depth || centre.z() > 3.5)
+        if (centre.z() < params_.min_depth || centre.z() > params_.miss_range)
         {
             continue;
         }
@@ -786,7 +786,7 @@ void ObjectMap::checkAbsence(const FrameInput& frame, const std::vector<int>& ma
         }
         const std::vector<std::uint64_t> sample =
             thinned(above.empty() ? object.voxels : above, 24);
-        // A mug has a handful of voxels; demand half of them, but never fewer than three.
+        // A mug has a handful of voxels; demand half of them, at least three and at most six.
         const int needed  = std::min(6, std::max(3, static_cast<int>(sample.size()) / 2));
         int       through = 0;
         int       present = 0;
@@ -1083,15 +1083,19 @@ void ObjectMap::relateSupports()
             {
                 continue;
             }
-            if (object.z_min < under.top - 0.08 || object.z_min > under.top + 0.10)
+            if (object.z_min < under.top - params_.support_below ||
+                object.z_min > under.top + params_.support_above)
             {
                 continue;
             }
-            const Eigen::Vector2d offset = object.box_centre - under.box_centre;
-            const double          c      = std::cos(under.box_yaw);
-            const double          s      = std::sin(under.box_yaw);
-            if (std::abs((c * offset.x()) + (s * offset.y())) > (0.5 * under.box_size.x()) + 0.05 ||
-                std::abs((-s * offset.x()) + (c * offset.y())) > (0.5 * under.box_size.y()) + 0.05)
+            const Eigen::Vector2d offset      = object.box_centre - under.box_centre;
+            const double          c           = std::cos(under.box_yaw);
+            const double          s           = std::sin(under.box_yaw);
+            const double          side_margin = params_.support_margin;
+            if (std::abs((c * offset.x()) + (s * offset.y())) >
+                    (0.5 * under.box_size.x()) + side_margin ||
+                std::abs((-s * offset.x()) + (c * offset.y())) >
+                    (0.5 * under.box_size.y()) + side_margin)
             {
                 continue;
             }

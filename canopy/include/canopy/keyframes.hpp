@@ -31,8 +31,9 @@ struct ViewChange
 /// When a still frame starts a new view.
 struct KeyframeRule
 {
-    double min_turn_rad = 0.17;  ///< The optical axis turned this far since the last one, rad.
-    double min_move_m   = 0.3;   ///< Or the camera moved this far, m.
+    /// The optical axis differs this much from every recent keyframe's, rad.
+    double min_turn_rad = 0.17;
+    double min_move_m   = 0.3;  ///< Or the camera moved this far, m.
     /// Or the last keyframe is this old: a view looked at again, s. Short enough for a consumer
     /// of the stills that reads only recent ones (a robot standing still keeps being seen).
     double period_s = 5.0;

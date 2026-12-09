@@ -13,6 +13,7 @@
  */
 
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <string>
 #include <string_view>
@@ -21,23 +22,39 @@
 namespace canopy
 {
 
+/// What gave a room its type.
+enum class TypeSource : std::uint8_t
+{
+    kNone,       ///< Not typed.
+    kObjects,    ///< The objects in it, through classifyRoom().
+    kDescriber,  ///< A describer's answer.
+    kOperator,   ///< An operator; it stands.
+};
+
+/// The word a type source is saved and published as: "", "objects", "describer" or "operator".
+[[nodiscard]] std::string_view typeSourceName(TypeSource source);
+
+/// The type source a saved or published word stands for; an unknown word is TypeSource::kNone.
+[[nodiscard]] TypeSource typeSourceFrom(std::string_view name);
+
+/// How likely each room type is to hold each object label, and the shape rule for hallways.
 struct RoomTypeTable
 {
-    std::vector<std::string>                   types;
-    std::vector<double>                        priors;
+    std::vector<std::string>                   types;       ///< Room type names.
+    std::vector<double>                        priors;      ///< P(type), in the order of `types`.
     std::map<std::string, std::vector<double>> likelihood;  ///< label -> P(present | type).
     std::map<std::string, std::string>         synonyms;    ///< Other word -> the table's word.
     double unlisted = 0.08;  ///< P(present | type) for a label the type does not list.
 
-    /// A hallway: narrower than max_width and aspect times longer with at most most_objects kinds
-    /// in it, or corridor_aspect times longer whatever is in it. Typed with this probability.
+    /// A hallway: narrower than max_width, and corridor_aspect times longer than wide, or aspect
+    /// times longer with at most most_objects kinds in it. Typed with this probability.
     struct Hallway
     {
-        double      max_width       = 2.2;
-        double      aspect          = 3.0;
-        std::size_t most_objects    = 2;
-        double      corridor_aspect = 5.0;
-        double      probability     = 0.8;
+        double      max_width       = 2.2;  ///< Wider than this is no hallway, m.
+        double      aspect          = 3.0;  ///< Length over width, for a room with little in it.
+        std::size_t most_objects    = 2;    ///< Most distinct labels a room with `aspect` holds.
+        double      corridor_aspect = 5.0;  ///< Length over width, whatever the room holds.
+        double      probability     = 0.8;  ///< Confidence of the hallway typing.
     } hallway;
 
     /// Parses the `room_types` table, the `synonyms` and the `hallway` rule of a YAML file; throws
@@ -48,10 +65,11 @@ struct RoomTypeTable
     [[nodiscard]] std::string canonical(const std::string& word) const;
 };
 
+/// A room's type and how sure the typing is.
 struct RoomTyping
 {
-    std::string type;  ///< Empty when nothing in the room says anything.
-    double      probability = 0.0;
+    std::string type;               ///< Empty when nothing in the room says anything.
+    double      probability = 0.0;  ///< Confidence in `type`, 0 to 1.
 };
 
 /**
@@ -61,6 +79,7 @@ struct RoomTyping
  * @param labels  Labels of the objects in the room; repeats count once.
  * @param length  Long side of the room's minimum-area rectangle, m.
  * @param width   Short side, m.
+ * @return The most likely type and its probability; an empty type when the labels say nothing.
  */
 RoomTyping classifyRoom(
     const RoomTypeTable& table, const std::vector<std::string>& labels, double length, double width);
@@ -74,11 +93,11 @@ RoomTyping classifyRoom(
  *
  * @param objects  The objects' typing, from classifyRoom.
  * @param current  The room's type and confidence now.
- * @param source   Who typed it: "operator", "describer", "objects", or empty.
+ * @param source   What typed it.
  * @param settled  The confidence from which the objects leave no doubt.
  */
 bool objectsRetype(
-    const RoomTyping& objects, const RoomTyping& current, std::string_view source, double settled);
+    const RoomTyping& objects, const RoomTyping& current, TypeSource source, double settled);
 
 /**
  * @brief What to call a room: its name, or its type while the name is still the "room C" it was

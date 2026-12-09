@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "canopy/object_map.hpp"
+#include "canopy/room_typing.hpp"
 
 namespace canopy
 {
@@ -30,14 +31,15 @@ struct RoomRecord
     std::string name;  ///< "room C", or an operator's name.
     std::string type;
     double      type_confidence = 0.0;
-    std::string type_source;
-    double      x       = 0.0;  ///< A point inside the room, to find it again, m.
-    double      y       = 0.0;
-    bool        checked = false;  ///< An operator reviewed it; carried for tools.
+    TypeSource  type_source     = TypeSource::kNone;
+    double      x               = 0.0;  ///< A point inside the room, to find it again, m.
+    double      y               = 0.0;
+    bool        checked         = false;  ///< An operator reviewed it; carried for tools.
     /// Its outline when saved, map frame, for tools: loading re-segments the map instead.
     std::vector<Eigen::Vector2d> outline;
 };
 
+/// Everything a saved world holds, as saveWorld() writes it and loadWorld() reads it.
 struct WorldSnapshot
 {
     GridGeometry               geometry;
@@ -66,6 +68,11 @@ std::string saveWorld(const std::string& directory, const WorldSnapshot& snapsho
  * @brief Whether a saved world belongs on this map: same grid within a centimetre, and nearly
  * every cell classed alike, as the map it was built on or as its floor plan (map.pgm, which is
  * what map_server serves back). A new map does not fit.
+ *
+ * @param snapshot      The saved world.
+ * @param cells         Cell classes of the current map on @p geometry, CV_8UC1.
+ * @param geometry      The current map's grid.
+ * @param min_agreement Share of cells, 0 to 1, that must be classed alike.
  */
 bool worldFits(
     const WorldSnapshot& snapshot, const cv::Mat& cells, const GridGeometry& geometry,
@@ -95,10 +102,17 @@ struct WorldStamp
 /**
  * @brief Holds @p directory's `.lock` while a world is read or written, so a map editor saving the
  * same world never interleaves its files with this process's.
+ *
+ * The lock is taken on construction, waiting for any other holder, and released on destruction.
  */
 class WorldLock
 {
 public:
+    /**
+     * @param directory The world's directory, created if missing.
+     * @param exclusive True to write, which excludes everyone else; false to read, which shares
+     *                  the lock with other readers.
+     */
     WorldLock(const std::string& directory, bool exclusive);
     ~WorldLock();
     WorldLock(const WorldLock&)            = delete;
@@ -112,7 +126,10 @@ private:
 
 /**
  * @brief Reads a snapshot written by saveWorld().
- * @param error Set to what failed when nothing is returned.
+ * @details Does not throw: a missing, damaged or impossible file is reported through @p error.
+ * @param directory The world's directory.
+ * @param error     Set to what failed when nothing is returned.
+ * @return The snapshot, or std::nullopt when the world cannot be read.
  */
 std::optional<WorldSnapshot> loadWorld(const std::string& directory, std::string& error);
 

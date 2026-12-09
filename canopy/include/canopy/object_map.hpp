@@ -7,11 +7,14 @@
  *
  * Each mask is lifted to 3D, voxelised and cut to its largest connected cluster, then matched
  * to the mapped objects near it on geometric overlap and on what it was called (label votes, or
- * embeddings when both sides have them), after ConceptGraphs. Three changes fit this robot:
- * a same-label detection a few decimetres off still matches, because AMCL's map drifts by that
- * much between visits; overlap is measured from the detection's side, so a mug on a table is not
- * swallowed by the table; and an object whose place is seen through, depth reaching well past
- * where it stood, collects misses until it is marked stale and then removed (DynaMem).
+ * embeddings when both sides have them). A same-label detection a few decimetres off still
+ * matches, since the map drifts by that much between visits. Overlap is measured from the
+ * detection's side, so a mug on a table is not swallowed by the table. An object whose place is
+ * seen through, depth reaching well past where it stood, collects misses until it is marked
+ * stale and then removed. After ConceptGraphs and DynaMem.
+ *
+ * @see ConceptGraphs: https://github.com/concept-graphs/concept-graphs
+ * @see DynaMem: https://github.com/hello-robot/stretch_ai
  */
 
 #include <Eigen/Geometry>
@@ -33,19 +36,23 @@ namespace canopy
 
 struct ObjectMapParams
 {
-    double voxel              = 0.04;  ///< Voxel edge, m.
-    double min_depth          = 0.25;  ///< Mask pixels nearer than this are ignored, m.
-    double max_depth          = 4.5;   ///< And farther than this: depth is too coarse there, m.
-    double floor_cut          = 0.03;  ///< Points this low are floor bleeding into a mask, m.
-    int    max_points         = 4000;  ///< Mask pixels lifted per detection, evenly subsampled.
-    int    min_voxels         = 4;     ///< Smaller clusters are noise.
-    double min_score          = 0.30;  ///< Weaker detections never start an object.
-    double match_radius       = 1.5;   ///< Only objects this close are candidates, m.
-    double min_match          = 0.55;  ///< Association score to join an object.
-    double strong_overlap     = 0.60;  ///< Overlap that joins whatever the label says...
-    double strong_share       = 0.20;  ///< ...if the mask is not a sliver of the object.
-    double geometry_weight    = 0.6;
-    double semantic_weight    = 0.4;
+    double voxel           = 0.04;  ///< Voxel edge, m.
+    double min_depth       = 0.25;  ///< Mask pixels nearer than this are ignored, m.
+    double max_depth       = 4.5;   ///< And farther than this: depth is too coarse there, m.
+    double floor_cut       = 0.03;  ///< Points this low are floor bleeding into a mask, m.
+    int    max_points      = 4000;  ///< Mask pixels lifted per detection, evenly subsampled.
+    int    min_voxels      = 4;     ///< Smaller clusters are noise.
+    double min_score       = 0.30;  ///< Weaker detections never start an object.
+    double match_radius    = 1.5;   ///< Only objects this close are candidates, m.
+    double min_match       = 0.55;  ///< Association score to join an object.
+    double strong_overlap  = 0.60;  ///< Overlap that joins whatever the label says...
+    double strong_share    = 0.20;  ///< ...if the mask is not a sliver of the object.
+    double geometry_weight = 0.6;
+    double semantic_weight = 0.4;
+    double min_geometric   = 0.15;  ///< Least geometric agreement a label or embedding joins.
+    double embedding_floor = 0.5;   ///< Embedding cosine from which it counts towards a match...
+    double embedding_span  = 0.4;   ///< ...in full this much higher.
+    double clipped_view    = 0.4;   ///< Best-view score of a mask the frame edge cuts, as a share.
     double position_tolerance = 0.35;  ///< Same label, this near the box: localisation drift, m.
     double merge_distance     = 1.5;   ///< Merge pass: centres this close are compared, m.
     double merge_overlap      = 0.5;   ///< And merged above this overlap, either way round.
@@ -66,9 +73,13 @@ struct ObjectMapParams
     double turned_area_ratio  = 0.7;    ///< A box leaves the walls only this much tighter.
     double miss_margin        = 0.30;   ///< Depth this far behind an object sees through it, m;
                                         ///< less for small objects, down to one voxel.
-    double move_distance = 0.5;         ///< A confirmed object's box moving this far moved, m.
-    double relink_s      = 3600.0;      ///< A new object may be one of its label missing as long.
-    int    max_events    = 2000;        ///< History kept; the oldest go first.
+    double miss_range     = 3.5;        ///< Farther from the camera, an object collects no miss, m.
+    double support_below  = 0.08;    ///< A bottom this far below a support's top rests on it, m...
+    double support_above  = 0.10;    ///< ...and this far above it, m...
+    double support_margin = 0.05;    ///< ...within this of its sides, m.
+    double move_distance  = 0.5;     ///< A confirmed object's box moving this far moved, m.
+    double relink_s       = 3600.0;  ///< A new object may be one of its label missing as long.
+    int    max_events     = 2000;    ///< History kept; the oldest go first.
 
     /// The robot's own body in its base frame: points inside are dropped, so a camera that sees a
     /// leg or an arm maps nothing there. Empty (the default) keeps every point.
@@ -229,8 +240,8 @@ struct MaskOutcome
     bool best_view = false;  ///< It became the object's best view: take a new crop.
 };
 
-/// What cleanUp() removes once exploring is over: only what four real-detector runs of the test
-/// flat showed is never a real object there.
+/// What cleanUp() removes once exploring is over: objects that are the floor, and fragments
+/// inside another floor-standing object.
 struct CleanupParams
 {
     double floor_top = 0.14;  ///< An object whose top is this low is the floor, m...
@@ -320,7 +331,8 @@ public:
     [[nodiscard]] std::vector<ObjectEvent>
     history(std::set<int> ids, double since, std::size_t max) const;
 
-    /// Support-type objects as coverage surfaces, top faces only.
+    /// Support-type objects at least 0.2 m tall whose top has been seen, as coverage surfaces
+    /// (top face only).
     [[nodiscard]] std::vector<Surface> surfaces() const;
 
     [[nodiscard]] bool isSupport(const std::string& label) const;

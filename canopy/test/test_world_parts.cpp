@@ -60,6 +60,37 @@ cv::Mat turnedRoom(double yaw)
     return cells;
 }
 
+/// A one-object world saved under the temp directory, for a test to damage.
+std::filesystem::path savedWorld(const char* name)
+{
+    const std::filesystem::path directory = std::filesystem::temp_directory_path() / name;
+    std::filesystem::remove_all(directory);
+    WorldSnapshot snapshot;
+    snapshot.geometry        = { 0.05, 0.0, 0.0, 1, 1 };
+    snapshot.cells           = { kFree };
+    snapshot.plan            = { kFree };
+    snapshot.quality         = { 0 };
+    snapshot.surface_quality = { 0 };
+    snapshot.flags           = { 0 };
+    snapshot.structure_hits  = { 0 };
+    snapshot.band_clear      = { 0 };
+    MappedObject object;
+    object.id     = 1;
+    object.votes  = { { "cup", 1.0F } };
+    object.voxels = { 7 };
+    snapshot.objects.push_back(object);
+    EXPECT_EQ(saveWorld(directory.string(), snapshot), "");
+    return directory;
+}
+
+/// Overwrites four bytes of @p file at @p offset.
+void patch(const std::filesystem::path& file, std::streamoff offset, std::uint32_t value)
+{
+    std::fstream stream(file, std::ios::in | std::ios::out | std::ios::binary);
+    stream.seekp(offset);
+    stream.write(reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
 TEST(Grid, FindsTheWallsAxis)
 {
     for (const double degrees : { 0.0, 12.0, 30.0, 45.0, 80.0 })
@@ -103,7 +134,7 @@ TEST(Grid, MasksOutWhatAKeepOutMaskHoldsOnItsOwnGrid)
     EXPECT_EQ(out.at<std::uint8_t>(0, 3), kOccupied);
     EXPECT_EQ(out.at<std::uint8_t>(1, 2), kFree);
     EXPECT_EQ(out.at<std::uint8_t>(1, 3), kUnknown);
-    EXPECT_EQ(cells.at<std::uint8_t>(0, 2), kFree);  // a copy
+    EXPECT_EQ(cells.at<std::uint8_t>(0, 2), kFree);  // The input is left as it was.
     // A mask that does not fill its own grid is no mask.
     const std::vector<std::int8_t> short_mask{ 100 };
     EXPECT_EQ(
@@ -175,19 +206,32 @@ TEST(RoomTyping, AStripSixTimesLongerThanWideIsAHallwayWhateverStandsInIt)
 TEST(RoomTyping, ObjectsRetypeADescribersRoomOnceTheyAreSureOfAnother)
 {
     const RoomTyping office{ "office", 0.97 };
-    EXPECT_TRUE(objectsRetype(office, { "storage room", 0.9 }, "describer", 0.8));
-    EXPECT_FALSE(objectsRetype({ "office", 0.7 }, { "storage room", 0.9 }, "describer", 0.8));
-    EXPECT_FALSE(objectsRetype(office, { "storage room", 0.99 }, "describer", 0.8));
-    EXPECT_FALSE(objectsRetype(office, { "office", 0.6 }, "describer", 0.8));
-    EXPECT_FALSE(objectsRetype(office, { "storage room", 0.5 }, "operator", 0.8));
+    EXPECT_TRUE(objectsRetype(office, { "storage room", 0.9 }, TypeSource::kDescriber, 0.8));
+    EXPECT_FALSE(
+        objectsRetype({ "office", 0.7 }, { "storage room", 0.9 }, TypeSource::kDescriber, 0.8));
+    EXPECT_FALSE(objectsRetype(office, { "storage room", 0.99 }, TypeSource::kDescriber, 0.8));
+    EXPECT_FALSE(objectsRetype(office, { "office", 0.6 }, TypeSource::kDescriber, 0.8));
+    EXPECT_FALSE(objectsRetype(office, { "storage room", 0.5 }, TypeSource::kOperator, 0.8));
 }
 
 TEST(RoomTyping, ObjectsKeepTheirOwnConfidenceCurrent)
 {
     const RoomTyping office{ "office", 0.97 };
-    EXPECT_TRUE(objectsRetype(office, { "office", 0.6 }, "objects", 0.8));
-    EXPECT_TRUE(objectsRetype(office, {}, "", 0.8));
-    EXPECT_FALSE(objectsRetype(office, office, "objects", 0.8));
+    EXPECT_TRUE(objectsRetype(office, { "office", 0.6 }, TypeSource::kObjects, 0.8));
+    EXPECT_TRUE(objectsRetype(office, {}, TypeSource::kNone, 0.8));
+    EXPECT_FALSE(objectsRetype(office, office, TypeSource::kObjects, 0.8));
+}
+
+TEST(RoomTyping, SavesItsSourceAsTheWordToolsRead)
+{
+    for (const TypeSource source :
+         { TypeSource::kNone, TypeSource::kObjects, TypeSource::kDescriber, TypeSource::kOperator })
+    {
+        EXPECT_EQ(typeSourceFrom(typeSourceName(source)), source);
+    }
+    EXPECT_EQ(typeSourceName(TypeSource::kOperator), "operator");
+    EXPECT_EQ(typeSourceName(TypeSource::kNone), "");
+    EXPECT_EQ(typeSourceFrom("an editor's typo"), TypeSource::kNone);
 }
 
 TEST(RoomTyping, CallsARoomByItsTypeUntilItIsNamed)
@@ -408,7 +452,7 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     snapshot.cells     = { kFree, kOccupied, kUnknown };
     snapshot.next_room = 4;
     snapshot.voxel     = 0.04;
-    snapshot.rooms.push_back({ "R2", "room B", "office", 0.7, "objects", 3.5, -1.25 });
+    snapshot.rooms.push_back({ "R2", "room B", "office", 0.7, TypeSource::kObjects, 3.5, -1.25 });
     // What a map editor adds: a reviewed room with its outline, an operator's label and box.
     snapshot.rooms.back().checked = true;
     snapshot.rooms.back().outline = { { 0.0, 0.0 }, { 1.0, 0.0 }, { 1.0, 1.5 } };
@@ -480,6 +524,7 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     EXPECT_DOUBLE_EQ(loaded->voxel, 0.04);
     ASSERT_EQ(loaded->rooms.size(), 1U);
     EXPECT_EQ(loaded->rooms[0].name, "room B");
+    EXPECT_EQ(loaded->rooms[0].type_source, TypeSource::kObjects);
     EXPECT_DOUBLE_EQ(loaded->rooms[0].y, -1.25);
     EXPECT_TRUE(loaded->rooms[0].checked);
     ASSERT_EQ(loaded->rooms[0].outline.size(), 3U);
@@ -557,6 +602,48 @@ TEST(WorldStore, ReportsAMissingWorld)
     std::string error;
     EXPECT_FALSE(loadWorld("/nonexistent/canopy_world", error).has_value());
     EXPECT_FALSE(error.empty());
+}
+
+TEST(WorldStore, RefusesAnImpossibleGrid)
+{
+    const std::filesystem::path directory = savedWorld("canopy_world_grid_test");
+    const std::filesystem::path yaml      = directory / "world.yaml";
+    std::ifstream               in(yaml);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    const std::size_t width = text.find("width: 1");
+    ASSERT_NE(width, std::string::npos);
+    text.replace(width, 8, "width: -1");
+    std::ofstream(yaml) << text;
+
+    std::string error;
+    EXPECT_FALSE(loadWorld(directory.string(), error).has_value());
+    EXPECT_THAT(error, testing::HasSubstr("impossible grid"));
+    std::filesystem::remove_all(directory);
+}
+
+TEST(WorldStore, RefusesACountLargerThanTheFile)
+{
+    const std::filesystem::path directory = savedWorld("canopy_world_count_test");
+    // The first object's voxel count follows the magic, the version, the count and its id.
+    patch(directory / "objects.bin", 16, 0xFFFFFFFFU);
+
+    std::string error;
+    EXPECT_FALSE(loadWorld(directory.string(), error).has_value());
+    EXPECT_THAT(error, testing::HasSubstr("objects.bin is truncated"));
+    std::filesystem::remove_all(directory);
+}
+
+TEST(WorldStore, RefusesACoverageCountLargerThanTheFile)
+{
+    const std::filesystem::path directory = savedWorld("canopy_world_cells_test");
+    // The cell count follows the magic and the version.
+    patch(directory / "coverage.bin", 8, 0xFFFFFFFFU);
+
+    std::string error;
+    EXPECT_FALSE(loadWorld(directory.string(), error).has_value());
+    EXPECT_FALSE(error.empty());
+    std::filesystem::remove_all(directory);
 }
 
 TEST(Grid, SettlesThePocketsTheMapEncloses)

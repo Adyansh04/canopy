@@ -71,7 +71,7 @@ World twoRoomsAndACorridor()
     return world;
 }
 
-/// The simulated head camera: 848 x 480, 58 degrees vertical, pitched 47.6 degrees down.
+/// The simulated camera: 848 x 480, 58 degrees vertical, pitched 47.6 degrees down.
 struct Camera
 {
     Intrinsics  intrinsics{ 433.0, 433.0, 424.0, 240.0, 848, 480 };
@@ -690,8 +690,8 @@ TEST(ViewpointPlanner, EndsTheFrontierPassWhenVisitsStopGrowingTheMap)
 
 TEST(ViewpointPlanner, KeepsGoingWhereTheMapLeadsOnAfterVisitsStall)
 {
-    // Run 59: four visits to one room's corners added next to nothing while a corridor, never
-    // walked, led on to the unexplored half of the flat.
+    // Four visits to one room's corners add next to nothing while a corridor, never walked, leads
+    // on to the unexplored half.
     World world;
     world.heights = cv::Mat(cellsOf(8.2), cellsOf(16.2), CV_32F, cv::Scalar(kWallHeight));
     world.box(0.1, 0.1, 6.0, 8.1, 0.0F);
@@ -733,7 +733,7 @@ TEST(ViewpointPlanner, KeepsGoingWhereTheMapLeadsOnAfterVisitsStall)
 TEST(ViewpointPlanner, WalksNoPathThroughAWallItStandsBeside)
 {
     // Two rooms sealed from each other by a 0.1 m wall; the robot stands 0.4 m from it, where the
-    // gait's drift leaves it.
+    // odometry drift leaves it.
     cv::Mat            cells(cellsOf(4.0), cellsOf(8.0), CV_8UC1, cv::Scalar(kFree));
     const GridGeometry geometry{ kResolution, 0.0, 0.0, cells.cols, cells.rows };
     cv::rectangle(cells, cv::Rect(0, 0, cells.cols, cells.rows), cv::Scalar(kOccupied), 2);

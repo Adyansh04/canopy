@@ -133,14 +133,43 @@ RoomTyping classifyRoom(
     return { table.types[best], score[best] / total };
 }
 
-bool objectsRetype(
-    const RoomTyping& objects, const RoomTyping& current, std::string_view source, double settled)
+std::string_view typeSourceName(TypeSource source)
 {
-    if (source == "operator")
+    switch (source)
+    {
+        case TypeSource::kObjects:
+            return "objects";
+        case TypeSource::kDescriber:
+            return "describer";
+        case TypeSource::kOperator:
+            return "operator";
+        case TypeSource::kNone:
+            break;
+    }
+    return "";
+}
+
+TypeSource typeSourceFrom(std::string_view name)
+{
+    for (const TypeSource source :
+         { TypeSource::kObjects, TypeSource::kDescriber, TypeSource::kOperator })
+    {
+        if (name == typeSourceName(source))
+        {
+            return source;
+        }
+    }
+    return TypeSource::kNone;
+}
+
+bool objectsRetype(
+    const RoomTyping& objects, const RoomTyping& current, TypeSource source, double settled)
+{
+    if (source == TypeSource::kOperator)
     {
         return false;
     }
-    if (source == "describer")
+    if (source == TypeSource::kDescriber)
     {
         return !objects.type.empty() && objects.type != current.type &&
                objects.probability >= std::max(settled, current.probability);

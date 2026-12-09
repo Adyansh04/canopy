@@ -20,6 +20,8 @@
  * of a region too narrow for a disc of corridor_width, and long and thin besides, are split off:
  * morphological opening, then a shape test. Run it on a grid of walls only (see the node), or
  * the passage between a table and a counter reads as a corridor too.
+ *
+ * @see Hydra, MIT SPARK: https://github.com/MIT-SPARK/Hydra
  */
 
 #include <opencv2/core.hpp>

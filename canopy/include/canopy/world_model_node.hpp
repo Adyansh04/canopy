@@ -11,8 +11,8 @@
  * segmented on the walls alone: LiDAR returns in a band above tables, sofas and beds mark what is
  * structure, and furniture that never reaches it stops cutting rooms into pieces. Outputs
  * are latched room and object arrays, a coverage grid, RViz markers, and the services the
- * exploration tree and the mission trees call. Everything runs on one callback group; the
- * heaviest call, a coverage plan, takes a fraction of a second.
+ * exploration tree and the mission trees call. Everything runs on one callback group; a coverage
+ * plan is the heaviest call.
  */
 
 #include <tf2_ros/buffer.h>
@@ -44,6 +44,7 @@
 #include <set>
 #include <std_srvs/srv/trigger.hpp>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <visualization_msgs/msg/marker_array.hpp>
 
@@ -51,11 +52,13 @@
 #include "canopy/coverage_map.hpp"
 #include "canopy/keyframes.hpp"
 #include "canopy/object_map.hpp"
+#include "canopy/object_search.hpp"
 #include "canopy/room_segmentation.hpp"
 #include "canopy/room_typing.hpp"
 #include "canopy/second_look.hpp"
 #include "canopy/stillness.hpp"
 #include "canopy/viewpoint_planner.hpp"
+#include "canopy/wall_layers.hpp"
 #include "canopy/world_render.hpp"
 #include "canopy/world_store.hpp"
 #include "canopy_perception/depth_history.hpp"
@@ -124,8 +127,8 @@ private:
         std::string name;
         std::string type;
         double      type_confidence = 0.0;
-        std::string type_source;
-        bool        checked = false;  // An operator reviewed it in a map editor.
+        TypeSource  type_source     = TypeSource::kNone;
+        bool        checked         = false;  // An operator reviewed it in a map editor.
         Region      region;
     };
 
@@ -167,6 +170,26 @@ private:
     /// Removes what exploring left that is not an object (ObjectMap::cleanUp).
     void onCleanUp(const std_srvs::srv::Trigger::Response::SharedPtr& response);
 
+    /**
+     * @brief Runs a service's work; an exception is logged and answered with an empty response.
+     *
+     * @param name     The service, for the log.
+     * @param response The response, reset on failure, with its message set when it has one.
+     * @param work     The handler call.
+     */
+    template <typename Response, typename Work>
+    void serve(const char* name, Response& response, Work&& work);
+    /**
+     * @brief Runs a timer's or subscription's work; an exception is logged and the work skipped.
+     * @details The log repeats at most every 5 s for each callback, as a bad stream fails on
+     * every message.
+     *
+     * @param name The callback, for the log.
+     * @param work The call.
+     */
+    template <typename Work>
+    void guard(const char* name, Work&& work);
+
     /// Integrates queued depth frames and masks old enough for their transform to exist.
     void integratePending();
     /// Stops forcing a keyframe at a second look's spot.
@@ -182,11 +205,8 @@ private:
     /// The furniture in @p plan, the floor plan: its solid cells less wall-height returns and
     /// bands too thin to be furniture. Empty when @p plan is.
     [[nodiscard]] cv::Mat furnitureCells(const cv::Mat& plan) const;
-    [[nodiscard]] bool    structureReady() const;
-    /// Wall-height returns, grown by @p reach cells, CV_8U 255 where a wall is.
-    [[nodiscard]] cv::Mat wallMask(int reach) const;
-    /// Cells the LiDAR has looked across at wall height without a return, CV_8U 255.
-    [[nodiscard]] cv::Mat clearedMask() const;
+    /// The LiDAR's walls are on and have seen enough to segment rooms on.
+    [[nodiscard]] bool structureReady() const;
     /// The box an object is shown and approached by: the map's outline of it when it has one.
     [[nodiscard]] Footprint footprintOf(const MappedObject& object) const;
     /// Takes pending_restore_ onto the current map; false when it did not fit and was set aside.
@@ -221,11 +241,11 @@ private:
     [[nodiscard]] bool viewStill(const std::string& frame, double stamp) const;
     [[nodiscard]] std::optional<Eigen::Isometry3d>
     mapFrom(const std::string& frame, const builtin_interfaces::msg::Time& stamp) const;
-    [[nodiscard]] std::optional<Pose2D> robotPose() const;
-    [[nodiscard]] int                   roomLabelAt(double x, double y) const;
-    [[nodiscard]] const RoomState*      roomByLabel(int label) const;
-    [[nodiscard]] const RoomState*      roomByText(const std::string& text) const;
-    [[nodiscard]] std::vector<std::pair<const MappedObject*, double>> matchObjects(
+    [[nodiscard]] std::optional<Pose2D>    robotPose() const;
+    [[nodiscard]] int                      roomLabelAt(double x, double y) const;
+    [[nodiscard]] const RoomState*         roomByLabel(int label) const;
+    [[nodiscard]] const RoomState*         roomByText(std::string_view text) const;
+    [[nodiscard]] std::vector<SearchMatch> matchObjects(
         const std::string& query, const std::string& room,
         const std::vector<float>& query_embedding) const;
     [[nodiscard]] canopy_msgs::msg::WorldObject toMessage(const MappedObject& object) const;
@@ -242,8 +262,8 @@ private:
     [[nodiscard]] std::optional<Viewpoint> secondLook(const Pose2D& robot);
 
     // Parameters.
-    std::string  map_frame_;
-    std::string  base_frame_;
+    std::string  map_frame_  = "map";
+    std::string  base_frame_ = "base_footprint";
     std::string  world_dir_;
     bool         require_stillness_ = true;
     double       still_linear_      = 0.05;
@@ -256,26 +276,21 @@ private:
     double       tf_wait_s_              = 0.2;
     double       resegment_period_s_     = 5.0;
     double       autosave_period_s_      = 60.0;
+    double       integrate_period_s_     = 0.05;
+    double       publish_period_s_       = 1.0;
+    double       describe_period_s_      = 2.0;
     bool         describe_               = false;
     int          describe_after_         = 3;
     double       describe_retry_s_       = 60.0;
     int          describe_min_crop_      = 32;
     int          describe_room_views_    = 3;
+    int          describe_view_max_px_   = 512;  ///< Longest side of a stored room view, px.
     double       describe_rooms_below_   = 0.8;
     double       describe_room_coverage_ = 0.8;
-    double       search_embedding_floor_ = 0.05;
-    double       search_embedding_span_  = 0.25;
-    double       search_found_score_     = 0.5;
     bool         structure_enabled_      = true;
-    double       structure_min_z_        = 1.4;
-    double       structure_max_z_        = 2.2;
-    int          structure_min_hits_     = 3;
     double       structure_dilate_       = 0.30;
-    int          structure_min_cells_    = 200;
-    int          structure_min_clear_    = 5;
 
-    /// A query of only these words names no thing in particular: every object there.
-    std::vector<std::string> search_everything_words_;
+    SearchParams search_;  // How find_objects, object_history and get_approach_pose score a query.
 
     // The model.
     CoverageMap            coverage_;
@@ -319,13 +334,10 @@ private:
         bool                glance = false;  // A second look at a glimpse.
         std::optional<bool> reached;         // Unset until the tree reports it.
     };
-    std::vector<Visit>         visits_;  // Every viewpoint issued, in order, for RViz.
-    nav_msgs::msg::Path        trail_;   // Where the robot has walked, for RViz.
-    std::vector<std::uint16_t> structure_hits_;
-    std::vector<std::uint16_t> band_clear_;  // Rays that crossed the band above a cell.
-    int                        cleared_cells_             = 0;
-    int                        structure_cells_           = 0;
-    int                        structure_cells_segmented_ = 0;
+    std::vector<Visit>  visits_;  // Every viewpoint issued, in order, for RViz.
+    nav_msgs::msg::Path trail_;   // Where the robot has walked, for RViz.
+    WallLayers          walls_;
+    int                 structure_cells_segmented_ = 0;
     sensor_msgs::msg::PointCloud2::ConstSharedPtr pending_cloud_;
 
     std::deque<CameraFeed>   cameras_;  // A deque: callbacks hold references into it.
@@ -405,6 +417,8 @@ private:
     rclcpp::TimerBase::SharedPtr publish_timer_;
     rclcpp::TimerBase::SharedPtr describe_timer_;
     rclcpp::TimerBase::SharedPtr autosave_timer_;
+    /// Paces repeated callback errors; steady, so a paused simulation clock cannot hold them back.
+    rclcpp::Clock log_clock_{ RCL_STEADY_TIME };
 };
 
 }  // namespace canopy

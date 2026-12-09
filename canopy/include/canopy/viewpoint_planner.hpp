@@ -8,9 +8,9 @@
  * Two modes over the same machinery. Frontier mode closes the map: it walks to the edge of the
  * known space. Coverage mode makes the camera see what the map holds: it samples standing
  * poses, predicts which pending targets each heading would see well enough, keeps the few
- * headings that add the most, and ranks poses by gain per second of humanoid time. Travel is
- * slow and imprecise on this gait while turning in place is cheap and exact, so a viewpoint is
- * one position and a short list of headings rather than a single pose.
+ * headings that add the most, and ranks poses by gain per second of robot time. Turning in place
+ * is cheap and exact next to travelling, so a viewpoint is one position and a short list of
+ * headings rather than a single pose.
  *
  * Receding horizon: only the best next viewpoint is returned, and the next request plans again
  * from what the camera actually measured.
@@ -56,7 +56,7 @@ struct PlannerParams
     double room_face_goal     = 0.8;   ///< and this of faces; until then its targets alone.
     double face_weight        = 2.0;   ///< Objects stand against faces: they count double.
     double surface_weight     = 3.0;   ///< And sit on surfaces.
-    double travel_speed       = 0.35;  ///< Average over a Nav2 goal on this gait, m/s.
+    double travel_speed       = 0.35;  ///< Average over a Nav2 goal, m/s.
     double turn_speed         = 0.8;   ///< In-place yaw rate, rad/s.
     double dwell_time         = 2.5;   ///< Per heading: detections arrive about 1 s late, s.
     double goal_overhead      = 4.0;   ///< Per viewpoint: planning, starting, settling, s.
@@ -121,6 +121,12 @@ struct Pose2D
     double yaw = 0.0;
 };
 
+/**
+ * @brief Plans where the robot stands and looks next, over an occupancy grid and a CoverageMap.
+ *
+ * Each request is planned from the map and robot pose it is given, so one viewpoint is returned at
+ * a time. Issued viewpoints are tracked until report() says how they went.
+ */
 class ViewpointPlanner
 {
 public:
@@ -135,7 +141,8 @@ public:
 
     /// The frontier to walk to next, or kDone once none is reachable or, after visits that stopped
     /// growing the map, none leads on.
-    Plan nextFrontier(const cv::Mat& cells, const GridGeometry& geometry, const Pose2D& robot);
+    [[nodiscard]] Plan
+    nextFrontier(const cv::Mat& cells, const GridGeometry& geometry, const Pose2D& robot);
 
     /**
      * @brief Where to look into the next unknown pocket inside the building, or kDone once every
@@ -146,12 +153,12 @@ public:
      * looks, each a spot that sees the most pocket edge no other look has, straight across free
      * floor; each call then walks the shortest way through those left, and drops any whose edge
      * is mapped.
-     * Unknown found after the plan is left: chasing each look's crumbs cost run 41 nine minutes.
+     * Unknown that appears after the plan is made is left alone.
      *
      * @param inside CV_8U on @p cells' grid, non-zero inside the building (the floor plan's
      *               known cells).
      */
-    Plan nextPocketLook(
+    [[nodiscard]] Plan nextPocketLook(
         const cv::Mat& cells, const cv::Mat& inside, const GridGeometry& geometry,
         const Pose2D& robot);
 
@@ -179,7 +186,7 @@ public:
      *                    for the coverage's own: a keep-out mask lays obstacles here that the
      *                    camera still sees over.
      */
-    Plan nextCoverage(
+    [[nodiscard]] Plan nextCoverage(
         CoverageMap& coverage, const cv::Mat& room_labels, const Pose2D& robot,
         const cv::Mat& walkable = {});
 
@@ -317,8 +324,8 @@ private:
     std::optional<Pose2D>       stuck_at_;
     int                         stuck_answers_ = 0;
 
-    // Why the camera pass ended, once it has: seen from where a pocket look leaves the robot, a
-    // leftover viewpoint can pay again, and run 47 walked back for seven of them.
+    // Why the camera pass ended, once it has. Kept so it stays done: seen from where a pocket
+    // look leaves the robot, a leftover viewpoint could pay again and send it back.
     std::optional<std::string> coverage_done_;
     // Planned once, as the camera pass ends.
     std::optional<std::vector<PocketLook>> pocket_looks_;

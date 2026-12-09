@@ -99,8 +99,8 @@ void CoverageMap::setMap(const cv::Mat& cells, const GridGeometry& geometry)
 
     // After a loop closure SLAM redraws walls a cell or two off, and a wall drawn further back
     // puts its faces on cells that were inside it and never seen: each takes the credit of an old
-    // face beside it facing the same way. Run 45 lost a fifth of every finished room's faces in
-    // one redraw, and walked back to each.
+    // face beside it facing the same way, so a redraw does not send the camera back to faces it
+    // has already seen.
     const int reach = std::max(1, geometry.cellsFor(params_.face_redraw_reach));
     const std::vector<std::uint8_t> before = quality_;
     const auto                      face   = static_cast<std::uint8_t>(TargetKind::kFace);

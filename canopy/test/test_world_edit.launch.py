@@ -31,6 +31,7 @@ from canopy_msgs.srv import FindObjects
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGE = os.path.dirname(HERE)
 EXAMPLE = os.path.join(PACKAGE, "doc", "apartment")
+# The path edit comes first so the editor module imports; hence E402 below.
 sys.path.insert(0, os.path.join(os.path.dirname(PACKAGE), "editor"))
 import canopy_editor as editor  # noqa: E402
 

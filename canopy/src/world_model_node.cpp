@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -21,10 +20,11 @@
 #include <opencv2/imgproc.hpp>
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <set>
-#include <sstream>
 #include <std_msgs/msg/color_rgba.hpp>
 #include <stdexcept>
+#include <string_view>
 #include <tf2_eigen/tf2_eigen.hpp>
+#include <utility>
 
 namespace canopy
 {
@@ -51,41 +51,130 @@ double seconds(const builtin_interfaces::msg::Time& stamp)
     return static_cast<double>(stamp.sec) + (1e-9 * stamp.nanosec);
 }
 
+/// Declares @p name with @p value as its default and leaves the parameter's value in @p value.
+template <typename T>
+void declareInto(rclcpp::Node& node, const std::string& name, T& value)
+{
+    if constexpr (std::is_same_v<T, int>)
+    {
+        value = static_cast<int>(node.declare_parameter<int>(name, value));
+    }
+    else
+    {
+        value = node.declare_parameter<T>(name, value);
+    }
+}
+
+/// The coverage.* parameters: what counts as a good view of the floor, faces and surfaces.
+CoverageParams coverageParams(rclcpp::Node& node)
+{
+    CoverageParams coverage;
+    declareInto(node, "coverage.min_range", coverage.min_range);
+    declareInto(node, "coverage.good_range", coverage.good_range);
+    declareInto(node, "coverage.max_range", coverage.max_range);
+    declareInto(node, "coverage.well_seen", coverage.well_seen);
+    declareInto(node, "coverage.face_redraw_reach", coverage.face_redraw_reach);
+    declareInto(node, "coverage.pixel_stride", coverage.pixel_stride);
+    declareInto(node, "coverage.floor_incidence_limit", coverage.floor_incidence_limit);
+    declareInto(node, "coverage.face_incidence_limit", coverage.face_incidence_limit);
+    declareInto(node, "coverage.surface_incidence_limit", coverage.surface_incidence_limit);
+    return coverage;
+}
+
+/// The planner.* parameters: the robot's size and speed, and how viewpoints are chosen.
+PlannerParams plannerParams(rclcpp::Node& node)
+{
+    PlannerParams planner;
+    declareInto(node, "planner.robot_radius", planner.robot_radius);
+    declareInto(node, "planner.clearance_margin", planner.clearance_margin);
+    declareInto(node, "planner.frontier_clearance", planner.frontier_clearance);
+    declareInto(node, "planner.travel_margin", planner.travel_margin);
+    declareInto(node, "planner.candidate_spacing", planner.candidate_spacing);
+    declareInto(node, "planner.ray_count", planner.ray_count);
+    declareInto(node, "planner.heading_count", planner.heading_count);
+    declareInto(node, "planner.face_weight", planner.face_weight);
+    declareInto(node, "planner.surface_weight", planner.surface_weight);
+    declareInto(node, "planner.frontier_gap_close", planner.frontier_gap_close);
+    declareInto(node, "planner.blacklist_radius", planner.blacklist_radius);
+    declareInto(node, "planner.max_headings", planner.max_headings);
+    declareInto(node, "planner.min_heading_gain", planner.min_heading_gain);
+    declareInto(node, "planner.min_viewpoint_gain", planner.min_viewpoint_gain);
+    declareInto(node, "planner.min_viewpoint_rate", planner.min_viewpoint_rate);
+    declareInto(node, "planner.room_floor_goal", planner.room_floor_goal);
+    declareInto(node, "planner.room_face_goal", planner.room_face_goal);
+    declareInto(node, "planner.tour_size", planner.tour_size);
+    declareInto(node, "planner.pocket_min_area", planner.pocket_min_area);
+    declareInto(node, "planner.pocket_look_range", planner.pocket_look_range);
+    declareInto(node, "planner.pocket_min_edge", planner.pocket_min_edge);
+    declareInto(node, "planner.travel_speed", planner.travel_speed);
+    declareInto(node, "planner.turn_speed", planner.turn_speed);
+    declareInto(node, "planner.dwell_time", planner.dwell_time);
+    declareInto(node, "planner.goal_overhead", planner.goal_overhead);
+    declareInto(node, "planner.room_switch_factor", planner.room_switch_factor);
+    declareInto(node, "planner.max_candidates", planner.max_candidates);
+    declareInto(node, "planner.min_frontier_size", planner.min_frontier_size);
+    declareInto(node, "planner.frontier_stand_back", planner.frontier_stand_back);
+    declareInto(node, "planner.min_frontier_unknown", planner.min_frontier_unknown);
+    declareInto(node, "planner.frontier_seen_radius", planner.frontier_seen_radius);
+    declareInto(node, "planner.frontier_stall_visits", planner.frontier_stall_visits);
+    declareInto(node, "planner.min_frontier_growth", planner.min_frontier_growth);
+    declareInto(node, "planner.way_on_unknown", planner.way_on_unknown);
+    declareInto(node, "planner.way_on_distance", planner.way_on_distance);
+    declareInto(node, "planner.max_attempts", planner.max_attempts);
+    declareInto(node, "planner.max_room_failures", planner.max_room_failures);
+    declareInto(node, "planner.max_stuck_answers", planner.max_stuck_answers);
+    declareInto(node, "planner.max_failures_in_a_row", planner.max_failures_in_a_row);
+    return planner;
+}
+
+/**
+ * @brief The objects.* parameters that shape the object map.
+ * @throws std::invalid_argument When objects.self_box_m does not hold six values.
+ */
+ObjectMapParams objectMapParams(rclcpp::Node& node)
+{
+    ObjectMapParams objects;
+    declareInto(node, "objects.voxel", objects.voxel);
+    declareInto(node, "objects.max_depth", objects.max_depth);
+    // Six zeros (ROS parameters cannot hold an empty list) or any box without volume: no box.
+    const auto self_box = node.declare_parameter<std::vector<double>>(
+        "objects.self_box_m",
+        std::vector<double>(6, 0.0));
+    if (self_box.size() != 6)
+    {
+        throw std::invalid_argument(
+            "objects.self_box_m takes 6 values (min x y z, max x y z in the base frame), got " +
+            std::to_string(self_box.size()));
+    }
+    const Eigen::Vector3d self_min(self_box[0], self_box[1], self_box[2]);
+    const Eigen::Vector3d self_max(self_box[3], self_box[4], self_box[5]);
+    if ((self_max.array() > self_min.array()).all())
+    {
+        objects.self_box = Eigen::AlignedBox3d(self_min, self_max);
+    }
+    declareInto(node, "objects.min_score", objects.min_score);
+    declareInto(node, "objects.min_match", objects.min_match);
+    declareInto(node, "objects.position_tolerance", objects.position_tolerance);
+    declareInto(node, "objects.stale_after", objects.stale_after);
+    declareInto(node, "objects.remove_after", objects.remove_after);
+    declareInto(node, "objects.merge_gap", objects.merge_gap);
+    declareInto(node, "objects.support_merge_gap", objects.support_merge_gap);
+    declareInto(node, "objects.top_layer_share", objects.top_layer_share);
+    declareInto(node, "objects.top_clutter_height", objects.top_clutter_height);
+    declareInto(node, "objects.max_merged_extent", objects.max_merged_extent);
+    declareInto(node, "objects.min_observations", objects.min_observations);
+    declareInto(node, "objects.move_distance", objects.move_distance);
+    declareInto(node, "objects.relink_s", objects.relink_s);
+    declareInto(node, "objects.max_events", objects.max_events);
+    declareInto(node, "objects.confirm_s", objects.confirm_s);
+    declareInto(node, "objects.sighting_gap_s", objects.sighting_gap_s);
+    declareInto(node, "objects.kin_similarity", objects.kin_similarity);
+    declareInto(node, "objects.support_labels", objects.support_labels);
+    return objects;
+}
+
 /// Seconds between held camera frames: 0.1, or wider so that 64 frames span @p history_s.
 double spacing(double history_s) { return std::max(0.1, history_s / 64.0); }
-
-std::string lowered(std::string text)
-{
-    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return text;
-}
-
-bool containsWord(const std::string& haystack, const std::string& needle)
-{
-    return !needle.empty() && lowered(haystack).find(lowered(needle)) != std::string::npos;
-}
-
-/// Whether @p query names no thing in particular: it is empty, or holds only @p words, as "all
-/// the objects" does, whatever its case and punctuation.
-bool namesNothing(const std::string& query, const std::vector<std::string>& words)
-{
-    std::string spaced = lowered(query);
-    std::ranges::replace_if(spaced, [](unsigned char c) { return std::isalnum(c) == 0; }, ' ');
-    std::istringstream tokens(spaced);
-    std::string        token;
-    while (tokens >> token)
-    {
-        if (std::ranges::find(words, token) == words.end())
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
-std::string objectId(int id) { return "O" + std::to_string(id); }
 
 /// @p area of an rgb8 or bgr8 image as BGR, or empty for any other encoding.
 cv::Mat bgrArea(const sensor_msgs::msg::Image& image, cv::Rect area)
@@ -181,6 +270,37 @@ constexpr double kMaxStandoff = 10.0;
 
 }  // namespace
 
+template <typename Response, typename Work>
+void WorldModelNode::serve(const char* name, Response& response, Work&& work)
+{
+    try
+    {
+        std::forward<Work>(work)();
+    }
+    catch (const std::exception& exception)
+    {
+        RCLCPP_ERROR(get_logger(), "%s failed: %s", name, exception.what());
+        response = Response{};
+        if constexpr (requires { response.message; })
+        {
+            response.message = std::string(name) + " failed: " + exception.what();
+        }
+    }
+}
+
+template <typename Work>
+void WorldModelNode::guard(const char* name, Work&& work)
+{
+    try
+    {
+        std::forward<Work>(work)();
+    }
+    catch (const std::exception& exception)
+    {
+        RCLCPP_ERROR_THROTTLE(get_logger(), log_clock_, 5000, "%s failed: %s", name, exception.what());
+    }
+}
+
 WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
   : rclcpp::Node("canopy", options)
   , frame_history_s_(declare_parameter<double>("frame_history_s", 12.0))
@@ -188,249 +308,94 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
   , tf_buffer_(get_clock(), tf2::durationFromSec(std::max(10.0, frame_history_s_ + 1.0)))
   , tf_listener_(tf_buffer_)
 {
-    map_frame_          = declare_parameter<std::string>("map_frame", "map");
-    base_frame_         = declare_parameter<std::string>("base_frame", "base_footprint");
-    world_dir_          = declare_parameter<std::string>("world_dir", "");
-    require_stillness_  = declare_parameter<bool>("require_stillness", true);
-    still_linear_       = declare_parameter<double>("still_linear", 0.05);
-    still_angular_      = declare_parameter<double>("still_angular", 0.05);
-    settle_s_           = declare_parameter<double>("settle_s", 1.0);
-    tf_wait_s_          = declare_parameter<double>("tf_wait_s", 0.2);
-    resegment_period_s_ = declare_parameter<double>("resegment_period_s", 5.0);
-    autosave_period_s_  = declare_parameter<double>("autosave_period_s", 60.0);
-    describe_           = declare_parameter<bool>("describe", false);
-    describe_after_     = static_cast<int>(declare_parameter<int>("describe_after", 3));
-    describe_retry_s_   = declare_parameter<double>("describe_retry_s", 60.0);
-    describe_min_crop_ =
-        static_cast<int>(declare_parameter<int>("describe_min_crop", describe_min_crop_));
-    describe_room_views_ =
-        static_cast<int>(declare_parameter<int>("describe_room_views", describe_room_views_));
-    describe_rooms_below_ =
-        declare_parameter<double>("describe_rooms_below", describe_rooms_below_);
-    describe_room_coverage_ =
-        declare_parameter<double>("describe_room_coverage", describe_room_coverage_);
-    search_embedding_floor_ =
-        declare_parameter<double>("search.embedding_floor", search_embedding_floor_);
-    search_embedding_span_ =
-        declare_parameter<double>("search.embedding_span", search_embedding_span_);
-    search_found_score_      = declare_parameter<double>("search.found_score", search_found_score_);
-    search_everything_words_ = declare_parameter<std::vector<std::string>>(
-        "search.everything_words",
-        std::vector<std::string>{});
-    structure_enabled_   = declare_parameter<bool>("structure.enabled", true);
-    structure_min_z_     = declare_parameter<double>("structure.min_z", 1.4);
-    structure_max_z_     = declare_parameter<double>("structure.max_z", 2.2);
-    structure_min_hits_  = static_cast<int>(declare_parameter<int>("structure.min_hits", 3));
-    structure_dilate_    = declare_parameter<double>("structure.dilate", 0.30);
-    structure_min_cells_ = static_cast<int>(declare_parameter<int>("structure.min_cells", 200));
-    structure_min_clear_ = static_cast<int>(declare_parameter<int>("structure.min_clear", 5));
-
-    CoverageParams coverage;
-    coverage.min_range  = declare_parameter<double>("coverage.min_range", coverage.min_range);
-    coverage.good_range = declare_parameter<double>("coverage.good_range", coverage.good_range);
-    coverage.max_range  = declare_parameter<double>("coverage.max_range", coverage.max_range);
-    coverage.well_seen  = declare_parameter<double>("coverage.well_seen", coverage.well_seen);
-    coverage.face_redraw_reach =
-        declare_parameter<double>("coverage.face_redraw_reach", coverage.face_redraw_reach);
-    coverage.pixel_stride =
-        static_cast<int>(declare_parameter<int>("coverage.pixel_stride", coverage.pixel_stride));
-    coverage.floor_incidence_limit =
-        declare_parameter<double>("coverage.floor_incidence_limit", coverage.floor_incidence_limit);
-    coverage.face_incidence_limit =
-        declare_parameter<double>("coverage.face_incidence_limit", coverage.face_incidence_limit);
-    coverage.surface_incidence_limit = declare_parameter<double>(
-        "coverage.surface_incidence_limit",
-        coverage.surface_incidence_limit);
-    coverage_ = CoverageMap(coverage);
-
-    PlannerParams planner;
-    planner.robot_radius = declare_parameter<double>("planner.robot_radius", planner.robot_radius);
-    planner.clearance_margin =
-        declare_parameter<double>("planner.clearance_margin", planner.clearance_margin);
-    planner.frontier_clearance =
-        declare_parameter<double>("planner.frontier_clearance", planner.frontier_clearance);
-    planner.travel_margin =
-        declare_parameter<double>("planner.travel_margin", planner.travel_margin);
-    planner.candidate_spacing =
-        declare_parameter<double>("planner.candidate_spacing", planner.candidate_spacing);
-    planner.ray_count =
-        static_cast<int>(declare_parameter<int>("planner.ray_count", planner.ray_count));
-    planner.heading_count =
-        static_cast<int>(declare_parameter<int>("planner.heading_count", planner.heading_count));
-    planner.face_weight = declare_parameter<double>("planner.face_weight", planner.face_weight);
-    planner.surface_weight =
-        declare_parameter<double>("planner.surface_weight", planner.surface_weight);
-    planner.frontier_gap_close =
-        declare_parameter<double>("planner.frontier_gap_close", planner.frontier_gap_close);
-    planner.blacklist_radius =
-        declare_parameter<double>("planner.blacklist_radius", planner.blacklist_radius);
-    planner.max_headings =
-        static_cast<int>(declare_parameter<int>("planner.max_headings", planner.max_headings));
-    planner.min_heading_gain =
-        declare_parameter<double>("planner.min_heading_gain", planner.min_heading_gain);
-    planner.min_viewpoint_gain =
-        declare_parameter<double>("planner.min_viewpoint_gain", planner.min_viewpoint_gain);
-    planner.min_viewpoint_rate =
-        declare_parameter<double>("planner.min_viewpoint_rate", planner.min_viewpoint_rate);
-    planner.room_floor_goal =
-        declare_parameter<double>("planner.room_floor_goal", planner.room_floor_goal);
-    planner.room_face_goal =
-        declare_parameter<double>("planner.room_face_goal", planner.room_face_goal);
-    planner.tour_size =
-        static_cast<int>(declare_parameter<int>("planner.tour_size", planner.tour_size));
-    planner.pocket_min_area =
-        declare_parameter<double>("planner.pocket_min_area", planner.pocket_min_area);
-    planner.pocket_look_range =
-        declare_parameter<double>("planner.pocket_look_range", planner.pocket_look_range);
-    planner.pocket_min_edge =
-        declare_parameter<double>("planner.pocket_min_edge", planner.pocket_min_edge);
-    planner.travel_speed = declare_parameter<double>("planner.travel_speed", planner.travel_speed);
-    planner.turn_speed   = declare_parameter<double>("planner.turn_speed", planner.turn_speed);
-    planner.dwell_time   = declare_parameter<double>("planner.dwell_time", planner.dwell_time);
-    planner.goal_overhead =
-        declare_parameter<double>("planner.goal_overhead", planner.goal_overhead);
-    planner.room_switch_factor =
-        declare_parameter<double>("planner.room_switch_factor", planner.room_switch_factor);
-    planner.max_candidates =
-        static_cast<int>(declare_parameter<int>("planner.max_candidates", planner.max_candidates));
-    planner.min_frontier_size =
-        declare_parameter<double>("planner.min_frontier_size", planner.min_frontier_size);
-    planner.frontier_stand_back =
-        declare_parameter<double>("planner.frontier_stand_back", planner.frontier_stand_back);
-    planner.min_frontier_unknown =
-        declare_parameter<double>("planner.min_frontier_unknown", planner.min_frontier_unknown);
-    planner.frontier_seen_radius =
-        declare_parameter<double>("planner.frontier_seen_radius", planner.frontier_seen_radius);
-    max_wall_gap_ = declare_parameter<double>("floor_plan.max_wall_gap", max_wall_gap_);
-    max_furniture_depth_ =
-        declare_parameter<double>("floor_plan.max_furniture_depth", max_furniture_depth_);
-    min_wall_run_   = declare_parameter<double>("floor_plan.min_wall_run", min_wall_run_);
-    max_wall_crack_ = declare_parameter<double>("floor_plan.max_wall_crack", max_wall_crack_);
-    planner.frontier_stall_visits = static_cast<int>(
-        declare_parameter<int>("planner.frontier_stall_visits", planner.frontier_stall_visits));
-    planner.min_frontier_growth =
-        declare_parameter<double>("planner.min_frontier_growth", planner.min_frontier_growth);
-    planner.way_on_unknown =
-        declare_parameter<double>("planner.way_on_unknown", planner.way_on_unknown);
-    planner.way_on_distance =
-        declare_parameter<double>("planner.way_on_distance", planner.way_on_distance);
-    planner.max_attempts =
-        static_cast<int>(declare_parameter<int>("planner.max_attempts", planner.max_attempts));
-    planner.max_room_failures = static_cast<int>(
-        declare_parameter<int>("planner.max_room_failures", planner.max_room_failures));
-    planner.max_stuck_answers = static_cast<int>(
-        declare_parameter<int>("planner.max_stuck_answers", planner.max_stuck_answers));
-    planner.max_failures_in_a_row = static_cast<int>(
-        declare_parameter<int>("planner.max_failures_in_a_row", planner.max_failures_in_a_row));
-    planner_ = ViewpointPlanner(planner);
-
-    ObjectMapParams objects;
-    objects.voxel     = declare_parameter<double>("objects.voxel", objects.voxel);
-    objects.max_depth = declare_parameter<double>("objects.max_depth", objects.max_depth);
-    // Six zeros (ROS parameters cannot hold an empty list) or any box without volume: no box.
-    const auto self_box =
-        declare_parameter<std::vector<double>>("objects.self_box_m", std::vector<double>(6, 0.0));
-    if (self_box.size() != 6)
+    declareInto(*this, "map_frame", map_frame_);
+    declareInto(*this, "base_frame", base_frame_);
+    declareInto(*this, "world_dir", world_dir_);
+    declareInto(*this, "require_stillness", require_stillness_);
+    declareInto(*this, "still_linear", still_linear_);
+    declareInto(*this, "still_angular", still_angular_);
+    declareInto(*this, "settle_s", settle_s_);
+    declareInto(*this, "tf_wait_s", tf_wait_s_);
+    declareInto(*this, "resegment_period_s", resegment_period_s_);
+    declareInto(*this, "autosave_period_s", autosave_period_s_);
+    for (const auto& [name, period] : { std::pair{ "integrate_period_s", &integrate_period_s_ },
+                                        std::pair{ "publish_period_s", &publish_period_s_ },
+                                        std::pair{ "describe_period_s", &describe_period_s_ } })
+    {
+        declareInto(*this, name, *period);
+        if (!(*period > 0.0))
+        {
+            throw std::invalid_argument(
+                std::string(name) + " must be positive, got " + std::to_string(*period));
+        }
+    }
+    declareInto(*this, "describe", describe_);
+    declareInto(*this, "describe_after", describe_after_);
+    declareInto(*this, "describe_retry_s", describe_retry_s_);
+    declareInto(*this, "describe_min_crop", describe_min_crop_);
+    declareInto(*this, "describe_room_views", describe_room_views_);
+    declareInto(*this, "describe_view_max_px", describe_view_max_px_);
+    if (describe_view_max_px_ <= 0)
     {
         throw std::invalid_argument(
-            "objects.self_box_m takes 6 values (min x y z, max x y z in the base frame), got " +
-            std::to_string(self_box.size()));
+            "describe_view_max_px must be positive, got " + std::to_string(describe_view_max_px_));
     }
-    const Eigen::Vector3d self_min(self_box[0], self_box[1], self_box[2]);
-    const Eigen::Vector3d self_max(self_box[3], self_box[4], self_box[5]);
-    if ((self_max.array() > self_min.array()).all())
-    {
-        objects.self_box = Eigen::AlignedBox3d(self_min, self_max);
-    }
-    objects.min_score = declare_parameter<double>("objects.min_score", objects.min_score);
-    objects.min_match = declare_parameter<double>("objects.min_match", objects.min_match);
-    objects.position_tolerance =
-        declare_parameter<double>("objects.position_tolerance", objects.position_tolerance);
-    objects.stale_after =
-        static_cast<int>(declare_parameter<int>("objects.stale_after", objects.stale_after));
-    objects.remove_after =
-        static_cast<int>(declare_parameter<int>("objects.remove_after", objects.remove_after));
-    objects.merge_gap = declare_parameter<double>("objects.merge_gap", objects.merge_gap);
-    objects.support_merge_gap =
-        declare_parameter<double>("objects.support_merge_gap", objects.support_merge_gap);
-    objects.top_layer_share =
-        declare_parameter<double>("objects.top_layer_share", objects.top_layer_share);
-    objects.top_clutter_height =
-        declare_parameter<double>("objects.top_clutter_height", objects.top_clutter_height);
-    objects.max_merged_extent =
-        declare_parameter<double>("objects.max_merged_extent", objects.max_merged_extent);
-    objects.min_observations = static_cast<int>(
-        declare_parameter<int>("objects.min_observations", objects.min_observations));
-    objects.move_distance =
-        declare_parameter<double>("objects.move_distance", objects.move_distance);
-    objects.relink_s = declare_parameter<double>("objects.relink_s", objects.relink_s);
-    objects.max_events =
-        static_cast<int>(declare_parameter<int>("objects.max_events", objects.max_events));
-    map_fit_params_.reach = declare_parameter<double>("objects.fit_reach", map_fit_params_.reach);
-    map_fit_params_.max_growth =
-        declare_parameter<double>("objects.fit_max_growth", map_fit_params_.max_growth);
-    map_fit_params_.min_share =
-        declare_parameter<double>("objects.fit_min_share", map_fit_params_.min_share);
-    map_fit_params_.max_stretch =
-        declare_parameter<double>("objects.fit_max_stretch", map_fit_params_.max_stretch);
-    map_fit_params_.edge_bleed =
-        declare_parameter<double>("objects.fit_edge_bleed", map_fit_params_.edge_bleed);
-    map_fit_params_.wall_reach =
-        declare_parameter<double>("objects.fit_wall_reach", map_fit_params_.wall_reach);
-    map_fit_params_.adrift_free =
-        declare_parameter<double>("objects.fit_adrift_free", map_fit_params_.adrift_free);
-    map_fit_params_.min_adrift_share =
-        declare_parameter<double>("objects.fit_min_adrift_share", map_fit_params_.min_adrift_share);
-    min_furniture_depth_ = declare_parameter<double>("objects.fit_min_depth", min_furniture_depth_);
-    objects.confirm_s    = declare_parameter<double>("objects.confirm_s", objects.confirm_s);
-    objects.sighting_gap_s =
-        declare_parameter<double>("objects.sighting_gap_s", objects.sighting_gap_s);
-    objects.kin_similarity =
-        declare_parameter<double>("objects.kin_similarity", objects.kin_similarity);
-    second_look_reach_ = declare_parameter<double>("objects.second_look_reach", second_look_reach_);
-    second_look_limits_.same_spot_m = declare_parameter<double>(
-        "objects.second_look_same_spot_m",
-        second_look_limits_.same_spot_m);
-    second_look_limits_.same_heading_rad = declare_parameter<double>(
-        "objects.second_look_same_heading_rad",
-        second_look_limits_.same_heading_rad);
-    objects.support_labels = declare_parameter<std::vector<std::string>>(
-        "objects.support_labels",
-        objects.support_labels);
-    objects_ = ObjectMap(objects);
+    declareInto(*this, "describe_rooms_below", describe_rooms_below_);
+    declareInto(*this, "describe_room_coverage", describe_room_coverage_);
+    declareInto(*this, "search.embedding_floor", search_.embedding_floor);
+    declareInto(*this, "search.embedding_span", search_.embedding_span);
+    declareInto(*this, "search.found_score", search_.found_score);
+    search_.everything_words = declare_parameter<std::vector<std::string>>(
+        "search.everything_words",
+        std::vector<std::string>{});
+    declareInto(*this, "structure.enabled", structure_enabled_);
+    declareInto(*this, "structure.dilate", structure_dilate_);
+    WallParams walls;
+    declareInto(*this, "structure.min_z", walls.min_z);
+    declareInto(*this, "structure.max_z", walls.max_z);
+    declareInto(*this, "structure.min_hits", walls.min_hits);
+    declareInto(*this, "structure.min_cells", walls.min_cells);
+    declareInto(*this, "structure.min_clear", walls.min_clear);
+    walls_ = WallLayers(walls);
 
-    cleanup_params_.floor_top =
-        declare_parameter<double>("cleanup.floor_top", cleanup_params_.floor_top);
-    cleanup_params_.flat_labels = declare_parameter<std::vector<std::string>>(
-        "cleanup.flat_labels",
-        cleanup_params_.flat_labels);
-    cleanup_params_.floor_standing =
-        declare_parameter<double>("cleanup.floor_standing", cleanup_params_.floor_standing);
-    cleanup_params_.fragment_share =
-        declare_parameter<double>("cleanup.fragment_share", cleanup_params_.fragment_share);
-    cleanup_params_.fragment_ratio =
-        declare_parameter<double>("cleanup.fragment_ratio", cleanup_params_.fragment_ratio);
+    coverage_ = CoverageMap(coverageParams(*this));
+    planner_  = ViewpointPlanner(plannerParams(*this));
+    declareInto(*this, "floor_plan.max_wall_gap", max_wall_gap_);
+    declareInto(*this, "floor_plan.max_furniture_depth", max_furniture_depth_);
+    declareInto(*this, "floor_plan.min_wall_run", min_wall_run_);
+    declareInto(*this, "floor_plan.max_wall_crack", max_wall_crack_);
+    objects_ = ObjectMap(objectMapParams(*this));
+    declareInto(*this, "objects.fit_reach", map_fit_params_.reach);
+    declareInto(*this, "objects.fit_max_growth", map_fit_params_.max_growth);
+    declareInto(*this, "objects.fit_min_share", map_fit_params_.min_share);
+    declareInto(*this, "objects.fit_max_stretch", map_fit_params_.max_stretch);
+    declareInto(*this, "objects.fit_edge_bleed", map_fit_params_.edge_bleed);
+    declareInto(*this, "objects.fit_wall_reach", map_fit_params_.wall_reach);
+    declareInto(*this, "objects.fit_adrift_free", map_fit_params_.adrift_free);
+    declareInto(*this, "objects.fit_min_adrift_share", map_fit_params_.min_adrift_share);
+    declareInto(*this, "objects.fit_min_depth", min_furniture_depth_);
+    declareInto(*this, "objects.second_look_reach", second_look_reach_);
+    declareInto(*this, "objects.second_look_same_spot_m", second_look_limits_.same_spot_m);
+    declareInto(*this, "objects.second_look_same_heading_rad", second_look_limits_.same_heading_rad);
 
-    segmentation_params_.min_persistence =
-        declare_parameter<double>("rooms.min_persistence", segmentation_params_.min_persistence);
-    segmentation_params_.min_peak =
-        declare_parameter<double>("rooms.min_peak", segmentation_params_.min_peak);
-    segmentation_params_.max_doorway_width =
-        declare_parameter<double>("rooms.max_doorway_width", segmentation_params_.max_doorway_width);
-    segmentation_params_.max_pinch_ratio =
-        declare_parameter<double>("rooms.max_pinch_ratio", segmentation_params_.max_pinch_ratio);
-    segmentation_params_.min_room_area =
-        declare_parameter<double>("rooms.min_room_area", segmentation_params_.min_room_area);
-    segmentation_params_.split = declare_parameter<bool>("rooms.split", segmentation_params_.split);
+    declareInto(*this, "cleanup.floor_top", cleanup_params_.floor_top);
+    declareInto(*this, "cleanup.flat_labels", cleanup_params_.flat_labels);
+    declareInto(*this, "cleanup.floor_standing", cleanup_params_.floor_standing);
+    declareInto(*this, "cleanup.fragment_share", cleanup_params_.fragment_share);
+    declareInto(*this, "cleanup.fragment_ratio", cleanup_params_.fragment_ratio);
 
-    approach_params_.robot_radius = planner.robot_radius;
-    approach_params_.standoff =
-        declare_parameter<double>("approach.standoff", approach_params_.standoff);
-    approach_params_.max_standoff =
-        declare_parameter<double>("approach.max_standoff", approach_params_.max_standoff);
-    approach_params_.margin = declare_parameter<double>("approach.margin", approach_params_.margin);
-    approach_params_.off_middle_weight =
-        declare_parameter<double>("approach.off_middle_weight", approach_params_.off_middle_weight);
+    declareInto(*this, "rooms.min_persistence", segmentation_params_.min_persistence);
+    declareInto(*this, "rooms.min_peak", segmentation_params_.min_peak);
+    declareInto(*this, "rooms.max_doorway_width", segmentation_params_.max_doorway_width);
+    declareInto(*this, "rooms.max_pinch_ratio", segmentation_params_.max_pinch_ratio);
+    declareInto(*this, "rooms.min_room_area", segmentation_params_.min_room_area);
+    declareInto(*this, "rooms.split", segmentation_params_.split);
+
+    approach_params_.robot_radius = planner_.params().robot_radius;
+    declareInto(*this, "approach.standoff", approach_params_.standoff);
+    declareInto(*this, "approach.max_standoff", approach_params_.max_standoff);
+    declareInto(*this, "approach.margin", approach_params_.margin);
+    declareInto(*this, "approach.off_middle_weight", approach_params_.off_middle_weight);
 
     const std::string types = declare_parameter<std::string>("room_types_file", "");
     if (!types.empty())
@@ -490,7 +455,9 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
     map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
         "map",
         latchedQos(),
-        [this](const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& map) { onMap(map); });
+        [this](const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& map) {
+            guard("map", [&] { onMap(map); });
+        });
     // A site's boundary and keep-out zones as Nav2's keepout filter reads them: exploration and
     // the camera pass then plan only where the robot may go. Empty: off.
     const auto keepout_topic = declare_parameter<std::string>("planning.keepout_mask_topic", "");
@@ -500,22 +467,21 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
             keepout_topic,
             latchedQos(),
             [this](const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& mask) {
-                keepout_mask_ = mask;
-                updatePlanCells();
+                guard("keep-out mask", [&] {
+                    keepout_mask_ = mask;
+                    updatePlanCells();
+                });
             });
     }
     const double history_s = frame_history_s_;
-    still_view_rad_        = declare_parameter<double>("still_view_rad", still_view_rad_);
-    keyframe_rule_.min_turn_rad =
-        declare_parameter<double>("keyframe.min_turn_rad", keyframe_rule_.min_turn_rad);
-    keyframe_rule_.min_move_m =
-        declare_parameter<double>("keyframe.min_move_m", keyframe_rule_.min_move_m);
-    keyframe_rule_.period_s =
-        declare_parameter<double>("keyframe.period_s", keyframe_rule_.period_s);
-    keyframe_max_       = static_cast<std::size_t>(std::max<std::int64_t>(
+    declareInto(*this, "still_view_rad", still_view_rad_);
+    declareInto(*this, "keyframe.min_turn_rad", keyframe_rule_.min_turn_rad);
+    declareInto(*this, "keyframe.min_move_m", keyframe_rule_.min_move_m);
+    declareInto(*this, "keyframe.period_s", keyframe_rule_.period_s);
+    keyframe_max_ = static_cast<std::size_t>(std::max<std::int64_t>(
         1,
         declare_parameter<int>("keyframe.max", static_cast<int>(keyframe_max_))));
-    keyframe_max_age_s_ = declare_parameter<double>("keyframe.max_age_s", keyframe_max_age_s_);
+    declareInto(*this, "keyframe.max_age_s", keyframe_max_age_s_);
     for (const std::string& name : declare_parameter<std::vector<std::string>>(
              "cameras",
              std::vector<std::string>{ "camera" }))
@@ -530,7 +496,7 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
             prefix + "depth/image_raw",
             sensorQos(),
             [this, &camera](sensor_msgs::msg::Image::ConstSharedPtr depth) {
-                onDepth(camera, std::move(depth));
+                guard("depth", [&] { onDepth(camera, std::move(depth)); });
             });
         camera.color_sub = create_subscription<sensor_msgs::msg::Image>(
             prefix + "color/image_raw",
@@ -553,25 +519,29 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
             prefix + "instance_masks",
             rclcpp::QoS(rclcpp::KeepLast(keyframe_max_)).reliable(),
             [this, &camera](const canopy_msgs::msg::InstanceMaskArray::ConstSharedPtr& masks) {
-                onMasks(camera, masks);
+                guard("masks", [&] { onMasks(camera, masks); });
             });
     }
     odometry_sub_ = create_subscription<nav_msgs::msg::Odometry>(
         "odom",
         rclcpp::QoS(rclcpp::KeepLast(10)),
-        [this](const nav_msgs::msg::Odometry::ConstSharedPtr& odometry) { onOdometry(odometry); });
+        [this](const nav_msgs::msg::Odometry::ConstSharedPtr& odometry) {
+            guard("odometry", [&] { onOdometry(odometry); });
+        });
     if (structure_enabled_)
     {
         cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
             "cloud",
             sensorQos(),
-            [this](const sensor_msgs::msg::PointCloud2::ConstSharedPtr& cloud) { onCloud(cloud); });
+            [this](const sensor_msgs::msg::PointCloud2::ConstSharedPtr& cloud) {
+                guard("cloud", [&] { onCloud(cloud); });
+            });
     }
     description_sub_ = create_subscription<canopy_msgs::msg::Description>(
         "descriptions",
         rclcpp::QoS(rclcpp::KeepLast(20)).reliable(),
         [this](const canopy_msgs::msg::Description::ConstSharedPtr& description) {
-            onDescription(description);
+            guard("description", [&] { onDescription(description); });
         });
 
     rooms_pub_    = create_publisher<canopy_msgs::msg::RoomArray>("~/rooms", latchedQos());
@@ -597,72 +567,87 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
         [this](
             const NextViewpointSrv::Request::SharedPtr&  request,
             const NextViewpointSrv::Response::SharedPtr& response) {
-            onNextViewpoint(request, response);
+            serve("next_viewpoint", *response, [&] { onNextViewpoint(request, response); });
         });
     report_viewpoint_srv_ = create_service<ReportViewpointSrv>(
         "~/report_viewpoint",
         [this](
             const ReportViewpointSrv::Request::SharedPtr&  request,
             const ReportViewpointSrv::Response::SharedPtr& response) {
-            onReportViewpoint(request, response);
+            serve("report_viewpoint", *response, [&] { onReportViewpoint(request, response); });
         });
     find_objects_srv_ = create_service<FindObjectsSrv>(
         "~/find_objects",
         [this](
             const FindObjectsSrv::Request::SharedPtr&  request,
             const FindObjectsSrv::Response::SharedPtr& response) {
-            onFindObjects(request, response);
+            serve("find_objects", *response, [&] { onFindObjects(request, response); });
         });
     history_srv_ = create_service<canopy_msgs::srv::ObjectHistory>(
         "~/object_history",
         [this](
             const canopy_msgs::srv::ObjectHistory::Request::SharedPtr&  request,
             const canopy_msgs::srv::ObjectHistory::Response::SharedPtr& response) {
-            onObjectHistory(request, response);
+            serve("object_history", *response, [&] { onObjectHistory(request, response); });
         });
     approach_srv_ = create_service<ApproachSrv>(
         "~/get_approach_pose",
         [this](
             const ApproachSrv::Request::SharedPtr&  request,
             const ApproachSrv::Response::SharedPtr& response) {
-            onGetApproachPose(request, response);
+            serve("get_approach_pose", *response, [&] { onGetApproachPose(request, response); });
         });
     save_srv_ = create_service<TriggerSrv>(
         "~/save",
         [this](
             const TriggerSrv::Request::SharedPtr&  request,
-            const TriggerSrv::Response::SharedPtr& response) { onSave(request, response); });
+            const TriggerSrv::Response::SharedPtr& response) {
+            serve("save", *response, [&] { onSave(request, response); });
+        });
     reload_srv_ = create_service<TriggerSrv>(
         "~/reload",
         [this](
             const TriggerSrv::Request::SharedPtr& /*request*/,
-            const TriggerSrv::Response::SharedPtr& response) { onReload(response); });
+            const TriggerSrv::Response::SharedPtr& response) {
+            serve("reload", *response, [&] { onReload(response); });
+        });
     clean_up_srv_ = create_service<TriggerSrv>(
         "~/clean_up",
         [this](
             const TriggerSrv::Request::SharedPtr& /*request*/,
-            const TriggerSrv::Response::SharedPtr& response) { onCleanUp(response); });
+            const TriggerSrv::Response::SharedPtr& response) {
+            serve("clean_up", *response, [&] { onCleanUp(response); });
+        });
 
     integrate_timer_ =
-        create_wall_timer(std::chrono::milliseconds(50), [this] { integratePending(); });
-    publish_timer_  = create_wall_timer(std::chrono::seconds(1), [this] {
-        const auto started = std::chrono::steady_clock::now();
-        publishState();
-        state_timing_.add(std::chrono::steady_clock::now() - started);
+        create_wall_timer(std::chrono::duration<double>(integrate_period_s_), [this] {
+            guard("integrate", [this] { integratePending(); });
+        });
+    publish_timer_  = create_wall_timer(std::chrono::duration<double>(publish_period_s_), [this] {
+        guard("publish", [this] {
+            const auto started = std::chrono::steady_clock::now();
+            publishState();
+            state_timing_.add(std::chrono::steady_clock::now() - started);
+        });
     });
-    describe_timer_ = create_wall_timer(std::chrono::seconds(2), [this] { requestDescriptions(); });
+    describe_timer_ = create_wall_timer(std::chrono::duration<double>(describe_period_s_), [this] {
+        guard("describe", [this] { requestDescriptions(); });
+    });
     if (!world_dir_.empty() && autosave_period_s_ > 0.0)
     {
         autosave_timer_ =
             create_wall_timer(std::chrono::duration<double>(autosave_period_s_), [this] {
-                if (dirty_)
-                {
+                guard("autosave", [this] {
+                    if (!dirty_)
+                    {
+                        return;
+                    }
                     const std::string failure = saveNow();
                     if (!failure.empty())
                     {
                         RCLCPP_WARN(get_logger(), "autosave failed: %s", failure.c_str());
                     }
-                }
+                });
             });
     }
 }
@@ -678,8 +663,6 @@ WorldModelNode::~WorldModelNode()
         }
     }
 }
-
-// --- inputs ---------------------------------------------------------------------------------
 
 void WorldModelNode::onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& map)
 {
@@ -703,20 +686,8 @@ void WorldModelNode::onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& m
     {
         room_labels_ = resampleLabels(room_labels_, geometry_, geometry);
     }
-    if (!(geometry == geometry_) && structure_hits_.size() == geometry_.cellCount())
-    {
-        // The walls seen so far stay where they are when SLAM grows or shifts the map.
-        structure_hits_ = remapLayer<std::uint16_t>(structure_hits_, geometry_, geometry, 0);
-        band_clear_     = remapLayer<std::uint16_t>(band_clear_, geometry_, geometry, 0);
-        structure_cells_ =
-            static_cast<int>(std::ranges::count_if(structure_hits_, [this](std::uint16_t hits) {
-                return hits >= structure_min_hits_;
-            }));
-        cleared_cells_ =
-            static_cast<int>(std::ranges::count_if(band_clear_, [this](std::uint16_t clear) {
-                return clear >= structure_min_clear_;
-            }));
-    }
+    // The walls seen so far stay where they are when SLAM grows or shifts the map.
+    walls_.setGeometry(geometry);
     cells_    = std::move(cells);
     geometry_ = geometry;
     updatePlanCells();
@@ -851,135 +822,25 @@ void WorldModelNode::integrateCloud(const sensor_msgs::msg::PointCloud2& cloud)
     {
         return;
     }
-    if (structure_hits_.size() != geometry_.cellCount())
-    {
-        structure_hits_.assign(geometry_.cellCount(), 0);
-        band_clear_.assign(geometry_.cellCount(), 0);
-        structure_cells_ = 0;
-        cleared_cells_   = 0;
-    }
     const Eigen::Isometry3f                      map_from_sensor = pose->cast<float>();
     const Eigen::Vector3f                        origin          = map_from_sensor.translation();
     sensor_msgs::PointCloud2ConstIterator<float> x(cloud, "x");
     sensor_msgs::PointCloud2ConstIterator<float> y(cloud, "y");
     sensor_msgs::PointCloud2ConstIterator<float> z(cloud, "z");
-    const auto                                   low  = static_cast<float>(structure_min_z_);
-    const auto                                   high = static_cast<float>(structure_max_z_);
-    const auto step  = static_cast<float>(0.5 * geometry_.resolution);
-    const auto limit = static_cast<std::uint16_t>(std::numeric_limits<std::uint16_t>::max());
     for (; x != x.end(); ++x, ++y, ++z)
     {
-        if (!std::isfinite(*x) || !std::isfinite(*y) || !std::isfinite(*z))
+        if (std::isfinite(*x) && std::isfinite(*y) && std::isfinite(*z))
         {
-            continue;
-        }
-        const Eigen::Vector3f point = map_from_sensor * Eigen::Vector3f(*x, *y, *z);
-        const bool            wall  = point.z() >= low && point.z() <= high;
-        if (wall)
-        {
-            const CellIndex cell = geometry_.toCell(point.x(), point.y());
-            if (geometry_.contains(cell))
-            {
-                auto& hits = structure_hits_[static_cast<std::size_t>(geometry_.index(cell))];
-                if (hits < limit)
-                {
-                    ++hits;
-                    structure_cells_ += static_cast<int>(hits == structure_min_hits_);
-                }
-            }
-        }
-
-        // Where the ray runs through the band, nothing stood there: that is what tells a table
-        // the ray passed over from a wall it has not reached yet.
-        const Eigen::Vector3f ray   = point - origin;
-        float                 enter = 0.0F;
-        float                 leave = 1.0F;
-        if (std::abs(ray.z()) > 1e-4F)
-        {
-            const float a = (low - origin.z()) / ray.z();
-            const float b = (high - origin.z()) / ray.z();
-            enter         = std::max(0.0F, std::min(a, b));
-            leave         = std::min(1.0F, std::max(a, b));
-        }
-        else if (origin.z() < low || origin.z() > high)
-        {
-            continue;
-        }
-        const float across = ray.head<2>().norm();
-        if (leave <= enter || across < 1e-3F)
-        {
-            continue;
-        }
-        // Stop short of the return itself, which may be the wall.
-        const float stop =
-            (leave * across) - (wall ? static_cast<float>(geometry_.resolution) : 0.0F);
-        const float start = enter * across;
-        const int   steps = static_cast<int>((stop - start) / step);
-        int         last  = -1;
-        for (int n = 0; n < steps; ++n)
-        {
-            const float     share = (start + (static_cast<float>(n) * step)) / across;
-            const CellIndex cell =
-                geometry_.toCell(origin.x() + (share * ray.x()), origin.y() + (share * ray.y()));
-            if (!geometry_.contains(cell))
-            {
-                break;
-            }
-            const int index = geometry_.index(cell);
-            if (index == last)
-            {
-                continue;
-            }
-            last        = index;
-            auto& clear = band_clear_[static_cast<std::size_t>(index)];
-            if (clear < limit)
-            {
-                ++clear;
-                cleared_cells_ += static_cast<int>(clear == structure_min_clear_);
-            }
+            walls_.addReturn(origin, map_from_sensor * Eigen::Vector3f(*x, *y, *z));
         }
     }
-    if (structure_cells_ >= structure_min_cells_)
+    if (walls_.ready())
     {
         RCLCPP_INFO_ONCE(get_logger(), "walls seen by the LiDAR: rooms are segmented on them now");
     }
 }
 
-bool WorldModelNode::structureReady() const
-{
-    return structure_enabled_ && structure_cells_ >= structure_min_cells_ &&
-           structure_hits_.size() == geometry_.cellCount();
-}
-
-cv::Mat WorldModelNode::wallMask(int reach) const
-{
-    cv::Mat walls(geometry_.height, geometry_.width, CV_8UC1, cv::Scalar(0));
-    for (std::size_t index = 0; index < structure_hits_.size(); ++index)
-    {
-        if (structure_hits_[index] >= structure_min_hits_)
-        {
-            walls.ptr<std::uint8_t>(0)[index] = 255;
-        }
-    }
-    cv::dilate(
-        walls,
-        walls,
-        cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size((2 * reach) + 1, (2 * reach) + 1)));
-    return walls;
-}
-
-cv::Mat WorldModelNode::clearedMask() const
-{
-    cv::Mat cleared(geometry_.height, geometry_.width, CV_8UC1, cv::Scalar(0));
-    for (std::size_t index = 0; index < band_clear_.size(); ++index)
-    {
-        if (band_clear_[index] >= structure_min_clear_)
-        {
-            cleared.ptr<std::uint8_t>(0)[index] = 255;
-        }
-    }
-    return cleared;
-}
+bool WorldModelNode::structureReady() const { return structure_enabled_ && walls_.ready(); }
 
 cv::Mat WorldModelNode::structureCells() const
 {
@@ -989,12 +850,12 @@ cv::Mat WorldModelNode::structureCells() const
     }
     // A wall's returns scatter a cell or two either side of the line the scan map drew. Only
     // cells the LiDAR has looked across at wall height are cleared: an unseen wall stays a wall.
-    const cv::Mat walls = wallMask(std::max(1, geometry_.cellsFor(structure_dilate_)));
+    const cv::Mat walls = walls_.walls(std::max(1, geometry_.cellsFor(structure_dilate_)));
     cv::Mat       rooms = cells_.clone();
-    rooms.setTo(kFree, (cells_ == kOccupied) & (walls == 0) & (clearedMask() != 0));
+    rooms.setTo(kFree, (cells_ == kOccupied) & (walls == 0) & (walls_.cleared() != 0));
     // Furniture the band never looked across, and the unseen inside of all of it, still stands
     // there: gone too, unless it touches a wall.
-    return clearFreestanding(rooms, wallMask(1));
+    return clearFreestanding(rooms, walls_.walls(1));
 }
 
 cv::Mat WorldModelNode::furnitureCells(const cv::Mat& plan) const
@@ -1006,7 +867,7 @@ cv::Mat WorldModelNode::furnitureCells(const cv::Mat& plan) const
     // Solid cells less wall-height hits: a counter stays solid back to its wall, a wardrobe keeps
     // its inside; walls no hit marked are too thin to survive the opening.
     const int radius    = std::max(1, geometry_.cellsFor(0.5 * min_furniture_depth_));
-    cv::Mat   furniture = (plan == kOccupied) & (wallMask(1) == 0);
+    cv::Mat   furniture = (plan == kOccupied) & (walls_.walls(1) == 0);
     cv::morphologyEx(
         furniture,
         furniture,
@@ -1020,7 +881,7 @@ cv::Mat WorldModelNode::floorPlan() const
     const cv::Mat furniture = floorObjects();
     return structureReady() ? completeMap(
                                   cells_,
-                                  wallMask(0),
+                                  walls_.walls(0),
                                   frame_yaw_,
                                   { geometry_.cellsFor(max_wall_gap_),
                                     geometry_.cellsFor(max_furniture_depth_),
@@ -1235,9 +1096,10 @@ void WorldModelNode::integratePending()
     const double horizon = now().seconds() - tf_wait_s_;
     if (pending_cloud_ != nullptr && seconds(pending_cloud_->header.stamp) <= horizon)
     {
+        // Taken first: a cloud that cannot be read is dropped, not retried on every tick.
+        const auto cloud   = std::exchange(pending_cloud_, nullptr);
         const auto started = std::chrono::steady_clock::now();
-        integrateCloud(*pending_cloud_);
-        pending_cloud_.reset();
+        integrateCloud(*cloud);
         cloud_timing_.add(std::chrono::steady_clock::now() - started);
     }
     for (CameraFeed& camera : cameras_)
@@ -1468,7 +1330,7 @@ void WorldModelNode::storeCrop(
         return;
     }
     // The mask's own pixels on grey, the margin keeping the outline whole: the robot's arms hang
-    // into the head camera's view, and a describer shown them names them instead.
+    // into the camera's view, and a describer shown them names them instead.
     const cv::Rect kept =
         area & cv::Rect(0, 0, static_cast<int>(color.width), static_cast<int>(color.height));
     for (int row = 0; row < crop.rows; ++row)
@@ -1519,8 +1381,13 @@ void WorldModelNode::storeRoomView()
     {
         return;
     }
-    // Half size: the server shrinks every image to 512 px anyway.
-    cv::resize(view, view, cv::Size(), 0.5, 0.5, cv::INTER_AREA);
+    // Pixels past the describer's own limit would only cost memory and bandwidth.
+    const double scale =
+        static_cast<double>(describe_view_max_px_) / std::max(view.cols, view.rows);
+    if (scale < 1.0)
+    {
+        cv::resize(view, view, cv::Size(), scale, scale, cv::INTER_AREA);
+    }
     std::vector<std::uint8_t> jpeg;
     cv::imencode(".jpg", view, jpeg, { cv::IMWRITE_JPEG_QUALITY, 85 });
     auto& views = room_views_[room->id];
@@ -1540,11 +1407,11 @@ void WorldModelNode::onDescription(const canopy_msgs::msg::Description::ConstSha
         {
             // "other" is the describer finding none of the types fit: no answer to keep.
             if (room.id == subject && !description->room_type.empty() &&
-                description->room_type != "other" && room.type_source != "operator")
+                description->room_type != "other" && room.type_source != TypeSource::kOperator)
             {
                 room.type            = description->room_type;
                 room.type_confidence = description->confidence;
-                room.type_source     = "describer";
+                room.type_source     = TypeSource::kDescriber;
                 dirty_               = true;
             }
         }
@@ -1580,8 +1447,6 @@ void WorldModelNode::onDescription(const canopy_msgs::msg::Description::ConstSha
     }
 }
 
-// --- rooms ----------------------------------------------------------------------------------
-
 void WorldModelNode::resegment()
 {
     if (cells_.empty())
@@ -1589,7 +1454,7 @@ void WorldModelNode::resegment()
         return;
     }
     last_segmented_            = now();
-    structure_cells_segmented_ = structure_cells_ + cleared_cells_;
+    structure_cells_segmented_ = walls_.wallCells() + walls_.clearedCells();
     map_changed_               = false;
     const double walls         = dominantAxis(cells_);
     if (std::abs(std::remainder(walls - frame_yaw_, std::numbers::pi / 2.0)) > 0.01)
@@ -1669,19 +1534,7 @@ bool WorldModelNode::applyRestore()
     objects_.restoreEvents(std::move(snapshot.events));
     coverage_.restoreLayers(snapshot.quality, snapshot.surface_quality, snapshot.flags);
     coverage_.setSurfaces(objects_.surfaces());
-    if (snapshot.structure_hits.size() == geometry_.cellCount())
-    {
-        structure_hits_ = std::move(snapshot.structure_hits);
-        band_clear_     = std::move(snapshot.band_clear);
-        structure_cells_ =
-            static_cast<int>(std::ranges::count_if(structure_hits_, [this](std::uint16_t hits) {
-                return hits >= structure_min_hits_;
-            }));
-        cleared_cells_ =
-            static_cast<int>(std::ranges::count_if(band_clear_, [this](std::uint16_t clear) {
-                return clear >= structure_min_clear_;
-            }));
-    }
+    walls_.restore(std::move(snapshot.structure_hits), std::move(snapshot.band_clear));
     // Fresh ids for regions no record lands in start past the saved ones, so none repeats.
     next_room_ = std::max(next_room_, snapshot.next_room);
     resegment();
@@ -1763,13 +1616,12 @@ const WorldModelNode::RoomState* WorldModelNode::roomByLabel(int label) const
                nullptr;
 }
 
-const WorldModelNode::RoomState* WorldModelNode::roomByText(const std::string& text) const
+const WorldModelNode::RoomState* WorldModelNode::roomByText(std::string_view text) const
 {
-    const std::string wanted = lowered(text);
     for (const RoomState& room : rooms_)
     {
-        if (lowered(room.id) == wanted || lowered(room.name) == wanted ||
-            (!room.type.empty() && lowered(room.type) == wanted))
+        if (equalsIgnoringCase(room.id, text) || equalsIgnoringCase(room.name, text) ||
+            (!room.type.empty() && equalsIgnoringCase(room.type, text)))
         {
             return &room;
         }
@@ -1809,13 +1661,11 @@ void WorldModelNode::typeRooms()
         {
             room.type            = typing.type;
             room.type_confidence = typing.probability;
-            room.type_source     = typing.type.empty() ? "" : "objects";
+            room.type_source     = typing.type.empty() ? TypeSource::kNone : TypeSource::kObjects;
             dirty_               = true;
         }
     }
 }
-
-// --- services -------------------------------------------------------------------------------
 
 void WorldModelNode::onNextViewpoint(
     const canopy_msgs::srv::NextViewpoint::Request::SharedPtr&  request,
@@ -2109,88 +1959,26 @@ void WorldModelNode::onReportViewpoint(
     dirty_ = true;
 }
 
-std::vector<std::pair<const MappedObject*, double>> WorldModelNode::matchObjects(
+std::vector<SearchMatch> WorldModelNode::matchObjects(
     const std::string& query, const std::string& room,
     const std::vector<float>& query_embedding) const
 {
     const RoomState* in_room = room.empty() ? nullptr : roomByText(room);
-    std::vector<std::pair<const MappedObject*, double>> matches;
     if (!room.empty() && in_room == nullptr)
     {
-        return matches;  // A room nobody knows: "not found", never "found somewhere else".
+        return {};  // A room nobody knows: "not found", never "found somewhere else".
     }
-    // "dustbin" finds what the detector calls a trash can.
-    const std::string wanted = room_types_.canonical(query);
-    const bool        everything =
-        query_embedding.empty() && namesNothing(query, search_everything_words_);
+    std::vector<const MappedObject*> candidates;
     for (const MappedObject& object : objects_.objects())
     {
-        if (!shown(object))
+        if (shown(object) &&
+            (in_room == nullptr ||
+             roomByLabel(roomLabelAt(object.box_centre.x(), object.box_centre.y())) == in_room))
         {
-            continue;
-        }
-        if (in_room != nullptr &&
-            roomByLabel(roomLabelAt(object.box_centre.x(), object.box_centre.y())) != in_room)
-        {
-            continue;
-        }
-        double score = 0.0;
-        // Nothing named is everything there, as "what is in the bedroom" asks.
-        if (everything || lowered(query) == lowered(objectId(object.id)))
-        {
-            score = 1.0;
-        }
-        else if (!query.empty())
-        {
-            if (room_types_.canonical(object.label()) == wanted ||
-                room_types_.canonical(object.name) == wanted)
-            {
-                score = 1.0;
-            }
-            else if (
-                containsWord(object.label(), query) || containsWord(query, object.label()) ||
-                containsWord(object.name, query) || containsWord(object.name, wanted))
-            {
-                score = 0.8;
-            }
-            else if (containsWord(object.caption, query))
-            {
-                score = 0.6;
-            }
-            else
-            {
-                // A runner-up label: worth something in proportion to its share of the votes.
-                float total = 0.0F;
-                float vote  = 0.0F;
-                for (const auto& [label, weight] : object.votes)
-                {
-                    total += weight;
-                    vote += room_types_.canonical(label) == wanted ? weight : 0.0F;
-                }
-                if (total > 0.0F)
-                {
-                    score = 0.5 * static_cast<double>(vote / total);
-                }
-            }
-        }
-        // No embedding on either side is -1, which scores nothing.
-        const double cosine = ObjectMap::similarity(query_embedding, object.embedding);
-        score               = std::max(
-            score,
-            std::clamp((cosine - search_embedding_floor_) / search_embedding_span_, 0.0, 1.0));
-        if (object.state == ObjectState::kStale)
-        {
-            score *= 0.5;
-        }
-        if (score > 0.0)
-        {
-            matches.emplace_back(&object, score);
+            candidates.push_back(&object);
         }
     }
-    std::sort(matches.begin(), matches.end(), [](const auto& a, const auto& b) {
-        return a.second > b.second;
-    });
-    return matches;
+    return searchObjects(candidates, query, query_embedding, room_types_, search_);
 }
 
 void WorldModelNode::onFindObjects(
@@ -2202,10 +1990,10 @@ void WorldModelNode::onFindObjects(
                                                      static_cast<std::size_t>(request->max_results);
     for (std::size_t i = 0; i < matches.size() && i < limit; ++i)
     {
-        response->objects.push_back(toMessage(*matches[i].first));
-        response->scores.push_back(static_cast<float>(matches[i].second));
+        response->objects.push_back(toMessage(*matches[i].object));
+        response->scores.push_back(static_cast<float>(matches[i].score));
     }
-    response->found = !matches.empty() && matches.front().second >= search_found_score_;
+    response->found = !matches.empty() && matches.front().score >= search_.found_score;
 
     // What share of the searched rooms the camera has seen: a "no" is only as good as this.
     const std::vector<CoverageTally> tallies =
@@ -2228,7 +2016,7 @@ void WorldModelNode::onFindObjects(
     {
         response->message = "no room called '" + request->room + "'";
     }
-    else if (request->query_embedding.empty() && namesNothing(request->query, search_everything_words_))
+    else if (request->query_embedding.empty() && namesNothing(request->query, search_.everything_words))
     {
         // Asked for everything, the count is the answer, whatever the list is cut to.
         response->message = std::format(
@@ -2244,8 +2032,8 @@ void WorldModelNode::onFindObjects(
                             "% of the searched area the camera has seen";
     }
 
-    // The rooms of what is listed by what they are called: given ids alone, a model named the
-    // rooms itself, and wrongly.
+    // The rooms of what is listed, in the words they are called by, so a reader need not guess
+    // them from ids.
     std::string                   rooms;
     std::vector<const RoomState*> named;
     for (const auto& object : response->objects)
@@ -2280,7 +2068,7 @@ void WorldModelNode::onObjectHistory(
         std::set<int> ids;
         for (const auto& [object, score] : matches)
         {
-            if (score < search_found_score_ || score < matches.front().second - 1e-6)
+            if (score < search_.found_score || score < matches.front().score - 1e-6)
             {
                 break;
             }
@@ -2329,7 +2117,7 @@ void WorldModelNode::onGetApproachPose(
     std::string target_id;
     if (const RoomState* room = roomByText(request->target))
     {
-        // A room: its most open spot, facing into it.
+        // A room: its most open spot, facing along the walk to it.
         const cv::Mat& clearance = planner_.clearance();
         double         best      = -1.0;
         CellIndex      spot;
@@ -2368,7 +2156,7 @@ void WorldModelNode::onGetApproachPose(
     double              nearest = std::numeric_limits<double>::infinity();
     for (const auto& [candidate, score] : matches)
     {
-        if (score < matches.front().second - 1e-6 || candidate->state != ObjectState::kActive)
+        if (score < matches.front().score - 1e-6 || candidate->state != ObjectState::kActive)
         {
             continue;
         }
@@ -2508,14 +2296,16 @@ std::string WorldModelNode::saveNow()
     snapshot.cells.assign(cells_.datastart, cells_.dataend);
     const cv::Mat plan = floorPlan();
     snapshot.plan.assign(plan.datastart, plan.dataend);
-    const bool walls = structure_hits_.size() == geometry_.cellCount();
+    const bool walls = walls_.hits().size() == geometry_.cellCount();
     snapshot.structure_hits =
-        walls ? structure_hits_ : std::vector<std::uint16_t>(snapshot.cells.size());
-    snapshot.band_clear = walls ? band_clear_ : std::vector<std::uint16_t>(snapshot.cells.size());
-    snapshot.next_room  = next_room_;
+        walls ? walls_.hits() : std::vector<std::uint16_t>(snapshot.cells.size());
+    snapshot.band_clear =
+        walls ? walls_.clear() : std::vector<std::uint16_t>(snapshot.cells.size());
+    snapshot.next_room = next_room_;
     for (const RoomState& room : rooms_)
     {
-        // A point inside the room: its peak clearance cell would do; its centroid usually does.
+        // A point inside the room: its centroid, or the first of its cells when a bent room puts
+        // the centroid outside.
         double x = room.region.centroid_x;
         double y = room.region.centroid_y;
         if (roomLabelAt(x, y) != room.region.label)
@@ -2588,7 +2378,7 @@ std::string WorldModelNode::saveNow()
                 reinterpret_cast<const char*>(jpeg.data()),
                 static_cast<std::streamsize>(jpeg.size()));
         }
-        // The map the world was built on, and a picture of both, beside it.
+        // The floor plan as map.pgm and map.yaml, and a picture of the semantic map, beside it.
         failure = saveOccupancy(world_dir_, plan, geometry_);
         if (failure.empty() && !cv::imwrite(
                                    (std::filesystem::path(world_dir_) / "semantic_map.png").string(),
@@ -2601,7 +2391,7 @@ std::string WorldModelNode::saveNow()
         if (failure.empty())
         {
             cv::Mat hits;
-            cv::flip(wallMask(0), hits, 0);
+            cv::flip(walls_.walls(0), hits, 0);
             if (!cv::imwrite((std::filesystem::path(world_dir_) / "wall_hits.png").string(), hits))
             {
                 failure = "cannot write wall_hits.png";
@@ -2653,8 +2443,6 @@ cv::Mat WorldModelNode::renderSemanticMap() const
     return renderWorld(plan, geometry_, claimUnlabelledFloor(room_labels_, plan), rooms, objects);
 }
 
-// --- publishing -----------------------------------------------------------------------------
-
 canopy_msgs::msg::WorldObject WorldModelNode::toMessage(const MappedObject& object) const
 {
     canopy_msgs::msg::WorldObject out;
@@ -2688,9 +2476,9 @@ void WorldModelNode::publishState()
         return;
     }
     // Walls keep arriving from the LiDAR while the robot explores; rooms follow them.
-    const int  seen       = structure_cells_ + cleared_cells_;
-    const bool walls_grew = structure_cells_ >= structure_min_cells_ &&
-                            seen > structure_cells_segmented_ + (structure_cells_segmented_ / 20);
+    const int  seen = walls_.wallCells() + walls_.clearedCells();
+    const bool walls_grew =
+        walls_.ready() && seen > structure_cells_segmented_ + (structure_cells_segmented_ / 20);
 
     if ((map_changed_ || walls_grew) && (now() - last_segmented_).seconds() >= resegment_period_s_)
     {
@@ -2700,7 +2488,7 @@ void WorldModelNode::publishState()
     // The map's outline under each floor object, its sides then set by what they face.
     const cv::Mat plan = structureReady() ? floorPlan() : cv::Mat();
     fitted_ = fitToMap(objects_.objects(), furnitureCells(plan), geometry_, map_fit_params_, plan);
-    settleSides(fitted_, plan, wallMask(0), geometry_, map_fit_params_);
+    settleSides(fitted_, plan, walls_.walls(0), geometry_, map_fit_params_);
 
     const auto                       stamp = now();
     const std::vector<CoverageTally> tallies =
@@ -2729,7 +2517,7 @@ void WorldModelNode::publishState()
         room.name            = state.name;
         room.type            = state.type;
         room.type_confidence = static_cast<float>(state.type_confidence);
-        room.type_source     = state.type_source;
+        room.type_source     = std::string(typeSourceName(state.type_source));
         for (const cv::Point2d& corner : state.region.outline)
         {
             geometry_msgs::msg::Point32 point;
@@ -3084,8 +2872,8 @@ void WorldModelNode::requestDescriptions()
     {
         const RoomState& room  = rooms_[slot];
         const auto       views = room_views_.find(room.id);
-        if (views == room_views_.end() || room.type_source == "operator" ||
-            room.type_source == "describer" ||
+        if (views == room_views_.end() || room.type_source == TypeSource::kOperator ||
+            room.type_source == TypeSource::kDescriber ||
             (!room.type.empty() && room.type_confidence >= describe_rooms_below_) ||
             asked_since(room.id))
         {

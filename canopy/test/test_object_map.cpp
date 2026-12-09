@@ -271,8 +271,8 @@ TEST(ObjectMap, TakesATablesTopBelowTheMugItsMaskTookIn)
 
 TEST(ObjectMap, KeepsAShelfsTopAboveItsLowerTier)
 {
-    // A deep low tier the head camera sees from above, and a back panel to 1.4 m the chest camera
-    // sees from the front, as one shelf: the tier's dense top is no clutter, and the shelf's top
+    // A deep low tier a high camera sees from above, and a back panel to 1.4 m a low camera sees
+    // from the front, as one shelf: the tier's dense top is no clutter, and the shelf's top
     // stays its highest voxel.
     const Camera head;
     Camera       chest;
@@ -304,7 +304,7 @@ TEST(ObjectMap, KeepsAShelfsTopAboveItsLowerTier)
 
 TEST(ObjectMap, TakesNoTopFromFurnitureTallerThanTheViewReached)
 {
-    // A bookshelf a metre off, taller than the head camera looks up: its mask runs off the image
+    // A bookshelf a metre off, taller than the camera looks up: its mask runs off the image
     // and its highest voxel is only where the view stopped. The table beside it is seen whole.
     const Camera camera;
     const Box    shelf{ "bookshelf", { 2.0, 1.8, 0.0 }, { 3.0, 2.15, 2.0 } };

@@ -15,7 +15,7 @@
 namespace canopy
 {
 
-/// One room as drawn: its label in the room image, where to write it, and what to write.
+/// One room as drawn: its name and where to write it, map frame.
 struct RenderRoom
 {
     std::string text;
@@ -23,6 +23,7 @@ struct RenderRoom
     double      y = 0.0;
 };
 
+/// One object as drawn: its box, map frame, and the name written on it.
 struct RenderObject
 {
     Footprint   footprint;
@@ -51,7 +52,10 @@ struct RenderObject
  * @brief The map in grey, each room tinted its colour, object boxes and names.
  *
  * @param cells       CV_8U Cell values on @p geometry.
+ * @param geometry    The grid of @p cells and @p room_labels.
  * @param room_labels CV_32S room labels on @p geometry, 1-based in the order of @p rooms.
+ * @param rooms       The rooms, each tinted by roomColour() of its position in the list.
+ * @param objects     The objects to box and name.
  * @param scale       Pixels per map cell.
  * @return A BGR image, map north up.
  */

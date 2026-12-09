@@ -23,7 +23,7 @@ namespace canopy
 namespace
 {
 
-constexpr std::uint32_t kMagic   = 0x4D573147U;  // "G1WM", from its first home; older saves load.
+constexpr std::uint32_t kMagic   = 0x4D573147U;  // ASCII "G1WM"; older saves load.
 constexpr std::uint32_t kVersion = 1;            // world.yaml and objects.bin.
 // coverage.bin: 2 adds the floor plan and the wall layers, and drops the unread view directions.
 constexpr std::uint32_t kCoverageVersion = 2;
@@ -36,9 +36,29 @@ void putLayer(std::ostream& out, const Layer& layer)
         static_cast<std::streamsize>(layer.size() * sizeof(typename Layer::value_type)));
 }
 
+/// More cells than any saved map holds (a 1 km square of 5 cm cells), so a damaged size is refused.
+constexpr std::int64_t kMaxCells = 400'000'000;
+
+/// Whether @p bytes more remain in @p in: a count read from a damaged file must not size an
+/// allocation.
+bool fits(std::istream& in, std::uint64_t bytes)
+{
+    const std::istream::pos_type here = in.tellg();
+    in.seekg(0, std::ios::end);
+    const std::istream::pos_type end = in.tellg();
+    in.seekg(here);
+    return here != std::istream::pos_type(-1) && end >= here &&
+           bytes <= static_cast<std::uint64_t>(end - here);
+}
+
 template <typename Layer>
 void getLayer(std::istream& in, Layer& layer, std::uint32_t cells)
 {
+    if (!fits(in, std::uint64_t{ cells } * sizeof(typename Layer::value_type)))
+    {
+        in.setstate(std::ios::failbit);
+        return;
+    }
     layer.resize(cells);
     in.read(
         reinterpret_cast<char*>(layer.data()),
@@ -135,7 +155,8 @@ std::string saveWorld(const std::string& directory, const WorldSnapshot& snapsho
         yaml << YAML::Key << "name" << YAML::Value << YAML::DoubleQuoted << room.name;
         yaml << YAML::Key << "type" << YAML::Value << YAML::DoubleQuoted << room.type;
         yaml << YAML::Key << "type_confidence" << YAML::Value << room.type_confidence;
-        yaml << YAML::Key << "type_source" << YAML::Value << YAML::DoubleQuoted << room.type_source;
+        yaml << YAML::Key << "type_source" << YAML::Value << YAML::DoubleQuoted
+             << std::string(typeSourceName(room.type_source));
         yaml << YAML::Key << "x" << YAML::Value << room.x;
         yaml << YAML::Key << "y" << YAML::Value << room.y;
         yaml << YAML::Key << "checked" << YAML::Value << room.checked;
@@ -379,7 +400,10 @@ WorldLock::~WorldLock()
     }
 }
 
-std::optional<WorldSnapshot> loadWorld(const std::string& directory, std::string& error)
+namespace
+{
+
+std::optional<WorldSnapshot> readWorld(const std::string& directory, std::string& error)
 {
     const std::filesystem::path root(directory);
     WorldSnapshot               snapshot;
@@ -392,15 +416,24 @@ std::optional<WorldSnapshot> loadWorld(const std::string& directory, std::string
             error = "world.yaml has an unknown version";
             return std::nullopt;
         }
-        const YAML::Node grid = yaml["grid"];
-        snapshot.geometry     = { grid["resolution"].as<double>(),
-                                  grid["origin_x"].as<double>(),
-                                  grid["origin_y"].as<double>(),
-                                  grid["width"].as<int>(),
-                                  grid["height"].as<int>() };
-        snapshot.next_room    = yaml["next_room"].as<int>(1);
-        snapshot.next_object  = yaml["next_object"].as<int>(1);
-        snapshot.voxel        = yaml["voxel"].as<double>(0.0);
+        const YAML::Node grid        = yaml["grid"];
+        snapshot.geometry            = { grid["resolution"].as<double>(),
+                                         grid["origin_x"].as<double>(),
+                                         grid["origin_y"].as<double>(),
+                                         grid["width"].as<int>(),
+                                         grid["height"].as<int>() };
+        const GridGeometry& geometry = snapshot.geometry;
+        if (!std::isfinite(geometry.resolution) || geometry.resolution <= 0.0 ||
+            !std::isfinite(geometry.origin_x) || !std::isfinite(geometry.origin_y) ||
+            geometry.width <= 0 || geometry.height <= 0 ||
+            std::int64_t{ geometry.width } * geometry.height > kMaxCells)
+        {
+            error = "world.yaml has an impossible grid";
+            return std::nullopt;
+        }
+        snapshot.next_room   = yaml["next_room"].as<int>(1);
+        snapshot.next_object = yaml["next_object"].as<int>(1);
+        snapshot.voxel       = yaml["voxel"].as<double>(0.0);
         for (const YAML::Node& room : yaml["rooms"])
         {
             RoomRecord record;
@@ -408,7 +441,7 @@ std::optional<WorldSnapshot> loadWorld(const std::string& directory, std::string
             record.name            = room["name"].as<std::string>("");
             record.type            = room["type"].as<std::string>("");
             record.type_confidence = room["type_confidence"].as<double>(0.0);
-            record.type_source     = room["type_source"].as<std::string>("");
+            record.type_source     = typeSourceFrom(room["type_source"].as<std::string>(""));
             record.x               = room["x"].as<double>(0.0);
             record.y               = room["y"].as<double>(0.0);
             record.checked         = room["checked"].as<bool>(false);
@@ -500,11 +533,21 @@ std::optional<WorldSnapshot> loadWorld(const std::string& directory, std::string
             error = "objects.bin is truncated";
             return std::nullopt;
         }
+        if (!fits(objects, std::uint64_t{ voxels } * sizeof(std::uint64_t)))
+        {
+            error = "objects.bin is truncated";
+            return std::nullopt;
+        }
         std::vector<std::uint64_t> keys(voxels);
         objects.read(
             reinterpret_cast<char*>(keys.data()),
             static_cast<std::streamsize>(voxels * sizeof(std::uint64_t)));
         if (!get(objects, dimensions) || !get(objects, embedded))
+        {
+            error = "objects.bin is truncated";
+            return std::nullopt;
+        }
+        if (!fits(objects, std::uint64_t{ dimensions } * sizeof(float)))
         {
             error = "objects.bin is truncated";
             return std::nullopt;
@@ -572,6 +615,22 @@ std::optional<WorldSnapshot> loadWorld(const std::string& directory, std::string
         return std::nullopt;
     }
     return snapshot;
+}
+
+}  // namespace
+
+std::optional<WorldSnapshot> loadWorld(const std::string& directory, std::string& error)
+{
+    // Callers run in service callbacks and at start-up: a damaged file comes back as an error.
+    try
+    {
+        return readWorld(directory, error);
+    }
+    catch (const std::exception& exception)
+    {
+        error = std::string("the world files: ") + exception.what();
+        return std::nullopt;
+    }
 }
 
 std::string setAsideWorld(const std::string& directory, std::string& aside)

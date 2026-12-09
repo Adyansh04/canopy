@@ -1,6 +1,6 @@
 /**
  * @file grid.cpp
- * @brief Occupancy classification and grid fingerprints.
+ * @brief Footprints, wall-axis estimation, floor-plan completion and occupancy classification.
  */
 
 #include "canopy/grid.hpp"

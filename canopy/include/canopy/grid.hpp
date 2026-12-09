@@ -204,7 +204,7 @@ cv::Mat classifyOccupancy(
  * @param mask_geometry The mask's grid.
  * @param keep_out_from Mask values at or above this keep the robot out (Nav2's keepout filter
  *                      reads 100 as occupied).
- * @return The masked copy; @p cells cloned when the mask does not match its own grid.
+ * @return The masked copy; @p cells cloned when the mask or the cells do not match their grids.
  */
 [[nodiscard]] cv::Mat maskedOut(
     const cv::Mat& cells, const GridGeometry& geometry, std::span<const std::int8_t> mask,

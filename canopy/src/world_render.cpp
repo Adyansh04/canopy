@@ -19,7 +19,7 @@ namespace canopy
 
 cv::Vec3f roomColour(std::size_t index)
 {
-    // Well apart in hue and all readable under white text: Tableau's ten.
+    // Tableau's ten: well apart in hue.
     static constexpr std::array<std::array<float, 3>, 10> kPalette{ {
         { 0.12F, 0.47F, 0.71F },
         { 1.00F, 0.50F, 0.05F },
