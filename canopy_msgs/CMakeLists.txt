@@ -1,16 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
 project(canopy_msgs)
 
-# --- dependencies ----------------------------------------------------------
-
 find_package(ament_cmake REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 find_package(builtin_interfaces REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
-
-# --- interfaces ------------------------------------------------------------
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/DescribeRequest.msg"
@@ -31,8 +27,6 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/Segment.srv"
   DEPENDENCIES builtin_interfaces geometry_msgs sensor_msgs std_msgs
 )
-
-# --- tests -----------------------------------------------------------------
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
