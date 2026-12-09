@@ -38,17 +38,6 @@ DEPS=(
     "clip @ git+https://github.com/ultralytics/CLIP.git@a13192f8cb767260d7dfd98c843b0716593169e7"
 )
 
-# YOLOE-26 large, text-prompted and prompt-free, and the MobileCLIP2 text encoder that
-# text prompting loads from the working directory.
-YOLOE_RELEASE="https://github.com/ultralytics/assets/releases/download/v8.4.0"
-YOLOE_FILES=(yoloe-26l-seg.pt yoloe-26l-seg-pf.pt mobileclip2_b.ts)
-# As the release lists them: a file that differs is refused rather than loaded.
-declare -A YOLOE_SHA256=(
-    [yoloe-26l-seg.pt]=a612d2d505f24e14d87ec82d688b823b6cb600646664f16125ce6c84ce360da9
-    [yoloe-26l-seg-pf.pt]=8b0ff5ecfd5baa0ebed509efb00aacff52faae2f6770e7ffa2a223231b9653c0
-    [mobileclip2_b.ts]=35d7f213e4d75f38514e4656ad3cb91158bd33e3805d8ac349f23b186f66982f
-)
-
 SIGLIP="google/siglip2-base-patch16-256"
 # semantic/config.py's DEFAULTS["siglip2"]["revision"] loads the same one.
 SIGLIP_REVISION="3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab"
@@ -92,22 +81,6 @@ VIRTUAL_ENV="${CANOPY_HOME}/.venv" uv pip install --quiet \
 # --no-deps: it pins an old numpy, which nothing it uses here needs.
 VIRTUAL_ENV="${CANOPY_HOME}/.venv" uv pip install --quiet --no-deps msgpack-numpy==0.4.8
 
-echo "==> YOLOE-26 weights in ${WEIGHTS}"
-mkdir -p "${WEIGHTS}"
-for file in "${YOLOE_FILES[@]}"; do
-    if [ ! -s "${WEIGHTS}/${file}" ]; then
-        echo "    fetching ${file}"
-        curl -fL -C - --retry 20 --retry-all-errors -o "${WEIGHTS}/${file}.part" \
-            "${YOLOE_RELEASE}/${file}"
-        mv "${WEIGHTS}/${file}.part" "${WEIGHTS}/${file}"
-    fi
-    if ! echo "${YOLOE_SHA256[${file}]}  ${WEIGHTS}/${file}" | sha256sum --check --status; then
-        echo "error: ${WEIGHTS}/${file} is not the release's file; delete it and run this again" >&2
-        exit 1
-    fi
-    echo "    have ${file}"
-done
-
 echo "==> SigLIP 2 and Qwen3.5-4B GGUF in the Hugging Face cache"
 "${CANOPY_HOME}/.venv/bin/hf" download "${SIGLIP}" --revision "${SIGLIP_REVISION}" >/dev/null
 "${CANOPY_HOME}/.venv/bin/hf" download "${GGUF_REPO}" "${GGUF_FILES[@]}" \
@@ -140,7 +113,8 @@ PY
 cat <<EOF
 
 Done. Serve the detector, embedder and describers on port 5561 (YOLOE-26 and SigLIP 2 take
-about 1.7 GB of VRAM, and YOLOE its own word list, canopy_perception's config/detector_yoloe.yaml):
+about 1.7 GB of VRAM, and YOLOE its own word list, canopy_perception's config/detector_yoloe.yaml;
+its weights download into ${WEIGHTS} on the first start that uses them):
 
   ${CANOPY_HOME}/.venv/bin/python servers/semantic_server.py
 

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .config import VENV_HINT
+from .weights import ensure
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -130,14 +130,18 @@ class YoloeDetector:
         self._vocabulary = vocabulary
 
 
+# YOLOE-26 text prompting loads this encoder from the working directory.
+TEXT_ENCODER = "mobileclip2_b.ts"
+
+
 def build_yoloe(section: Mapping[str, Any], device: str, prompt_free: bool) -> YoloeDetector:
     os.environ.setdefault("YOLO_AUTOINSTALL", "False")
     os.environ.setdefault("YOLO_OFFLINE", "True")  # no analytics, no surprise downloads
     from ultralytics import YOLOE
 
     weights = Path(section["weights"]).expanduser()
-    if not weights.is_file():
-        raise FileNotFoundError(f"{weights} is missing; {VENV_HINT}")
+    # Text prompting reads its text encoder from the weights' folder; prompt-free needs none.
+    ensure(weights.parent, [weights.name] if prompt_free else [weights.name, TEXT_ENCODER])
     model = YOLOE(str(weights))
     model.to(device)
     return YoloeDetector(
