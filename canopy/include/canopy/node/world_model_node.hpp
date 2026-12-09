@@ -1,0 +1,432 @@
+#ifndef CANOPY__NODE__WORLD_MODEL_NODE_HPP_
+#define CANOPY__NODE__WORLD_MODEL_NODE_HPP_
+
+/**
+ * @file world_model_node.hpp
+ * @brief The world model on ROS: rooms, camera coverage and objects over the SLAM map.
+ *
+ * Inputs are the occupancy grid, aligned depth and colour, the detector's instance masks and
+ * odometry. Frames count only when the base had been still for a while before they were taken: a
+ * frame whose stamp trails its capture lands degrees off if it was taken while turning. Rooms are
+ * segmented on the walls alone: LiDAR returns in a band above tables, sofas and beds mark what is
+ * structure, and furniture that never reaches it stops cutting rooms into pieces. Outputs
+ * are latched room and object arrays, a coverage grid, RViz markers, and the services the
+ * exploration tree and the mission trees call. Everything runs on one callback group; a coverage
+ * plan is the heaviest call.
+ */
+
+#include <tf2_ros/buffer.h>
+#include <tf2_ros/transform_listener.h>
+
+#include <algorithm>
+#include <canopy_msgs/msg/describe_request.hpp>
+#include <canopy_msgs/msg/description.hpp>
+#include <canopy_msgs/msg/instance_mask_array.hpp>
+#include <canopy_msgs/msg/room_array.hpp>
+#include <canopy_msgs/msg/world_object_array.hpp>
+#include <canopy_msgs/srv/find_objects.hpp>
+#include <canopy_msgs/srv/get_approach_pose.hpp>
+#include <canopy_msgs/srv/next_viewpoint.hpp>
+#include <canopy_msgs/srv/object_history.hpp>
+#include <canopy_msgs/srv/report_viewpoint.hpp>
+#include <chrono>
+#include <deque>
+#include <map>
+#include <memory>
+#include <nav_msgs/msg/occupancy_grid.hpp>
+#include <nav_msgs/msg/odometry.hpp>
+#include <nav_msgs/msg/path.hpp>
+#include <optional>
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
+#include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <set>
+#include <std_srvs/srv/trigger.hpp>
+#include <string>
+#include <string_view>
+#include <vector>
+#include <visualization_msgs/msg/marker_array.hpp>
+
+#include "canopy/describe/describe_scheduler.hpp"
+#include "canopy/frames/keyframes.hpp"
+#include "canopy/frames/stillness.hpp"
+#include "canopy/map/coverage_map.hpp"
+#include "canopy/map/wall_layers.hpp"
+#include "canopy/objects/object_map.hpp"
+#include "canopy/objects/object_search.hpp"
+#include "canopy/planning/approach_pose.hpp"
+#include "canopy/planning/second_look.hpp"
+#include "canopy/planning/travel_field.hpp"
+#include "canopy/planning/viewpoint_planner.hpp"
+#include "canopy/rooms/room_model.hpp"
+#include "canopy/rooms/room_segmentation.hpp"
+#include "canopy/rooms/room_typing.hpp"
+#include "canopy/store/world_render.hpp"
+#include "canopy/store/world_store.hpp"
+#include "canopy_perception/depth_history.hpp"
+
+namespace canopy
+{
+
+class WorldModelNode : public rclcpp::Node
+{
+public:
+    /**
+     * @brief Declares the parameters, takes the world saved in world_dir if there is one, and
+     *        starts the subscriptions, services and timers.
+     * @param options The node's options.
+     * @throws std::invalid_argument When a parameter holds a value the node cannot use.
+     */
+    explicit WorldModelNode(const rclcpp::NodeOptions& options = rclcpp::NodeOptions());
+
+    /// Saves the world one last time.
+    ~WorldModelNode() override;
+
+    WorldModelNode(const WorldModelNode&)            = delete;
+    WorldModelNode& operator=(const WorldModelNode&) = delete;
+    WorldModelNode(WorldModelNode&&)                 = delete;
+    WorldModelNode& operator=(WorldModelNode&&)      = delete;
+
+private:
+    /**
+     * @brief Declares every parameter and reads it into the models and settings.
+     * @throws std::invalid_argument When a parameter holds a value the node cannot use.
+     */
+    void declareParameters();
+    /// Loads the world saved in world_dir, if any, to apply once the map arrives; a world that
+    /// cannot be read is set aside rather than saved over.
+    void resumeSavedWorld();
+    /// Creates the subscriptions, each camera's topics among them.
+    void subscribe();
+    /// Creates the publishers and the services.
+    void advertise();
+    /// Starts the periodic work: integrating, publishing, describing and the autosave.
+    void startTimers();
+
+    /// A frame given to the detector, kept with its depth and poses until its masks come back.
+    struct Keyframe
+    {
+        double                                  stamp_s = 0.0;  ///< The colour frame's stamp, s.
+        sensor_msgs::msg::Image::ConstSharedPtr color;
+        sensor_msgs::msg::Image::ConstSharedPtr depth;
+        /// The depth frame's pose in the map.
+        Eigen::Isometry3d                map_from_camera = Eigen::Isometry3d::Identity();
+        std::optional<Eigen::Isometry3d> map_from_base;  ///< The base's, for the self filter.
+    };
+
+    /// A camera read from its own topics: <prefix>depth/image_raw, <prefix>depth/camera_info,
+    /// <prefix>color/image_raw and <prefix>instance_masks, prefix from camera.<name>.prefix.
+    struct CameraFeed
+    {
+        CameraFeed(std::string feed_name, bool credits_coverage, double history_s);
+
+        std::string                     name;
+        bool                            coverage = true;  // Its depth credits camera coverage.
+        std::optional<Intrinsics>       intrinsics;
+        std::optional<CameraModel>      model;  // Its mount, once TF has it.
+        std::string                     frame;  // The depth frame's id.
+        canopy_perception::DepthHistory depth_history;
+        canopy_perception::DepthHistory color_history;
+        std::deque<sensor_msgs::msg::Image::ConstSharedPtr>                  pending_depth;
+        std::deque<canopy_msgs::msg::InstanceMaskArray::ConstSharedPtr>      pending_masks;
+        rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr             depth_sub;
+        rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr             color_sub;
+        rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr        info_sub;
+        rclcpp::Subscription<canopy_msgs::msg::InstanceMaskArray>::SharedPtr masks_sub;
+        // Its keyframes, for a detector too slow to spend on the other frames.
+        rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr still_pub;
+        // Colour frames waiting for their transforms before the keyframe rules judge them.
+        std::deque<sensor_msgs::msg::Image::ConstSharedPtr> pending_color;
+        // Keyframes given to the detector whose masks have not come back, oldest first.
+        std::deque<Keyframe>  keyframes;
+        std::vector<KeptView> recent_views;  // The newest keyframes' cameras in the map.
+        // The next still frame is a keyframe whatever the rules say: a second look's first.
+        bool force_keyframe = false;
+    };
+
+    void onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& map);
+    /// The cells the planner and the coverage read: the map's, with the keep-out mask's occupied.
+    void        updatePlanCells();
+    void        onDepth(CameraFeed& camera, sensor_msgs::msg::Image::ConstSharedPtr depth);
+    static void onColor(CameraFeed& camera, sensor_msgs::msg::Image::ConstSharedPtr color);
+    static void
+    onCameraInfo(CameraFeed& camera, const sensor_msgs::msg::CameraInfo::ConstSharedPtr& info);
+    void
+    onMasks(CameraFeed& camera, const canopy_msgs::msg::InstanceMaskArray::ConstSharedPtr& masks);
+    void onOdometry(const nav_msgs::msg::Odometry::ConstSharedPtr& odometry);
+    void onCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr& cloud);
+    void integrateCloud(const sensor_msgs::msg::PointCloud2& cloud);
+    void onDescription(const canopy_msgs::msg::Description::ConstSharedPtr& description);
+
+    void onNextViewpoint(
+        const canopy_msgs::srv::NextViewpoint::Request::SharedPtr&  request,
+        const canopy_msgs::srv::NextViewpoint::Response::SharedPtr& response);
+    void onReportViewpoint(
+        const canopy_msgs::srv::ReportViewpoint::Request::SharedPtr&  request,
+        const canopy_msgs::srv::ReportViewpoint::Response::SharedPtr& response);
+    void onFindObjects(
+        const canopy_msgs::srv::FindObjects::Request::SharedPtr&  request,
+        const canopy_msgs::srv::FindObjects::Response::SharedPtr& response);
+    void onGetApproachPose(
+        const canopy_msgs::srv::GetApproachPose::Request::SharedPtr&  request,
+        const canopy_msgs::srv::GetApproachPose::Response::SharedPtr& response);
+    /// What happened to the objects a query names (ObjectMap::history), rooms as they are now.
+    void onObjectHistory(
+        const canopy_msgs::srv::ObjectHistory::Request::SharedPtr&  request,
+        const canopy_msgs::srv::ObjectHistory::Response::SharedPtr& response) const;
+    void onSave(
+        const std_srvs::srv::Trigger::Request::SharedPtr&  request,
+        const std_srvs::srv::Trigger::Response::SharedPtr& response);
+    /// Takes world_dir's world as it is on disk now, e.g. after a map editor changed it.
+    void onReload(const std_srvs::srv::Trigger::Response::SharedPtr& response);
+    /// Removes what exploring left that is not an object (ObjectMap::cleanUp).
+    void onCleanUp(const std_srvs::srv::Trigger::Response::SharedPtr& response);
+
+    /**
+     * @brief Runs a service's work; an exception is logged and answered with an empty response.
+     *
+     * @param name     The service, for the log.
+     * @param response The response, reset on failure, with its message set when it has one.
+     * @param work     The handler call.
+     */
+    template <typename Response, typename Work>
+    void serve(const char* name, Response& response, Work&& work);
+    /**
+     * @brief Runs a timer's or subscription's work; an exception is logged and the work skipped.
+     * @details The log repeats at most every 5 s for each callback, as a bad stream fails on
+     * every message.
+     *
+     * @param name The callback, for the log.
+     * @param work The call.
+     */
+    template <typename Work>
+    void guard(const char* name, Work&& work);
+
+    /// Integrates queued depth frames and masks old enough for their transform to exist.
+    void integratePending();
+    /// Stops forcing a keyframe at a second look's spot.
+    void endSecondLook();
+    /// Whether the base stood at the second look being walked to when @p stamp.
+    [[nodiscard]] bool atSecondLook(double stamp) const;
+    /// Publishes the colour frames up to @p horizon that are keyframes, and keeps them.
+    void takeKeyframes(CameraFeed& camera, double horizon);
+    void integrateMasks(CameraFeed& camera, const canopy_msgs::msg::InstanceMaskArray& masks);
+    /// Re-segments the rooms on the walls-only map and publishes it with the floor plan.
+    void resegment();
+    /// The map with furniture cleared: occupied cells no wall-height return backs up.
+    [[nodiscard]] cv::Mat structureCells() const;
+    /// The furniture in @p plan, the floor plan: its solid cells less wall-height returns and
+    /// bands too thin to be furniture. Empty when @p plan is.
+    [[nodiscard]] cv::Mat furnitureCells(const cv::Mat& plan) const;
+    /// The LiDAR's walls are on and have seen enough to segment rooms on.
+    [[nodiscard]] bool structureReady() const;
+    /// The box an object is shown and approached by: the map's outline of it when it has one.
+    [[nodiscard]] Footprint footprintOf(const MappedObject& object) const;
+    /// Takes pending_restore_ onto the current map; false when it did not fit and was set aside.
+    bool applyRestore();
+    /// Types the rooms from their objects; marks the world dirty when a type changed.
+    void typeRooms();
+    void publishState();
+    void publishMarkers(const std::vector<CoverageTally>& tallies);
+    /// The run so far: viewpoints in order, glimpses, and where the camera looks.
+    void appendRunMarkers(
+        visualization_msgs::msg::MarkerArray& markers, const rclcpp::Time& stamp, int& id) const;
+    /// Adds the robot's pose to ~/trail once it has moved on.
+    void        extendTrail();
+    void        requestDescriptions();
+    std::string saveNow();
+    /// The picture saved beside the world: rooms, objects and their names on the map.
+    [[nodiscard]] cv::Mat renderSemanticMap() const;
+    /// Published, drawn and answered for: not removed, and confirmed rather than one glimpse.
+    [[nodiscard]] bool shown(const MappedObject& object) const
+    {
+        return object.state != ObjectState::kRemoved && objects_.confirmed(object);
+    }
+    /// The map as a floor plan: rooms closed by the walls seen above the furniture, furniture solid.
+    [[nodiscard]] cv::Mat floorPlan() const;
+    /// Where confirmed floor objects stand, their boxes grown by the fit's reach, CV_8U 255.
+    [[nodiscard]] cv::Mat floorObjects() const;
+    /// @p cells as an OccupancyGrid on the current map: free 0, occupied 100, unknown -1.
+    [[nodiscard]] nav_msgs::msg::OccupancyGrid gridMessage(const cv::Mat& cells) const;
+
+    [[nodiscard]] bool wasStill(double stamp) const;
+    /// Whether the camera of @p frame held its view (TF in the map) over settle_s before @p stamp:
+    /// a body tilting for a posture is still to the odometry but not to the camera.
+    [[nodiscard]] bool viewStill(const std::string& frame, double stamp) const;
+    [[nodiscard]] std::optional<Eigen::Isometry3d>
+    mapFrom(const std::string& frame, const builtin_interfaces::msg::Time& stamp) const;
+    [[nodiscard]] std::optional<Pose2D>    robotPose() const;
+    [[nodiscard]] std::vector<SearchMatch> matchObjects(
+        const std::string& query, const std::string& room,
+        const std::vector<float>& query_embedding) const;
+    [[nodiscard]] canopy_msgs::msg::WorldObject toMessage(const MappedObject& object) const;
+    [[nodiscard]] std::optional<DepthImage>     depthView(const sensor_msgs::msg::Image& image);
+    void                                        updateCameraModel(
+                                               CameraFeed& camera, const std::string& frame, const builtin_interfaces::msg::Time& stamp);
+    void storeCrop(
+        const MappedObject& object, const sensor_msgs::msg::Image& color, const MaskInput& mask);
+    /// Keeps the newest colour frame as a view of the room the robot stands in.
+    void storeRoomView();
+    /// Back to where the base stood when the nearest glimpse was seen, while a sighting still
+    /// confirms it and the spot is standable and reachable, facing it and every other glimpse seen
+    /// from about there.
+    [[nodiscard]] std::optional<Viewpoint> secondLook(const Pose2D& robot);
+
+    // Parameters.
+    std::string  map_frame_  = "map";
+    std::string  base_frame_ = "base_footprint";
+    std::string  world_dir_;
+    bool         require_stillness_ = true;
+    double       still_linear_      = 0.05;
+    double       still_angular_     = 0.05;
+    double       settle_s_          = 1.0;
+    double       still_view_rad_    = 0.05;
+    KeyframeRule keyframe_rule_;
+    std::size_t  keyframe_max_         = 80;
+    double       keyframe_max_age_s_   = 180.0;
+    double       tf_wait_s_            = 0.2;
+    double       resegment_period_s_   = 5.0;
+    double       autosave_period_s_    = 60.0;
+    double       integrate_period_s_   = 0.05;
+    double       publish_period_s_     = 1.0;
+    double       describe_period_s_    = 2.0;
+    bool         describe_             = false;
+    int          describe_min_crop_    = 32;
+    int          describe_room_views_  = 3;
+    int          describe_view_max_px_ = 512;  ///< Longest side of a stored room view, px.
+    bool         structure_enabled_    = true;
+    double       structure_dilate_     = 0.30;
+
+    SearchParams search_;  // How find_objects, object_history and get_approach_pose score a query.
+
+    // The model.
+    CoverageMap            coverage_;
+    ObjectMap              objects_;
+    ViewpointPlanner       planner_;
+    TravelField            reach_;  // From the robot, for approach poses and second looks.
+    RoomSegmentationParams segmentation_params_;
+    ApproachParams         approach_params_;
+    RoomTypeTable          room_types_;
+    MapFitParams           map_fit_params_;
+
+    cv::Mat cells_;
+    cv::Mat plan_cells_;  // cells_, the keep-out mask's cells occupied
+    nav_msgs::msg::OccupancyGrid::ConstSharedPtr                  keepout_mask_;
+    rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr keepout_sub_;
+    GridGeometry                                                  geometry_;
+    bool                                                          map_changed_ = false;
+    rclcpp::Time                 last_segmented_{ 0, 0, RCL_ROS_TIME };
+    RoomModel                    rooms_;
+    DescribeScheduler            describe_scheduler_;
+    std::optional<WorldSnapshot> pending_restore_;
+    double                       frame_yaw_    = 0.0;  // The walls' yaw, which boxes lie along.
+    double                       max_wall_gap_ = 2.5;  // Longest hidden wall the plan closes, m.
+    double        max_furniture_depth_         = 1.2;  // Longest other unseen stretch it closes, m.
+    double        min_wall_run_   = 0.3;  // Straight wall either side that makes a gap a wall's, m.
+    double        max_wall_crack_ = 0.3;  // Free gap in such a wall closed in the plan, m.
+    double        min_furniture_depth_ = 0.2;  // Thinner solid bands are walls to the map fit, m.
+    double        second_look_reach_   = 3.0;  // Farthest walk back to a glimpse, m.
+    CleanupParams cleanup_params_;             // What ~/clean_up takes out.
+    LookLedger    looked_again_;               // Glimpses already given their second look.
+    SecondLookLimits second_look_limits_;
+    // Where the second look being walked to stands, until it is reported.
+    std::optional<Eigen::Vector2d> second_look_spot_;
+    std::map<int, Footprint>       fitted_;      // Object boxes taken from the map, by id.
+    std::optional<Viewpoint>       heading_to_;  // The viewpoint being visited, for RViz.
+    struct Visit
+    {
+        double              x      = 0.0;
+        double              y      = 0.0;
+        std::uint32_t       id     = 0;
+        bool                glance = false;  // A second look at a glimpse.
+        std::optional<bool> reached;         // Unset until the tree reports it.
+    };
+    std::vector<Visit>  visits_;  // Every viewpoint issued, in order, for RViz.
+    nav_msgs::msg::Path trail_;   // Where the robot has walked, for RViz.
+    WallLayers          walls_;
+    int                 structure_cells_segmented_ = 0;
+    sensor_msgs::msg::PointCloud2::ConstSharedPtr pending_cloud_;
+
+    std::deque<CameraFeed>   cameras_;  // A deque: callbacks hold references into it.
+    std::vector<float>       depth_scratch_;
+    std::deque<MotionSample> motion_;  // Odometry, for stillness.
+    Crops                    crops_;
+    std::map<std::string, std::deque<std::vector<std::uint8_t>>> room_views_;  // JPEGs by room id.
+    bool                                                         dirty_ = false;
+    // Frames since the last viewpoint, by what became of them.
+    struct FrameTally
+    {
+        int used     = 0;
+        int moving   = 0;
+        int no_depth = 0;
+        int no_pose  = 0;
+        int dropped  = 0;  // Pushed out of a full queue before its turn came.
+    };
+    FrameTally depth_tally_;
+    FrameTally mask_tally_;
+    int        keyframes_taken_ = 0;  // Since the last viewpoint.
+    int        views_moving_    = 0;  // Still frames viewStill rejected, since the last viewpoint.
+    // Time this node's own work takes, since the last viewpoint: what keeps the world model
+    // real time beside a detector's queue.
+    struct Timing
+    {
+        int    count    = 0;
+        double total_ms = 0.0;
+        double max_ms   = 0.0;
+        void   add(std::chrono::steady_clock::duration took)
+        {
+            const double ms = std::chrono::duration<double, std::milli>(took).count();
+            ++count;
+            total_ms += ms;
+            max_ms = std::max(max_ms, ms);
+        }
+        [[nodiscard]] double meanMs() const { return count > 0 ? total_ms / count : 0.0; }
+    };
+    Timing       depth_timing_;  // Coverage from one depth frame.
+    Timing       mask_timing_;   // Lifting and associating one frame's masks.
+    Timing       cloud_timing_;  // One LiDAR cloud into the wall map.
+    Timing       state_timing_;  // Rooms, floor plan and everything published once a second.
+    GridGeometry predicted_on_;  // The grid heading_to_'s predicted targets index.
+
+    // ROS plumbing. The frame history is read first: the transforms kept must reach as far back.
+    double                     frame_history_s_;
+    tf2_ros::Buffer            tf_buffer_;
+    tf2_ros::TransformListener tf_listener_;
+
+    rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr  map_sub_;
+    rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr       odometry_sub_;
+    rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
+    rclcpp::Subscription<canopy_msgs::msg::Description>::SharedPtr description_sub_;
+
+    rclcpp::Publisher<canopy_msgs::msg::RoomArray>::SharedPtr          rooms_pub_;
+    rclcpp::Publisher<canopy_msgs::msg::WorldObjectArray>::SharedPtr   objects_pub_;
+    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr         coverage_pub_;
+    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr         walls_pub_;
+    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr         floor_plan_pub_;
+    rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr                  trail_pub_;
+    rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr markers_pub_;
+    rclcpp::Publisher<canopy_msgs::msg::DescribeRequest>::SharedPtr    describe_pub_;
+
+    rclcpp::Service<canopy_msgs::srv::NextViewpoint>::SharedPtr   next_viewpoint_srv_;
+    rclcpp::Service<canopy_msgs::srv::ReportViewpoint>::SharedPtr report_viewpoint_srv_;
+    rclcpp::Service<canopy_msgs::srv::FindObjects>::SharedPtr     find_objects_srv_;
+    rclcpp::Service<canopy_msgs::srv::GetApproachPose>::SharedPtr approach_srv_;
+    rclcpp::Service<canopy_msgs::srv::ObjectHistory>::SharedPtr   history_srv_;
+    rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            save_srv_;
+    rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            reload_srv_;
+    rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            clean_up_srv_;
+    // world.yaml as this node last wrote or read it: a different stamp is someone else's edit.
+    std::optional<WorldStamp> world_stamp_;
+
+    rclcpp::TimerBase::SharedPtr integrate_timer_;
+    rclcpp::TimerBase::SharedPtr publish_timer_;
+    rclcpp::TimerBase::SharedPtr describe_timer_;
+    rclcpp::TimerBase::SharedPtr autosave_timer_;
+    /// Paces repeated callback errors; steady, so a paused simulation clock cannot hold them back.
+    rclcpp::Clock log_clock_{ RCL_STEADY_TIME };
+};
+
+}  // namespace canopy
+
+#endif  // CANOPY__NODE__WORLD_MODEL_NODE_HPP_

@@ -9,7 +9,7 @@
 #include <opencv2/imgproc.hpp>
 #include <set>
 
-#include "canopy/room_segmentation.hpp"
+#include "canopy/rooms/room_segmentation.hpp"
 
 namespace canopy
 {

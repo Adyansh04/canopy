@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "canopy/object_search.hpp"
+#include "canopy/objects/object_search.hpp"
 
 namespace canopy
 {

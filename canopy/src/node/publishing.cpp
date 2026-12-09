@@ -1,0 +1,173 @@
+/**
+ * @file publishing.cpp
+ * @brief The world's state out: grids, the room and object message, and the state topic.
+ */
+
+#include <algorithm>
+#include <utility>
+
+#include "canopy/node/detail/node_support.hpp"
+#include "canopy/node/world_model_node.hpp"
+
+namespace canopy
+{
+
+using detail::poseOf;
+
+nav_msgs::msg::OccupancyGrid WorldModelNode::gridMessage(const cv::Mat& cells) const
+{
+    nav_msgs::msg::OccupancyGrid grid;
+    grid.header.stamp              = now();
+    grid.header.frame_id           = map_frame_;
+    grid.info.resolution           = static_cast<float>(geometry_.resolution);
+    grid.info.width                = static_cast<std::uint32_t>(geometry_.width);
+    grid.info.height               = static_cast<std::uint32_t>(geometry_.height);
+    grid.info.origin.position.x    = geometry_.origin_x;
+    grid.info.origin.position.y    = geometry_.origin_y;
+    grid.info.origin.orientation.w = 1.0;
+    grid.data.resize(geometry_.cellCount());
+    for (std::size_t index = 0; index < grid.data.size(); ++index)
+    {
+        const std::uint8_t cell = cells.ptr<std::uint8_t>(0)[index];
+        grid.data[index] =
+            static_cast<std::int8_t>(cell == kOccupied ? 100 : (cell == kFree ? 0 : -1));
+    }
+    return grid;
+}
+
+canopy_msgs::msg::WorldObject WorldModelNode::toMessage(const MappedObject& object) const
+{
+    canopy_msgs::msg::WorldObject out;
+    out.id         = objectId(object.id);
+    out.label      = object.label();
+    out.name       = object.name;
+    out.caption    = object.caption;
+    out.confidence = object.confidence();
+    if (const Room* room =
+            rooms_.byLabel(rooms_.labelAt(object.box_centre.x(), object.box_centre.y())))
+    {
+        out.room_id = room->id;
+    }
+    out.support_id      = object.support > 0 ? objectId(object.support) : std::string{};
+    const Footprint box = footprintOf(object);
+    out.pose = poseOf(box.centre.x(), box.centre.y(), 0.5 * (object.z_min + object.z_max), box.yaw);
+    out.size.x       = box.size.x();
+    out.size.y       = box.size.y();
+    out.size.z       = object.height();
+    out.observations = static_cast<std::uint32_t>(object.observations);
+    out.first_seen   = rclcpp::Time(static_cast<std::int64_t>(object.first_seen * 1e9));
+    out.last_seen    = rclcpp::Time(static_cast<std::int64_t>(object.last_seen * 1e9));
+    out.state        = static_cast<std::uint8_t>(object.state);
+    return out;
+}
+
+void WorldModelNode::publishState()
+{
+    if (cells_.empty())
+    {
+        return;
+    }
+    // Walls keep arriving from the LiDAR while the robot explores; rooms follow them.
+    const int  seen = walls_.wallCells() + walls_.clearedCells();
+    const bool walls_grew =
+        walls_.ready() && seen > structure_cells_segmented_ + (structure_cells_segmented_ / 20);
+
+    if ((map_changed_ || walls_grew) && (now() - last_segmented_).seconds() >= resegment_period_s_)
+    {
+        resegment();
+    }
+    typeRooms();
+    // The map's outline under each floor object, its sides then set by what they face.
+    const cv::Mat plan = structureReady() ? floorPlan() : cv::Mat();
+    fitted_ = fitToMap(objects_.objects(), furnitureCells(plan), geometry_, map_fit_params_, plan);
+    settleSides(fitted_, plan, walls_.walls(0), geometry_, map_fit_params_);
+
+    const auto                       stamp = now();
+    const std::vector<CoverageTally> tallies =
+        coverage_.tally(rooms_.labels(), static_cast<int>(rooms_.rooms().size()));
+    std::vector<int> object_counts(rooms_.rooms().size() + 1, 0);
+    for (const MappedObject& object : objects_.objects())
+    {
+        if (shown(object))
+        {
+            ++object_counts[static_cast<std::size_t>(std::clamp(
+                rooms_.labelAt(object.box_centre.x(), object.box_centre.y()),
+                0,
+                static_cast<int>(rooms_.rooms().size())))];
+        }
+    }
+
+    canopy_msgs::msg::RoomArray rooms;
+    rooms.header.stamp    = stamp;
+    rooms.header.frame_id = map_frame_;
+    for (std::size_t slot = 0; slot < rooms_.rooms().size(); ++slot)
+    {
+        const Room&            state = rooms_.rooms()[slot];
+        const CoverageTally&   tally = tallies[slot + 1];
+        canopy_msgs::msg::Room room;
+        room.id              = state.id;
+        room.name            = state.name;
+        room.type            = state.type;
+        room.type_confidence = static_cast<float>(state.type_confidence);
+        room.type_source     = std::string(typeSourceName(state.type_source));
+        for (const cv::Point2d& corner : state.region.outline)
+        {
+            geometry_msgs::msg::Point32 point;
+            point.x = static_cast<float>(corner.x);
+            point.y = static_cast<float>(corner.y);
+            room.outline.points.push_back(point);
+        }
+        room.centroid.x = state.region.centroid_x;
+        room.centroid.y = state.region.centroid_y;
+        room.area       = static_cast<float>(state.region.area);
+        for (const RegionContact& contact : state.region.contacts)
+        {
+            canopy_msgs::msg::Doorway doorway;
+            if (const Room* other = rooms_.byLabel(contact.to_label))
+            {
+                doorway.to_room = other->id;
+            }
+            doorway.centre.x = contact.x;
+            doorway.centre.y = contact.y;
+            doorway.width    = static_cast<float>(contact.width);
+            room.doorways.push_back(doorway);
+        }
+        const auto share = [](int seen, int total) {
+            return total > 0 ? static_cast<float>(seen) / static_cast<float>(total) : 0.0F;
+        };
+        room.floor_coverage     = share(tally.floor_seen, tally.floor);
+        room.face_coverage      = share(tally.face_seen, tally.face);
+        room.surface_coverage   = share(tally.surface_seen, tally.surface);
+        room.unobservable_cells = static_cast<std::uint32_t>(tally.unobservable);
+        room.object_count       = static_cast<std::uint32_t>(object_counts[slot + 1]);
+        rooms.rooms.push_back(std::move(room));
+    }
+    rooms_pub_->publish(rooms);
+
+    canopy_msgs::msg::WorldObjectArray objects;
+    objects.header = rooms.header;
+    for (const MappedObject& object : objects_.objects())
+    {
+        if (shown(object))
+        {
+            objects.objects.push_back(toMessage(object));
+        }
+    }
+    objects_pub_->publish(objects);
+
+    nav_msgs::msg::OccupancyGrid coverage;
+    coverage.header                    = rooms.header;
+    coverage.info.resolution           = static_cast<float>(geometry_.resolution);
+    coverage.info.width                = static_cast<std::uint32_t>(geometry_.width);
+    coverage.info.height               = static_cast<std::uint32_t>(geometry_.height);
+    coverage.info.origin.position.x    = geometry_.origin_x;
+    coverage.info.origin.position.y    = geometry_.origin_y;
+    coverage.info.origin.orientation.w = 1.0;
+    coverage.data                      = coverage_.statusGrid();
+    coverage_pub_->publish(coverage);
+
+    publishMarkers(tallies);
+    extendTrail();
+}
+
+}  // namespace canopy

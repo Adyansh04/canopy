@@ -21,6 +21,10 @@ from unittest import mock
 # The path edit comes first so the module beside this file imports; hence E402 below.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import canopy_editor as editor  # noqa: E402
+import world_edits as edits  # noqa: E402
+import world_files as files  # noqa: E402
+import world_geometry as geometry  # noqa: E402
+import world_suggestions as review  # noqa: E402
 import yaml  # noqa: E402
 
 CANOPY = Path(__file__).resolve().parents[1] / "canopy"
@@ -39,32 +43,40 @@ class MirrorsCanopyTest(unittest.TestCase):
     """The editor repeats canopy's file format and clean-up rules; a change on one side fails here."""
 
     def test_the_file_header_is_world_stores(self):
-        magic = canopy_constant("src/world_store.cpp", r"kMagic\s*=\s*(0x[0-9A-Fa-f]+)U")
-        self.assertEqual(editor.MAGIC, int(magic, 16))
-        version = canopy_constant("src/world_store.cpp", r"kVersion\s*=\s*(\d+);")
-        self.assertEqual(editor.BIN_VERSION, int(version))
+        magic = canopy_constant(
+            "include/canopy/store/detail/world_format.hpp", r"kMagic\s*=\s*(0x[0-9A-Fa-f]+)U"
+        )
+        self.assertEqual(files.MAGIC, int(magic, 16))
+        version = canopy_constant(
+            "include/canopy/store/detail/world_format.hpp", r"kVersion\s*=\s*(\d+);"
+        )
+        self.assertEqual(files.BIN_VERSION, int(version))
 
     def test_the_voxel_keys_are_object_maps(self):
         offset = canopy_constant(
-            "src/object_map.cpp", r"kKeyOffset\s*=\s*std::int64_t\{ 1 \} << (\d+);"
+            "include/canopy/objects/detail/object_support.hpp",
+            r"kKeyOffset\s*=\s*std::int64_t\{ 1 \} << (\d+);",
         )
-        self.assertEqual(editor.KEY_OFFSET, 1 << int(offset))
+        self.assertEqual(geometry.KEY_OFFSET, 1 << int(offset))
         bits = canopy_constant(
-            "src/object_map.cpp", r"kKeyMask\s*=\s*\(std::uint64_t\{ 1 \} << (\d+)\)"
+            "include/canopy/objects/detail/object_support.hpp",
+            r"kKeyMask\s*=\s*\(std::uint64_t\{ 1 \} << (\d+)\)",
         )
-        self.assertEqual(editor.KEY_BITS, int(bits))
-        trim = canopy_constant("include/canopy/object_map.hpp", r"box_trim\s*=\s*([0-9.]+);")
-        self.assertEqual(editor.BOX_TRIM, float(trim))
+        self.assertEqual(geometry.KEY_BITS, int(bits))
+        trim = canopy_constant(
+            "include/canopy/objects/object_map.hpp", r"box_trim\s*=\s*([0-9.]+);"
+        )
+        self.assertEqual(geometry.BOX_TRIM, float(trim))
 
     def test_the_review_rules_are_the_clean_ups(self):
         with open(CANOPY / "config" / "canopy.yaml") as stream:
             (node,) = yaml.safe_load(stream).values()
         cleanup = node["ros__parameters"]["cleanup"]
-        self.assertEqual(editor.FLOOR_TOP, cleanup["floor_top"])
-        self.assertEqual(editor.FLAT_LABELS, set(cleanup["flat_labels"]))
-        self.assertEqual(editor.FLOOR_STANDING, cleanup["floor_standing"])
-        self.assertEqual(editor.PIECE_SHARE, cleanup["fragment_share"])
-        self.assertEqual(editor.PIECE_RATIO, cleanup["fragment_ratio"])
+        self.assertEqual(review.FLOOR_TOP, cleanup["floor_top"])
+        self.assertEqual(review.FLAT_LABELS, set(cleanup["flat_labels"]))
+        self.assertEqual(review.FLOOR_STANDING, cleanup["floor_standing"])
+        self.assertEqual(review.PIECE_SHARE, cleanup["fragment_share"])
+        self.assertEqual(review.PIECE_RATIO, cleanup["fragment_ratio"])
 
 
 class EditorTest(unittest.TestCase):
@@ -72,14 +84,14 @@ class EditorTest(unittest.TestCase):
         self.directory = Path(tempfile.mkdtemp(prefix="canopy_editor_test_"))
         for name in ("world.yaml", "objects.bin", "map.pgm", "map.yaml"):
             shutil.copy(EXAMPLE / name, self.directory / name)
-        self.world = editor.World(self.directory)
+        self.world = edits.World(self.directory)
 
     def tearDown(self):
         shutil.rmtree(self.directory)
 
     def reopened(self):
         self.world.save()
-        return editor.World(self.directory)
+        return edits.World(self.directory)
 
     def an_object(self, label=None):
         for record in self.world.objects.values():
@@ -99,8 +111,8 @@ class EditorTest(unittest.TestCase):
         self.assertEqual(again.map["width"], self.world.map["width"])
 
     def test_keys_round_trip_the_way_canopy_makes_them(self):
-        key = editor.key_of(-3.21, 7.5, 0.83, 0.04)
-        x, y, z = editor.centre_of(key, 0.04)
+        key = geometry.key_of(-3.21, 7.5, 0.83, 0.04)
+        x, y, z = geometry.centre_of(key, 0.04)
         self.assertLess(max(abs(x + 3.21), abs(y - 7.5), abs(z - 0.83)), 0.04)
 
     def test_relabels_renames_and_checks_an_object(self):
@@ -121,8 +133,8 @@ class EditorTest(unittest.TestCase):
     def test_takes_a_null_label_for_none(self):
         record = self.an_object("bowl")
         self.world.apply({"op": "label", "id": record["id"], "label": None})
-        self.assertEqual(record["label"], editor.top_vote(record["votes"]))
-        with self.assertRaises(editor.EditError):
+        self.assertEqual(record["label"], edits.top_vote(record["votes"]))
+        with self.assertRaises(edits.EditError):
             self.add(None)
 
     def test_undoes_and_redoes_a_delete(self):
@@ -153,8 +165,8 @@ class EditorTest(unittest.TestCase):
         a, b = [r for r in self.world.objects.values() if r["label"] == "chair"][:2]
         voxels, count = set(a["_voxels"]), len(self.world.objects)
         with (
-            mock.patch.object(editor.World, "_refit", side_effect=editor.EditError("no")),
-            self.assertRaises(editor.EditError),
+            mock.patch.object(edits.World, "_refit", side_effect=edits.EditError("no")),
+            self.assertRaises(edits.EditError),
         ):
             self.world.apply({"op": "merge", "ids": [a["id"], b["id"]], "into": a["id"]})
         self.assertEqual(len(self.world.objects), count)
@@ -176,7 +188,7 @@ class EditorTest(unittest.TestCase):
         # Labelled by hand too, so canopy's merge pass leaves the two apart.
         self.assertEqual(self.world.objects[record["id"]]["operator_label"], record["label"])
         self.assertEqual(len(part["_voxels"]) + len(record["_voxels"]), total)
-        self.assertTrue(all(editor.centre_of(k, 0.04)[0] < cx for k in part["_voxels"]))
+        self.assertTrue(all(geometry.centre_of(k, 0.04)[0] < cx for k in part["_voxels"]))
         self.world.undo()
         self.assertNotIn(created[0], self.world.objects)
         self.assertEqual(len(self.world.objects[record["id"]]["_voxels"]), total)
@@ -196,7 +208,7 @@ class EditorTest(unittest.TestCase):
         moved = self.reopened().objects[record["id"]]
         self.assertTrue(moved["box_pinned"])
         self.assertAlmostEqual(moved["centre"][0], centre[0])
-        xs = [editor.centre_of(k, 0.04)[0] for k in moved["_voxels"]]
+        xs = [geometry.centre_of(k, 0.04)[0] for k in moved["_voxels"]]
         self.assertAlmostEqual(sum(xs) / len(xs), centre[0], delta=0.3)
 
     def test_refuses_numbers_that_are_none(self):
@@ -214,7 +226,7 @@ class EditorTest(unittest.TestCase):
             {"size": [1.0, float("inf")]},
             {"centre": "1,2"},
         ):
-            with self.assertRaises(editor.EditError, msg=bad):
+            with self.assertRaises(edits.EditError, msg=bad):
                 self.world.apply({**box, **bad})
 
     def test_adds_a_missed_object_as_a_confirmed_shell(self):
@@ -222,7 +234,7 @@ class EditorTest(unittest.TestCase):
         added = self.reopened().objects[created]
         self.assertEqual(added["operator_label"], "wardrobe")
         self.assertGreaterEqual(added["observations"], 2)
-        low, high = editor.z_range(added["_voxels"], 0.04)
+        low, high = geometry.z_range(added["_voxels"], 0.04)
         self.assertLess(low, 0.1)
         self.assertGreater(high, 1.9)
 
@@ -265,17 +277,17 @@ class EditorTest(unittest.TestCase):
     def test_flags_the_floor_and_takes_checked_things_off_the_list(self):
         slab = self.add("table", z_min=0.0, z_max=0.08)
         self.world.apply({"op": "check", "id": slab, "checked": False})
-        flagged = {s["id"]: s for s in self.world.suggestions() if s["kind"] == "object"}
+        flagged = {s["id"]: s for s in review.suggestions(self.world) if s["kind"] == "object"}
         self.assertIn("flat on the floor: the floor itself?", flagged[slab]["reasons"])
         self.assertTrue(flagged[slab]["phantom"])
         self.world.apply({"op": "check", "id": slab})
-        self.assertNotIn(slab, {s["id"] for s in self.world.suggestions()})
+        self.assertNotIn(slab, {s["id"] for s in review.suggestions(self.world)})
 
     def test_refuses_to_save_over_a_newer_world(self):
         self.world.apply({"op": "check", "id": self.an_object()["id"]})
         stamp = os.stat(self.directory / "world.yaml").st_mtime_ns
         os.utime(self.directory / "world.yaml", ns=(stamp + 10**9, stamp + 10**9))
-        with self.assertRaises(editor.Conflict):
+        with self.assertRaises(edits.Conflict):
             self.world.save()
 
     def test_makes_its_edits_again_on_a_world_canopy_saved_since(self):
@@ -286,12 +298,12 @@ class EditorTest(unittest.TestCase):
         self.world.undo()
         self.world.redo()
         # canopy saves meanwhile, renaming a room and handing out the id the wardrobe took.
-        canopy = editor.World(self.directory)
+        canopy = edits.World(self.directory)
         room = next(iter(canopy.rooms))
         canopy.apply({"op": "room_name", "room": room, "name": "renamed by canopy"})
         lamp = canopy.apply({"op": "add", "label": "lamp", "centre": [1, 1], "size": [0.3, 0.3]})[0]
         canopy.save()
-        with self.assertRaises(editor.Conflict):
+        with self.assertRaises(edits.Conflict):
             self.world.save()
         self.assertIn("made 3 of 3", self.world.rebase())
         again = self.reopened()
@@ -307,12 +319,12 @@ class EditorTest(unittest.TestCase):
         data[0] ^= 0xFF
         (self.directory / "objects.bin").write_bytes(bytes(data))
         with self.assertRaises(ValueError):
-            editor.World(self.directory)
+            edits.World(self.directory)
 
     def test_refuses_an_unknown_edit(self):
-        with self.assertRaises(editor.EditError):
+        with self.assertRaises(edits.EditError):
             self.world.apply({"op": "paint"})
-        with self.assertRaises(editor.EditError):
+        with self.assertRaises(edits.EditError):
             self.world.apply({"op": "delete", "id": 99999})
 
     def serving(self, host):

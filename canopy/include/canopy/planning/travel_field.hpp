@@ -1,0 +1,92 @@
+#ifndef CANOPY__PLANNING__TRAVEL_FIELD_HPP_
+#define CANOPY__PLANNING__TRAVEL_FIELD_HPP_
+
+/**
+ * @file travel_field.hpp
+ * @brief Where a robot can stand on an occupancy grid, and how far it walks to each cell.
+ */
+
+#include <cmath>
+#include <cstddef>
+#include <opencv2/core.hpp>
+#include <vector>
+
+#include "canopy/map/grid.hpp"
+
+namespace canopy
+{
+
+/**
+ * @class TravelField
+ * @brief Clearance from obstacles, and the walking distance from one spot to every cell.
+ *
+ * Walks go over known free cells with the walking clearance, never through unknown space. A start
+ * a little too close to furniture still counts: walks begin at the cells with the clearance
+ * within a metre's walk of it, over any cell that is not an obstacle.
+ */
+class TravelField
+{
+public:
+    /**
+     * @brief Computes the clearance of @p cells and each cell's walking distance from (@p x, @p y).
+     *
+     * @param cells            Occupancy grid, CV_8U.
+     * @param geometry         The grid of @p cells.
+     * @param walk_clearance_m Clearance from occupied cells a cell needs to be walked over, m.
+     * @param x                Where the walks start, map frame, m.
+     * @param y                Where the walks start, map frame, m.
+     */
+    void compute(
+        const cv::Mat& cells, const GridGeometry& geometry, double walk_clearance_m, double x,
+        double y);
+
+    /**
+     * @brief The walking distance from (@p from_x, @p from_y) to every cell, over the cells
+     *        compute() found walkable.
+     *
+     * @param from_x    Where the walks start, map frame, m.
+     * @param from_y    Where the walks start, map frame, m.
+     * @param distances Set to one distance per cell index, m; infinity where unreachable.
+     */
+    void walksFrom(double from_x, double from_y, std::vector<float>& distances) const;
+
+    /// Distance to the nearest occupied cell, m, CV_32F; empty before compute().
+    [[nodiscard]] const cv::Mat& clearance() const { return clearance_; }
+
+    /// Walking distance from the start per cell index, m; infinity where unreachable.
+    [[nodiscard]] const std::vector<float>& travel() const { return travel_; }
+
+    /// Walking distance from the start to cell @p index, m; infinity where unreachable.
+    [[nodiscard]] float travelTo(int index) const
+    {
+        return travel_[static_cast<std::size_t>(index)];
+    }
+
+    /// Whether cell @p index can be walked to from the start.
+    [[nodiscard]] bool reachable(int index) const { return std::isfinite(travelTo(index)); }
+
+    /**
+     * @brief Whether a robot may stand at (@p x, @p y): on the grid, @p min_clearance_m clear of
+     *        occupied cells and reachable from the start. False before compute().
+     */
+    [[nodiscard]] bool standable(double x, double y, double min_clearance_m) const;
+
+    /**
+     * @brief The reachable cell nearest @p centre with @p min_clearance_m: within @p search_cells
+     * of it along each axis, and at least @p stand_back_cells from it.
+     * @return Its cell index, or -1 when there is none.
+     */
+    [[nodiscard]] int nearestStandable(
+        const CellIndex& centre, int search_cells, int stand_back_cells,
+        double min_clearance_m) const;
+
+private:
+    GridGeometry       geometry_;
+    cv::Mat            clearance_;    // CV_32F, m
+    cv::Mat            traversable_;  // CV_8U
+    std::vector<float> travel_;
+};
+
+}  // namespace canopy
+
+#endif  // CANOPY__PLANNING__TRAVEL_FIELD_HPP_

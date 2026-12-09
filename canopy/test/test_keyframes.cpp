@@ -8,7 +8,7 @@
 #include <numbers>
 #include <vector>
 
-#include "canopy/keyframes.hpp"
+#include "canopy/frames/keyframes.hpp"
 
 namespace canopy
 {

@@ -8,7 +8,7 @@
 #include <array>
 #include <numbers>
 
-#include "canopy/second_look.hpp"
+#include "canopy/planning/second_look.hpp"
 
 namespace canopy
 {

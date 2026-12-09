@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <vector>
 
-#include "canopy/wall_layers.hpp"
+#include "canopy/map/wall_layers.hpp"
 
 namespace canopy
 {

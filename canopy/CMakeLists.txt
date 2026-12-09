@@ -21,20 +21,42 @@ find_package(yaml-cpp REQUIRED)
 
 # The algorithms, free of ROS so the unit tests run in milliseconds.
 add_library(canopy_core
-  src/approach_pose.cpp
-  src/coverage_map.cpp
-  src/grid.cpp
-  src/keyframes.cpp
-  src/object_map.cpp
-  src/object_search.cpp
-  src/room_segmentation.cpp
-  src/room_typing.cpp
-  src/second_look.cpp
-  src/stillness.cpp
-  src/viewpoint_planner.cpp
-  src/wall_layers.cpp
-  src/world_render.cpp
-  src/world_store.cpp
+  src/describe/describe_scheduler.cpp
+  src/frames/keyframes.cpp
+  src/frames/stillness.cpp
+  src/map/coverage_credit.cpp
+  src/map/coverage_map.cpp
+  src/map/grid.cpp
+  src/map/wall_layers.cpp
+  src/objects/object_cleanup.cpp
+  src/objects/object_footprints.cpp
+  src/objects/object_fusion.cpp
+  src/objects/object_history.cpp
+  src/objects/object_lifting.cpp
+  src/objects/object_map.cpp
+  src/objects/object_search.cpp
+  src/planning/approach_pose.cpp
+  src/planning/coverage_pass.cpp
+  src/planning/coverage_round.cpp
+  src/planning/frontier_pass.cpp
+  src/planning/pocket_looks.cpp
+  src/planning/second_look.cpp
+  src/planning/tour.cpp
+  src/planning/travel_field.cpp
+  src/planning/unknown_space.cpp
+  src/planning/view_prediction.cpp
+  src/planning/viewpoint_planner.cpp
+  src/rooms/room_matching.cpp
+  src/rooms/room_model.cpp
+  src/rooms/room_outlines.cpp
+  src/rooms/room_persistence.cpp
+  src/rooms/room_regions.cpp
+  src/rooms/room_segmentation.cpp
+  src/rooms/room_typing.cpp
+  src/store/world_load.cpp
+  src/store/world_render.cpp
+  src/store/world_save.cpp
+  src/store/world_store.cpp
 )
 canopy_target_defaults(canopy_core)
 target_link_libraries(canopy_core PUBLIC
@@ -44,7 +66,19 @@ target_link_libraries(canopy_core PUBLIC
   yaml-cpp
 )
 
-add_library(canopy_node src/world_model_node.cpp)
+add_library(canopy_node
+  src/node/detections.cpp
+  src/node/markers.cpp
+  src/node/parameters.cpp
+  src/node/persistence.cpp
+  src/node/publishing.cpp
+  src/node/rooms.cpp
+  src/node/sensing.cpp
+  src/node/services.cpp
+  src/node/structure.cpp
+  src/node/viewpoints.cpp
+  src/node/world_model_node.cpp
+)
 canopy_target_defaults(canopy_node)
 target_link_libraries(canopy_node PUBLIC
   canopy_core
@@ -61,7 +95,7 @@ target_link_libraries(canopy_node PUBLIC
   ${visualization_msgs_TARGETS}
 )
 
-add_executable(world_model src/world_model_main.cpp)
+add_executable(world_model src/node/world_model_main.cpp)
 canopy_target_defaults(world_model)
 target_link_libraries(world_model PUBLIC canopy_node)
 
@@ -97,8 +131,31 @@ if(BUILD_TESTING)
   target_compile_definitions(test_room_segmentation PRIVATE
     CANOPY_TEST_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/test/maps")
 
+  ament_add_gmock(test_object_cleanup test/test_object_cleanup.cpp TIMEOUT 120)
+  target_link_libraries(test_object_cleanup canopy_core)
+
+  ament_add_gmock(test_object_footprints test/test_object_footprints.cpp TIMEOUT 120)
+  target_link_libraries(test_object_footprints canopy_core)
+
+  ament_add_gmock(test_object_fusion test/test_object_fusion.cpp TIMEOUT 120)
+  target_link_libraries(test_object_fusion canopy_core)
+
+  ament_add_gmock(test_object_history test/test_object_history.cpp TIMEOUT 120)
+  target_link_libraries(test_object_history canopy_core)
+
   ament_add_gmock(test_object_map test/test_object_map.cpp TIMEOUT 120)
   target_link_libraries(test_object_map canopy_core)
+
+  ament_add_gmock(test_room_model test/test_room_model.cpp)
+  target_link_libraries(test_room_model canopy_core opencv_imgcodecs)
+  target_compile_definitions(test_room_model PRIVATE
+    CANOPY_TEST_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/test/maps")
+
+  ament_add_gmock(test_describe_scheduler test/test_describe_scheduler.cpp)
+  target_link_libraries(test_describe_scheduler canopy_core)
+
+  ament_add_gmock(test_unknown_space test/test_unknown_space.cpp)
+  target_link_libraries(test_unknown_space canopy_core)
 
   ament_add_gmock(test_object_search test/test_object_search.cpp)
   target_link_libraries(test_object_search canopy_core)
@@ -112,10 +169,37 @@ if(BUILD_TESTING)
   ament_add_gmock(test_second_look test/test_second_look.cpp)
   target_link_libraries(test_second_look canopy_core)
 
-  ament_add_gmock(test_world_parts test/test_world_parts.cpp)
-  target_link_libraries(test_world_parts canopy_core)
-  target_compile_definitions(test_world_parts PRIVATE
+  ament_add_gmock(test_approach_pose test/test_approach_pose.cpp)
+  target_link_libraries(test_approach_pose canopy_core)
+
+  ament_add_gmock(test_grid test/test_grid.cpp)
+  target_link_libraries(test_grid canopy_core)
+
+  ament_add_gmock(test_room_typing test/test_room_typing.cpp)
+  target_link_libraries(test_room_typing canopy_core)
+  target_compile_definitions(test_room_typing PRIVATE
     CANOPY_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config")
+
+  ament_add_gmock(test_stillness test/test_stillness.cpp)
+  target_link_libraries(test_stillness canopy_core)
+
+  ament_add_gmock(test_world_render test/test_world_render.cpp)
+  target_link_libraries(test_world_render canopy_core)
+
+  ament_add_gmock(test_world_store test/test_world_store.cpp)
+  target_link_libraries(test_world_store canopy_core)
+
+  ament_add_gmock(test_coverage_map test/test_coverage_map.cpp TIMEOUT 120)
+  target_link_libraries(test_coverage_map canopy_core)
+
+  ament_add_gmock(test_frontier_pass test/test_frontier_pass.cpp TIMEOUT 120)
+  target_link_libraries(test_frontier_pass canopy_core)
+
+  ament_add_gmock(test_pocket_looks test/test_pocket_looks.cpp TIMEOUT 120)
+  target_link_libraries(test_pocket_looks canopy_core)
+
+  ament_add_gmock(test_travel_field test/test_travel_field.cpp TIMEOUT 60)
+  target_link_libraries(test_travel_field canopy_core)
 
   ament_add_gmock(test_viewpoint_planner test/test_viewpoint_planner.cpp TIMEOUT 300)
   target_link_libraries(test_viewpoint_planner canopy_core)

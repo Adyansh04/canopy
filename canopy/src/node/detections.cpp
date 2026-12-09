@@ -1,0 +1,298 @@
+/**
+ * @file detections.cpp
+ * @brief Keyframes out to the detector, its masks into objects, and the crops and room views kept.
+ */
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+#include <utility>
+
+#include "canopy/node/detail/node_support.hpp"
+#include "canopy/node/world_model_node.hpp"
+
+namespace canopy
+{
+
+using detail::seconds;
+
+namespace
+{
+
+/// @p area of an rgb8 or bgr8 image as BGR, or empty for any other encoding.
+cv::Mat bgrArea(const sensor_msgs::msg::Image& image, cv::Rect area)
+{
+    area &= cv::Rect(0, 0, static_cast<int>(image.width), static_cast<int>(image.height));
+    if ((image.encoding != "rgb8" && image.encoding != "bgr8") || area.empty() ||
+        image.data.size() < static_cast<std::size_t>(image.step) * image.height)
+    {
+        return {};
+    }
+    // Copied row by row: the message is const, and the area is all that is kept.
+    cv::Mat out(area.height, area.width, CV_8UC3);
+    for (int row = 0; row < area.height; ++row)
+    {
+        std::memcpy(
+            out.ptr<std::uint8_t>(row),
+            image.data.data() + (static_cast<std::size_t>(area.y + row) * image.step) +
+                (static_cast<std::size_t>(area.x) * 3U),
+            static_cast<std::size_t>(area.width) * 3U);
+    }
+    if (image.encoding == "rgb8")
+    {
+        cv::cvtColor(out, out, cv::COLOR_RGB2BGR);
+    }
+    return out;
+}
+
+}  // namespace
+
+void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
+{
+    // A detector that died would pin its keyframes, depth and all, for good.
+    mask_tally_.dropped +=
+        static_cast<int>(eraseOlder(camera.keyframes, horizon, keyframe_max_age_s_));
+    while (!camera.pending_color.empty() &&
+           seconds(camera.pending_color.front()->header.stamp) <= horizon)
+    {
+        const auto color = camera.pending_color.front();
+        camera.pending_color.pop_front();
+        const double stamp = seconds(color->header.stamp);
+        if (!wasStill(stamp))
+        {
+            continue;
+        }
+        if (!viewStill(color->header.frame_id, stamp))
+        {
+            ++views_moving_;
+            continue;
+        }
+        const auto view   = mapFrom(color->header.frame_id, color->header.stamp);
+        const bool forced = camera.force_keyframe && atSecondLook(stamp);
+        if (!view || !isKeyframe(camera.recent_views, *view, stamp, keyframe_rule_, forced))
+        {
+            continue;
+        }
+        const auto depth = camera.depth_history.at(stamp);
+        const auto pose =
+            depth ? mapFrom(depth->header.frame_id, depth->header.stamp) : std::nullopt;
+        if (!pose)
+        {
+            continue;  // The next frame of this view is tried instead.
+        }
+        camera.keyframes.push_back({ .stamp_s         = stamp,
+                                     .color           = color,
+                                     .depth           = depth,
+                                     .map_from_camera = *pose,
+                                     .map_from_base = mapFrom(base_frame_, color->header.stamp) });
+        while (camera.keyframes.size() > keyframe_max_)
+        {
+            camera.keyframes.pop_front();
+            ++mask_tally_.dropped;
+        }
+        camera.force_keyframe = camera.force_keyframe && !forced;
+        camera.recent_views.push_back({ .pose = *view, .stamp_s = stamp });
+        if (camera.recent_views.size() > 16)
+        {
+            camera.recent_views.erase(camera.recent_views.begin());
+        }
+        ++keyframes_taken_;
+        camera.still_pub->publish(*color);
+    }
+}
+
+void WorldModelNode::onMasks(
+    CameraFeed& camera, const canopy_msgs::msg::InstanceMaskArray::ConstSharedPtr& masks)
+{
+    // Held like depth: a fast detector answers before its frame's transform, or the frame itself,
+    // has arrived here. Empty ones too: finding nothing is how an object that has gone is noticed.
+    camera.pending_masks.push_back(masks);
+    while (camera.pending_masks.size() > keyframe_max_)
+    {
+        camera.pending_masks.pop_front();
+        ++mask_tally_.dropped;
+    }
+}
+
+void WorldModelNode::integrateMasks(
+    CameraFeed& camera, const canopy_msgs::msg::InstanceMaskArray& masks)
+{
+    if (!camera.intrinsics)
+    {
+        return;
+    }
+    const double                            stamp = seconds(masks.header.stamp);
+    sensor_msgs::msg::Image::ConstSharedPtr depth;
+    sensor_msgs::msg::Image::ConstSharedPtr color;
+    std::optional<Eigen::Isometry3d>        pose;
+    std::optional<Eigen::Isometry3d>        base;
+    // A keyframe's masks use the depth and poses kept with it, however late they come back.
+    const auto keyframe = std::ranges::find_if(camera.keyframes, [stamp](const Keyframe& kept) {
+        return std::abs(kept.stamp_s - stamp) < 1e-4;
+    });
+    if (keyframe != camera.keyframes.end())
+    {
+        depth = keyframe->depth;
+        color = keyframe->color;
+        pose  = keyframe->map_from_camera;
+        base  = keyframe->map_from_base;
+        camera.keyframes.erase(keyframe);
+    }
+    else
+    {
+        if (!wasStill(stamp))
+        {
+            ++mask_tally_.moving;
+            return;  // Masks cut from a frame taken mid-turn would land the objects out of place.
+        }
+        depth = camera.depth_history.at(stamp);
+        if (depth == nullptr)
+        {
+            ++mask_tally_.no_depth;
+            return;
+        }
+        pose  = mapFrom(depth->header.frame_id, depth->header.stamp);
+        base  = mapFrom(base_frame_, masks.header.stamp);
+        color = camera.color_history.at(stamp);
+    }
+    const auto view = depthView(*depth);
+    if (!pose || !view || masks.image_width != depth->width || masks.image_height != depth->height)
+    {
+        ++mask_tally_.no_pose;
+        return;
+    }
+    ++mask_tally_.used;
+
+    std::vector<MaskInput> inputs;
+    inputs.reserve(masks.instances.size());
+    for (const auto& instance : masks.instances)
+    {
+        if (instance.data.size() !=
+            static_cast<std::size_t>(instance.roi.width) * instance.roi.height)
+        {
+            continue;
+        }
+        MaskInput input;
+        input.label     = instance.label;
+        input.score     = instance.score;
+        input.x         = static_cast<int>(instance.roi.x_offset);
+        input.y         = static_cast<int>(instance.roi.y_offset);
+        input.width     = static_cast<int>(instance.roi.width);
+        input.height    = static_cast<int>(instance.roi.height);
+        input.mask      = instance.data.data();
+        input.embedding = instance.embedding;
+        inputs.push_back(std::move(input));
+    }
+    const FrameInput               frame{ .stamp           = stamp,
+                                          .depth           = *view,
+                                          .intrinsics      = *camera.intrinsics,
+                                          .map_from_camera = *pose,
+                                          .base_from_map = base ? std::optional(base->inverse()) : std::nullopt };
+    const std::vector<MaskOutcome> outcomes = objects_.integrate(inputs, frame);
+    dirty_                                  = true;
+    for (const std::string& label : objects_.takeDropped())
+    {
+        RCLCPP_INFO(get_logger(), "dropped a '%s' nothing confirmed", label.c_str());
+    }
+
+    for (std::size_t slot = 0; slot < outcomes.size(); ++slot)
+    {
+        if (outcomes[slot].best_view && color != nullptr)
+        {
+            if (const MappedObject* object = objects_.find(outcomes[slot].object))
+            {
+                storeCrop(*object, *color, inputs[slot]);
+            }
+        }
+    }
+    coverage_.setSurfaces(objects_.surfaces());
+}
+
+void WorldModelNode::storeCrop(
+    const MappedObject& object, const sensor_msgs::msg::Image& color, const MaskInput& mask)
+{
+    // A sliver seen at the image edge is not worth describing: shown little, a small VLM
+    // invents something.
+    if (std::min(mask.width, mask.height) < describe_min_crop_)
+    {
+        return;
+    }
+    const int pad = std::max(8, std::max(mask.width, mask.height) / 8);
+    const cv::Rect area(mask.x - pad, mask.y - pad, mask.width + (2 * pad), mask.height + (2 * pad));
+    cv::Mat crop = bgrArea(color, area);
+    if (crop.empty())
+    {
+        return;
+    }
+    // The mask's own pixels on grey, the margin keeping the outline whole: the robot's arms hang
+    // into the camera's view, and a describer shown them names them instead.
+    const cv::Rect kept =
+        area & cv::Rect(0, 0, static_cast<int>(color.width), static_cast<int>(color.height));
+    for (int row = 0; row < crop.rows; ++row)
+    {
+        auto*     pixel = crop.ptr<cv::Vec3b>(row);
+        const int v     = kept.y + row - mask.y;
+        for (int col = 0; col < crop.cols; ++col)
+        {
+            const int u = kept.x + col - mask.x;
+            if (u < 0 || v < 0 || u >= mask.width || v >= mask.height ||
+                mask.mask[(static_cast<std::size_t>(v) * mask.width) + u] == 0)
+            {
+                pixel[col] = cv::Vec3b(128, 128, 128);
+            }
+        }
+    }
+    std::vector<std::uint8_t> jpeg;
+    cv::imencode(".jpg", crop, jpeg, { cv::IMWRITE_JPEG_QUALITY, 85 });
+    crops_[object.id] = std::move(jpeg);
+    if (!object.operator_named)
+    {
+        describe_scheduler_.redescribe(object.id);  // A better view is worth another description.
+    }
+}
+
+void WorldModelNode::storeRoomView()
+{
+    const auto  robot = robotPose();
+    const Room* room  = robot ? rooms_.byLabel(rooms_.labelAt(robot->x, robot->y)) : nullptr;
+    // The first camera listed that has colour: a room is typed from one view per stop.
+    sensor_msgs::msg::Image::ConstSharedPtr color;
+    for (const CameraFeed& camera : cameras_)
+    {
+        color = camera.color_history.atOrBefore(now().seconds());
+        if (color != nullptr)
+        {
+            break;
+        }
+    }
+    if (room == nullptr || color == nullptr)
+    {
+        return;
+    }
+    cv::Mat view = bgrArea(
+        *color,
+        cv::Rect(0, 0, static_cast<int>(color->width), static_cast<int>(color->height)));
+    if (view.empty())
+    {
+        return;
+    }
+    // Pixels past the describer's own limit would only cost memory and bandwidth.
+    const double scale =
+        static_cast<double>(describe_view_max_px_) / std::max(view.cols, view.rows);
+    if (scale < 1.0)
+    {
+        cv::resize(view, view, cv::Size(), scale, scale, cv::INTER_AREA);
+    }
+    std::vector<std::uint8_t> jpeg;
+    cv::imencode(".jpg", view, jpeg, { cv::IMWRITE_JPEG_QUALITY, 85 });
+    auto& views = room_views_[room->id];
+    views.push_back(std::move(jpeg));
+    while (static_cast<int>(views.size()) > describe_room_views_)
+    {
+        views.pop_front();
+    }
+}
+
+}  // namespace canopy

@@ -1,0 +1,263 @@
+/**
+ * @file parameters.cpp
+ * @brief The node's parameters: declared, checked, and read into the models and settings.
+ */
+
+#include <algorithm>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "canopy/node/world_model_node.hpp"
+
+namespace canopy
+{
+
+namespace
+{
+
+/// Declares @p name with @p value as its default and leaves the parameter's value in @p value.
+template <typename T>
+void declareInto(rclcpp::Node& node, const std::string& name, T& value)
+{
+    if constexpr (std::is_same_v<T, int>)
+    {
+        value = static_cast<int>(node.declare_parameter<int>(name, value));
+    }
+    else
+    {
+        value = node.declare_parameter<T>(name, value);
+    }
+}
+
+/// The coverage.* parameters: what counts as a good view of the floor, faces and surfaces.
+CoverageParams coverageParams(rclcpp::Node& node)
+{
+    CoverageParams coverage;
+    declareInto(node, "coverage.min_range", coverage.min_range);
+    declareInto(node, "coverage.good_range", coverage.good_range);
+    declareInto(node, "coverage.max_range", coverage.max_range);
+    declareInto(node, "coverage.well_seen", coverage.well_seen);
+    declareInto(node, "coverage.face_redraw_reach", coverage.face_redraw_reach);
+    declareInto(node, "coverage.pixel_stride", coverage.pixel_stride);
+    declareInto(node, "coverage.floor_incidence_limit", coverage.floor_incidence_limit);
+    declareInto(node, "coverage.face_incidence_limit", coverage.face_incidence_limit);
+    declareInto(node, "coverage.surface_incidence_limit", coverage.surface_incidence_limit);
+    return coverage;
+}
+
+/// The planner.* parameters: the robot's size and speed, and how viewpoints are chosen.
+PlannerParams plannerParams(rclcpp::Node& node)
+{
+    PlannerParams planner;
+    declareInto(node, "planner.robot_radius", planner.robot_radius);
+    declareInto(node, "planner.clearance_margin", planner.clearance_margin);
+    declareInto(node, "planner.frontier_clearance", planner.frontier_clearance);
+    declareInto(node, "planner.travel_margin", planner.travel_margin);
+    declareInto(node, "planner.candidate_spacing", planner.candidate_spacing);
+    declareInto(node, "planner.ray_count", planner.ray_count);
+    declareInto(node, "planner.heading_count", planner.heading_count);
+    declareInto(node, "planner.face_weight", planner.face_weight);
+    declareInto(node, "planner.surface_weight", planner.surface_weight);
+    declareInto(node, "planner.frontier_gap_close", planner.frontier_gap_close);
+    declareInto(node, "planner.blacklist_radius", planner.blacklist_radius);
+    declareInto(node, "planner.max_headings", planner.max_headings);
+    declareInto(node, "planner.min_heading_gain", planner.min_heading_gain);
+    declareInto(node, "planner.min_viewpoint_gain", planner.min_viewpoint_gain);
+    declareInto(node, "planner.min_viewpoint_rate", planner.min_viewpoint_rate);
+    declareInto(node, "planner.room_floor_goal", planner.room_floor_goal);
+    declareInto(node, "planner.room_face_goal", planner.room_face_goal);
+    declareInto(node, "planner.tour_size", planner.tour_size);
+    declareInto(node, "planner.pocket_min_area", planner.pocket_min_area);
+    declareInto(node, "planner.pocket_look_range", planner.pocket_look_range);
+    declareInto(node, "planner.pocket_min_edge", planner.pocket_min_edge);
+    declareInto(node, "planner.travel_speed", planner.travel_speed);
+    declareInto(node, "planner.turn_speed", planner.turn_speed);
+    declareInto(node, "planner.dwell_time", planner.dwell_time);
+    declareInto(node, "planner.goal_overhead", planner.goal_overhead);
+    declareInto(node, "planner.room_switch_factor", planner.room_switch_factor);
+    declareInto(node, "planner.max_candidates", planner.max_candidates);
+    declareInto(node, "planner.min_frontier_size", planner.min_frontier_size);
+    declareInto(node, "planner.frontier_stand_back", planner.frontier_stand_back);
+    declareInto(node, "planner.min_frontier_unknown", planner.min_frontier_unknown);
+    declareInto(node, "planner.frontier_seen_radius", planner.frontier_seen_radius);
+    declareInto(node, "planner.frontier_stall_visits", planner.frontier_stall_visits);
+    declareInto(node, "planner.min_frontier_growth", planner.min_frontier_growth);
+    declareInto(node, "planner.way_on_unknown", planner.way_on_unknown);
+    declareInto(node, "planner.way_on_distance", planner.way_on_distance);
+    declareInto(node, "planner.max_attempts", planner.max_attempts);
+    declareInto(node, "planner.max_room_failures", planner.max_room_failures);
+    declareInto(node, "planner.max_stuck_answers", planner.max_stuck_answers);
+    declareInto(node, "planner.max_failures_in_a_row", planner.max_failures_in_a_row);
+    return planner;
+}
+
+/**
+ * @brief The objects.* parameters that shape the object map.
+ * @throws std::invalid_argument When objects.self_box_m does not hold six values.
+ */
+ObjectMapParams objectMapParams(rclcpp::Node& node)
+{
+    ObjectMapParams objects;
+    declareInto(node, "objects.voxel", objects.voxel);
+    declareInto(node, "objects.max_depth", objects.max_depth);
+    // Six zeros (ROS parameters cannot hold an empty list) or any box without volume: no box.
+    const auto self_box = node.declare_parameter<std::vector<double>>(
+        "objects.self_box_m",
+        std::vector<double>(6, 0.0));
+    if (self_box.size() != 6)
+    {
+        throw std::invalid_argument(
+            "objects.self_box_m takes 6 values (min x y z, max x y z in the base frame), got " +
+            std::to_string(self_box.size()));
+    }
+    const Eigen::Vector3d self_min(self_box[0], self_box[1], self_box[2]);
+    const Eigen::Vector3d self_max(self_box[3], self_box[4], self_box[5]);
+    if ((self_max.array() > self_min.array()).all())
+    {
+        objects.self_box = Eigen::AlignedBox3d(self_min, self_max);
+    }
+    declareInto(node, "objects.min_score", objects.min_score);
+    declareInto(node, "objects.min_match", objects.min_match);
+    declareInto(node, "objects.position_tolerance", objects.position_tolerance);
+    declareInto(node, "objects.stale_after", objects.stale_after);
+    declareInto(node, "objects.remove_after", objects.remove_after);
+    declareInto(node, "objects.merge_gap", objects.merge_gap);
+    declareInto(node, "objects.support_merge_gap", objects.support_merge_gap);
+    declareInto(node, "objects.top_layer_share", objects.top_layer_share);
+    declareInto(node, "objects.top_clutter_height", objects.top_clutter_height);
+    declareInto(node, "objects.max_merged_extent", objects.max_merged_extent);
+    declareInto(node, "objects.min_observations", objects.min_observations);
+    declareInto(node, "objects.move_distance", objects.move_distance);
+    declareInto(node, "objects.relink_s", objects.relink_s);
+    declareInto(node, "objects.max_events", objects.max_events);
+    declareInto(node, "objects.confirm_s", objects.confirm_s);
+    declareInto(node, "objects.sighting_gap_s", objects.sighting_gap_s);
+    declareInto(node, "objects.kin_similarity", objects.kin_similarity);
+    declareInto(node, "objects.support_labels", objects.support_labels);
+    return objects;
+}
+
+}  // namespace
+
+void WorldModelNode::declareParameters()
+{
+    declareInto(*this, "map_frame", map_frame_);
+    declareInto(*this, "base_frame", base_frame_);
+    declareInto(*this, "world_dir", world_dir_);
+    declareInto(*this, "require_stillness", require_stillness_);
+    declareInto(*this, "still_linear", still_linear_);
+    declareInto(*this, "still_angular", still_angular_);
+    declareInto(*this, "settle_s", settle_s_);
+    declareInto(*this, "tf_wait_s", tf_wait_s_);
+    declareInto(*this, "resegment_period_s", resegment_period_s_);
+    declareInto(*this, "autosave_period_s", autosave_period_s_);
+    for (const auto& [name, period] : { std::pair{ "integrate_period_s", &integrate_period_s_ },
+                                        std::pair{ "publish_period_s", &publish_period_s_ },
+                                        std::pair{ "describe_period_s", &describe_period_s_ } })
+    {
+        declareInto(*this, name, *period);
+        if (!(*period > 0.0))
+        {
+            throw std::invalid_argument(
+                std::string(name) + " must be positive, got " + std::to_string(*period));
+        }
+    }
+    declareInto(*this, "describe", describe_);
+    DescribeParams describing;
+    declareInto(*this, "describe_after", describing.after);
+    declareInto(*this, "describe_retry_s", describing.retry_s);
+    declareInto(*this, "describe_min_crop", describe_min_crop_);
+    declareInto(*this, "describe_room_views", describe_room_views_);
+    declareInto(*this, "describe_view_max_px", describe_view_max_px_);
+    if (describe_view_max_px_ <= 0)
+    {
+        throw std::invalid_argument(
+            "describe_view_max_px must be positive, got " + std::to_string(describe_view_max_px_));
+    }
+    declareInto(*this, "describe_rooms_below", describing.rooms_below);
+    declareInto(*this, "describe_room_coverage", describing.room_coverage);
+    describe_scheduler_ = DescribeScheduler(describing);
+    declareInto(*this, "search.embedding_floor", search_.embedding_floor);
+    declareInto(*this, "search.embedding_span", search_.embedding_span);
+    declareInto(*this, "search.found_score", search_.found_score);
+    search_.everything_words = declare_parameter<std::vector<std::string>>(
+        "search.everything_words",
+        std::vector<std::string>{});
+    declareInto(*this, "structure.enabled", structure_enabled_);
+    declareInto(*this, "structure.dilate", structure_dilate_);
+    WallParams walls;
+    declareInto(*this, "structure.min_z", walls.min_z);
+    declareInto(*this, "structure.max_z", walls.max_z);
+    declareInto(*this, "structure.min_hits", walls.min_hits);
+    declareInto(*this, "structure.min_cells", walls.min_cells);
+    declareInto(*this, "structure.min_clear", walls.min_clear);
+    walls_ = WallLayers(walls);
+
+    coverage_ = CoverageMap(coverageParams(*this));
+    planner_  = ViewpointPlanner(plannerParams(*this));
+    declareInto(*this, "floor_plan.max_wall_gap", max_wall_gap_);
+    declareInto(*this, "floor_plan.max_furniture_depth", max_furniture_depth_);
+    declareInto(*this, "floor_plan.min_wall_run", min_wall_run_);
+    declareInto(*this, "floor_plan.max_wall_crack", max_wall_crack_);
+    objects_ = ObjectMap(objectMapParams(*this));
+    declareInto(*this, "objects.fit_reach", map_fit_params_.reach);
+    declareInto(*this, "objects.fit_max_growth", map_fit_params_.max_growth);
+    declareInto(*this, "objects.fit_min_share", map_fit_params_.min_share);
+    declareInto(*this, "objects.fit_max_stretch", map_fit_params_.max_stretch);
+    declareInto(*this, "objects.fit_edge_bleed", map_fit_params_.edge_bleed);
+    declareInto(*this, "objects.fit_wall_reach", map_fit_params_.wall_reach);
+    declareInto(*this, "objects.fit_adrift_free", map_fit_params_.adrift_free);
+    declareInto(*this, "objects.fit_min_adrift_share", map_fit_params_.min_adrift_share);
+    declareInto(*this, "objects.fit_min_depth", min_furniture_depth_);
+    declareInto(*this, "objects.second_look_reach", second_look_reach_);
+    declareInto(*this, "objects.second_look_same_spot_m", second_look_limits_.same_spot_m);
+    declareInto(*this, "objects.second_look_same_heading_rad", second_look_limits_.same_heading_rad);
+
+    declareInto(*this, "cleanup.floor_top", cleanup_params_.floor_top);
+    declareInto(*this, "cleanup.flat_labels", cleanup_params_.flat_labels);
+    declareInto(*this, "cleanup.floor_standing", cleanup_params_.floor_standing);
+    declareInto(*this, "cleanup.fragment_share", cleanup_params_.fragment_share);
+    declareInto(*this, "cleanup.fragment_ratio", cleanup_params_.fragment_ratio);
+
+    declareInto(*this, "rooms.min_persistence", segmentation_params_.min_persistence);
+    declareInto(*this, "rooms.min_peak", segmentation_params_.min_peak);
+    declareInto(*this, "rooms.max_doorway_width", segmentation_params_.max_doorway_width);
+    declareInto(*this, "rooms.max_pinch_ratio", segmentation_params_.max_pinch_ratio);
+    declareInto(*this, "rooms.min_room_area", segmentation_params_.min_room_area);
+    declareInto(*this, "rooms.split", segmentation_params_.split);
+
+    approach_params_.robot_radius = planner_.params().robot_radius;
+    declareInto(*this, "approach.standoff", approach_params_.standoff);
+    declareInto(*this, "approach.max_standoff", approach_params_.max_standoff);
+    declareInto(*this, "approach.margin", approach_params_.margin);
+    declareInto(*this, "approach.off_middle_weight", approach_params_.off_middle_weight);
+
+    const std::string types = declare_parameter<std::string>("room_types_file", "");
+    if (!types.empty())
+    {
+        try
+        {
+            room_types_ = RoomTypeTable::fromYaml(types);
+        }
+        catch (const std::exception& error)
+        {
+            RCLCPP_ERROR(
+                get_logger(),
+                "room types from '%s' failed: %s",
+                types.c_str(),
+                error.what());
+        }
+    }
+
+    declareInto(*this, "still_view_rad", still_view_rad_);
+    declareInto(*this, "keyframe.min_turn_rad", keyframe_rule_.min_turn_rad);
+    declareInto(*this, "keyframe.min_move_m", keyframe_rule_.min_move_m);
+    declareInto(*this, "keyframe.period_s", keyframe_rule_.period_s);
+    keyframe_max_ = static_cast<std::size_t>(std::max<std::int64_t>(
+        1,
+        declare_parameter<int>("keyframe.max", static_cast<int>(keyframe_max_))));
+    declareInto(*this, "keyframe.max_age_s", keyframe_max_age_s_);
+}
+
+}  // namespace canopy

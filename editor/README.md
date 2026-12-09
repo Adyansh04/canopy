@@ -7,7 +7,11 @@ package. How to use each part, with screenshots: [doc/guide.md](doc/guide.md).
 
 | File | Does |
 |---|---|
-| `canopy_editor.py` | Loads a world directory, applies edits with undo, saves them, and serves the page and a JSON API. |
+| `canopy_editor.py` | Serves the page and a JSON API over one world directory; the program to run. |
+| `world_edits.py` | Loads a world, applies edits with undo, and saves them. |
+| `world_suggestions.py` | What deserves a second look, by the rules canopy's `~/clean_up` applies. |
+| `world_files.py` | The world directory's files: the lock canopy shares, save stamps, the map, atomic writes. |
+| `world_geometry.py` | canopy's voxel keys, and the boxes and footprints edits refit. |
 | `static/` | The page: the map on a canvas, the selection panel, and the review and removed lists. |
 | `test_canopy_editor.py` | Unit tests against canopy's example world; no ROS. |
 | `doc/` | The guide and its screenshots. |

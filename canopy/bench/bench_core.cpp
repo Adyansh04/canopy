@@ -17,10 +17,11 @@
 #include <string>
 #include <vector>
 
-#include "canopy/coverage_map.hpp"
-#include "canopy/grid.hpp"
-#include "canopy/object_map.hpp"
-#include "canopy/room_segmentation.hpp"
+#include "canopy/map/coverage_map.hpp"
+#include "canopy/map/grid.hpp"
+#include "canopy/objects/object_map.hpp"
+#include "canopy/planning/viewpoint_planner.hpp"
+#include "canopy/rooms/room_segmentation.hpp"
 
 namespace canopy
 {
@@ -177,6 +178,45 @@ void fuseAFramesMasks(benchmark::State& state)
     }
 }
 BENCHMARK(fuseAFramesMasks)->Unit(benchmark::kMillisecond);
+
+/// The first coverage plan of an unseen apartment, from its most open spot: the heaviest call
+/// the planner answers.
+void planTheApartmentsCoverage(benchmark::State& state)
+{
+    const cv::Mat         cells    = apartment();
+    const GridGeometry    geometry = geometryOf(cells);
+    const Segmentation    rooms    = segmentRooms(cells, geometry, {});
+    const Eigen::Vector2d spot     = openestSpot(cells, geometry);
+    const Pose2D          robot{ spot.x(), spot.y(), 0.0 };
+    for (auto _ : state)
+    {
+        state.PauseTiming();
+        CoverageMap coverage;
+        coverage.setMap(cells, geometry);
+        ViewpointPlanner planner({}, CameraModel{});
+        state.ResumeTiming();
+        benchmark::DoNotOptimize(planner.nextCoverage(coverage, rooms.labels, robot));
+    }
+}
+BENCHMARK(planTheApartmentsCoverage)->Unit(benchmark::kMillisecond);
+
+/// The next frontier with the apartment's east half still unknown.
+void findAFrontier(benchmark::State& state)
+{
+    cv::Mat            cells    = apartment();
+    const GridGeometry geometry = geometryOf(cells);
+    cells(cv::Rect(cells.cols / 2, 0, cells.cols - (cells.cols / 2), cells.rows)).setTo(kUnknown);
+    const Eigen::Vector2d spot = openestSpot(cells, geometry);
+    const Pose2D          robot{ spot.x(), spot.y(), 0.0 };
+    for (auto _ : state)
+    {
+        state.PauseTiming();
+        ViewpointPlanner planner({}, CameraModel{});
+        state.ResumeTiming();
+        benchmark::DoNotOptimize(planner.nextFrontier(cells, geometry, robot));
+    }
+}
+BENCHMARK(findAFrontier)->Unit(benchmark::kMillisecond);
 
 }  // namespace
 }  // namespace canopy

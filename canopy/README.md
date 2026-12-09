@@ -186,14 +186,33 @@ with the standard library and Pillow, and nothing the robot does waits on them.
 
 `doc/` holds a flat a simulated Unitree G1 explored, and pictures of it.
 
+## Code layout
+
+The algorithms are plain C++ in the `canopy_core` library, one folder per module under
+`include/canopy/` and `src/`. The node wires them to topics, services and parameters.
+
+| Module | What it holds |
+|---|---|
+| `map` | The occupancy grid, the LiDAR's wall layers, camera coverage |
+| `rooms` | Room segmentation and typing, and each room's identity across re-segmentation |
+| `objects` | The object map (lifting, fusion, clean-up, history, footprints) and object search |
+| `frames` | Which camera frames are keyframes, and when the view is still |
+| `planning` | The viewpoint planner's passes, walking distances, frontiers and pockets, approach poses |
+| `store` | Saving, loading and drawing the world |
+| `describe` | Which room or object the describer is asked about next |
+| `node` | The ROS node, one source file per concern: parameters, camera frames, detections, walls, rooms, viewpoints, services, saving, state and markers |
+
+Headers in a module's `detail/` folder are canopy's own: they are not part of its API.
+
 ## Tests
 
-No simulator:
+No simulator. One gtest file per part of `canopy_core`, named after it (`test_frontier_pass`,
+`test_object_fusion`, `test_world_store`, ...), plus:
 
 - `test_room_segmentation`: hand-drawn plans and two saved maps (`test/maps`).
-- `test_viewpoint_planner`: a ray-cast camera covering two rooms and a corridor.
-- `test_object_map`, `test_object_search`, `test_wall_layers`, `test_keyframes`,
-  `test_second_look`, `test_world_parts`.
+- The planner's tests: a ray-cast camera covering two rooms and a corridor
+  (`test/planner_world.hpp`). The object map's: a camera rendering boxes in a room
+  (`test/object_scene.hpp`).
 - `test_world_edit`: the node resumes the example world, and the map editor changes it on disk.
   The node must refuse to save over that, take it with `~/reload`, and keep it.
 
