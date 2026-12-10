@@ -149,6 +149,11 @@ def main() -> None:
         rclpy.spin(node, MultiThreadedExecutor())
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
+    except Exception:
+        # SIGINT's handler can invalidate the context while the executor builds its wait set;
+        # the spin then ends in rclpy's RCLError, which is a shutdown, not a failure.
+        if rclpy.ok():
+            raise
     finally:
         node.close()
         node.destroy_node()
