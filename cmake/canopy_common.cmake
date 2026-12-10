@@ -77,7 +77,9 @@ function(_canopy_add_clang_tidy_test)
     NAME clang_tidy_check_${PROJECT_NAME}
     COMMAND ${RUN_CLANG_TIDY_EXECUTABLE} -p ${CMAKE_BINARY_DIR} -quiet -j 4
   )
-  set_tests_properties(clang_tidy_check_${PROJECT_NAME} PROPERTIES LABELS clang_tidy TIMEOUT 900)
+  # Four jobs keep memory in bounds; a 4-core CI runner then needs over 15 min for the node's
+  # rclcpp-heavy sources.
+  set_tests_properties(clang_tidy_check_${PROJECT_NAME} PROPERTIES LABELS clang_tidy TIMEOUT 1800)
 endfunction()
 
 function(_canopy_add_ruff_test)
