@@ -178,8 +178,8 @@ std::optional<canopy_msgs::msg::InstanceMask> MockDetector::maskFor(
         return std::nullopt;
     }
 
-    // Cropped to the hits: a loose region would put the geometry node's support ring on a
-    // neighbouring object instead of the table.
+    // Cropped to the hits: the ROI sets the mask's centrality and edge-clipping in the best-view
+    // score.
     std::vector<std::uint8_t> found(static_cast<std::size_t>(x1 - x0) * (y1 - y0), 0);
     std::uint32_t             hit_x0 = x1;
     std::uint32_t             hit_y0 = y1;

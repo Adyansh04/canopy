@@ -1,7 +1,7 @@
 # Every instance a detector found in one frame.
 
 # Stamp and frame of the source IMAGE, not the publish time: detection takes over a second, and
-# the geometry node pairs on this stamp to find the matching depth frame.
+# the world model pairs on this stamp to find the matching depth frame.
 std_msgs/Header header
 
 # Size of the image the ROIs index into, so a consumer can refuse a mismatched depth frame.

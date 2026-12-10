@@ -64,12 +64,12 @@ The [map editor](editor/doc/guide.md) is for checking that world by hand afterwa
 
 ![The map editor with the explored flat open](editor/doc/overview.png)
 
-Asked to go to an object, canopy picks where the robot should stand, 0.72 m off for the G1. That
-is square to one of the object's sides and near its middle where one is clear, and round a corner
-where walls or furniture hem every side in. Each blue dot is such a pose for an object of that
-world, with the robot starting at the star, and its arrow is the way the robot faces. The potted
-plant in the living room's corner (red cross) has none: the walls and furniture round it leave no
-spot with the G1's clearance.
+Asked to go to an object, canopy picks where the robot should stand, at the robot's standoff (0.72 m
+in the picture). That is square to one of the object's sides and near its middle where one is clear,
+and round a corner where walls or furniture hem every side in. Each blue dot is such a pose for an
+object of that world, with the robot starting at the star, and its arrow is the way the robot faces.
+The potted plant in the living room's corner (red cross) has none: the walls and furniture round it
+leave no spot with the robot's clearance.
 
 ![Where the robot stands to reach each object](canopy/doc/apartment_approach.png)
 
@@ -91,6 +91,14 @@ cd ~/ws/src/canopy
 ./servers/setup.sh                            # a uv virtualenv under ~/.local/share/canopy
 ./servers/start-vlm.sh start                  # optional: the offline describer
 ~/.local/share/canopy/.venv/bin/python servers/semantic_server.py
+```
+
+The tests need no robot, simulator or GPU, and CI (`.github/workflows/ci.yml`) runs them on every
+pull request:
+
+```bash
+cd ~/ws && colcon test --packages-select canopy_msgs canopy_perception canopy && colcon test-result
+cd ~/ws/src/canopy && python3 -m unittest servers/test_semantic_server.py editor/test_canopy_editor.py
 ```
 
 ## Running it on a robot

@@ -31,7 +31,7 @@ public:
         double min_spacing_s = 0.0);
 
     /// Stores a frame unless it comes within min_spacing_s of the newest held, then drops the
-    /// oldest past @p history_s behind it or past @p max_frames. Returns whether it was kept.
+    /// oldest past the history window behind it or past `max_frames`. Returns whether it was kept.
     bool push(sensor_msgs::msg::Image::ConstSharedPtr frame);
 
     /// The frame captured at @p stamp_s, or nullptr when none is within the tolerance.

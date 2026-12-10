@@ -27,7 +27,9 @@ start() {
         echo "${NAME} is already running"
         return
     fi
+    # Nothing to remove on a first start: the failure is expected.
     docker rm -f "${NAME}" >/dev/null 2>&1 || true
+    # compgen finds nothing without a cached model: the check below reports it.
     model=$(compgen -G "${HF_CACHE}/hub/models--unsloth--Qwen3.5-4B-GGUF/snapshots/*/${MODEL}" \
         | head -n 1 || true)
     if [ -z "${model}" ] || [ ! -e "$(dirname "${model}")/${MMPROJ}" ]; then

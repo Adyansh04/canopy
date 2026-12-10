@@ -12,6 +12,7 @@ import argparse
 import math
 import signal
 import sys
+from typing import NoReturn
 
 import rclpy
 import yaml
@@ -23,7 +24,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from canopy_msgs.msg import RoomArray
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -44,7 +45,7 @@ def main():
     coverage.write("t,room,floor,faces\n")
     rooms = {"rooms": []}
 
-    def sample():
+    def sample() -> None:
         try:
             tf = buffer.lookup_transform(args.map_frame, args.base_frame, Time())
         except TransformException:
@@ -55,7 +56,7 @@ def main():
         p = tf.transform.translation
         poses.write(f"{t:.2f},{p.x:.3f},{p.y:.3f},{yaw:.3f}\n")
 
-    def on_rooms(msg):
+    def on_rooms(msg: RoomArray) -> None:
         rooms["rooms"] = [
             {"id": r.id, "name": r.name, "outline": [[p.x, p.y] for p in r.outline.points]}
             for r in msg.rooms
@@ -64,7 +65,7 @@ def main():
         for r in msg.rooms:
             coverage.write(f"{now:.2f},{r.id},{r.floor_coverage:.3f},{r.face_coverage:.3f}\n")
 
-    def stop(*_):
+    def stop(*_: object) -> NoReturn:
         with open(f"{args.prefix}_rooms.yaml", "w") as handle:
             yaml.safe_dump(rooms, handle)
         poses.close()

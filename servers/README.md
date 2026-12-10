@@ -14,9 +14,11 @@ or CUDA. Not a ROS package (`COLCON_IGNORE`): canopy_perception's `detector` and
 | `semantic/describers.py` | The describer contract, the local VLM, the `none` fallback and the chain that falls through them. |
 | `semantic/gemini.py` | Gemini's REST API under per-model free-tier caps, shared by every process through a locked file. |
 | `semantic/server.py` | The request handlers, the backend registries and the ZMQ loop on the two ports. |
+| `semantic/weights.py` | Weights fetched on first use, from a pinned release, each checked against its SHA-256. |
 | `start-vlm.sh` | The local VLM behind the `openai` describer: Qwen3.5-4B in llama.cpp's server, in a container, on `127.0.0.1:8080`. |
-| `setup.sh` | A uv virtualenv with pinned torch and model libraries, the YOLOE weights, the Hugging Face downloads and the llama.cpp image. |
-| `test_semantic_server.py` | Unit tests with fake models: no GPU, no network, no weights. |
+| `setup.sh` | A uv virtualenv with pinned torch and model libraries, the Hugging Face downloads and the llama.cpp image. The YOLOE weights download on the first server start that uses them, each checked against its pinned SHA-256 (`semantic/weights.py`). |
+| `test_semantic_server.py` | Runs the unit tests in `tests/`, one module per part of the server, with fake models: no GPU, no network, no weights. |
+| `tests/` | The tests, and `fakes.py`: the fake clock, transport and answers they share. |
 
 ## Setup and running
 
@@ -59,7 +61,7 @@ Rate limits), so the server spreads its calls over several:
 | room | Gemini 3.8 Flash, 3.6 Flash, 3.5 Flash-Lite | 5, 20 for the Flash models |
 
 Objects go to Gemma first: it allows the most a day, and leaves the Flash-Lites to anything else
-on the same key, such as NervROS's chat. Rooms go to Gemini models only, since a room's type steers
+on the same key, such as an agent's chat. Rooms go to Gemini models only, since a room's type steers
 every search in it: a room none of them answers keeps the type its objects give.
 
 - Each model has its own caps, a little under Google's, counted in a file beside the key across

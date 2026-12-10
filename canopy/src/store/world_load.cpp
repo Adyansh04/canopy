@@ -1,0 +1,344 @@
+/**
+ * @file world_load.cpp
+ * @brief Reading a world back, refusing files that are damaged or do not fit.
+ */
+
+#include <yaml-cpp/yaml.h>
+
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+
+#include "canopy/objects/object_search.hpp"
+#include "canopy/store/detail/world_format.hpp"
+#include "canopy/store/world_store.hpp"
+
+namespace canopy
+{
+
+using detail::kCoverageVersion;
+using detail::kMagic;
+using detail::kVersion;
+
+namespace
+{
+
+/// More cells than any saved map holds (a 1 km square of 5 cm cells), so a damaged size is refused.
+constexpr std::int64_t kMaxCells = 400'000'000;
+
+/// Whether @p bytes more remain in @p in: a count read from a damaged file must not size an
+/// allocation.
+bool fits(std::istream& in, std::uint64_t bytes)
+{
+    const std::istream::pos_type here = in.tellg();
+    in.seekg(0, std::ios::end);
+    const std::istream::pos_type end = in.tellg();
+    in.seekg(here);
+    return here != std::istream::pos_type(-1) && end >= here &&
+           bytes <= static_cast<std::uint64_t>(end - here);
+}
+
+template <typename Layer>
+void getLayer(std::istream& in, Layer& layer, std::uint32_t cells)
+{
+    if (!fits(in, std::uint64_t{ cells } * sizeof(typename Layer::value_type)))
+    {
+        in.setstate(std::ios::failbit);
+        return;
+    }
+    layer.resize(cells);
+    in.read(
+        reinterpret_cast<char*>(layer.data()),
+        static_cast<std::streamsize>(layer.size() * sizeof(typename Layer::value_type)));
+}
+
+ObjectState stateOf(const std::string& name)
+{
+    if (name == "stale")
+    {
+        return ObjectState::kStale;
+    }
+    return name == "removed" ? ObjectState::kRemoved : ObjectState::kActive;
+}
+
+template <typename T>
+bool get(std::istream& in, T& value)
+{
+    in.read(reinterpret_cast<char*>(&value), sizeof(T));
+    return static_cast<bool>(in);
+}
+
+}  // namespace
+
+bool worldFits(
+    const WorldSnapshot& snapshot, const cv::Mat& cells, const GridGeometry& geometry,
+    double min_agreement)
+{
+    const GridGeometry& saved = snapshot.geometry;
+    if (saved.width != geometry.width || saved.height != geometry.height ||
+        std::abs(saved.resolution - geometry.resolution) > 1e-6 ||
+        std::abs(saved.origin_x - geometry.origin_x) > 0.01 ||
+        std::abs(saved.origin_y - geometry.origin_y) > 0.01 ||
+        snapshot.cells.size() != geometry.cellCount() || cells.empty())
+    {
+        return false;
+    }
+    const auto* now        = cells.ptr<std::uint8_t>(0);
+    const auto  agree_with = [&](const std::vector<std::uint8_t>& saved) {
+        std::size_t agree = 0;
+        for (std::size_t index = 0; index < saved.size(); ++index)
+        {
+            agree += static_cast<std::size_t>(saved[index] == now[index]);
+        }
+        return static_cast<double>(agree) >= min_agreement * static_cast<double>(saved.size());
+    };
+    return agree_with(snapshot.cells) ||
+           (snapshot.plan.size() == snapshot.cells.size() && agree_with(snapshot.plan));
+}
+
+std::optional<WorldSnapshot> readWorld(const std::string& directory, std::string& error)
+{
+    const std::filesystem::path root(directory);
+    WorldSnapshot               snapshot;
+    std::map<int, std::size_t>  slot_of;
+    try
+    {
+        const YAML::Node yaml = YAML::LoadFile((root / "world.yaml").string());
+        if (yaml["version"].as<std::uint32_t>(0) != kVersion)
+        {
+            error = "world.yaml has an unknown version";
+            return std::nullopt;
+        }
+        const YAML::Node grid        = yaml["grid"];
+        snapshot.geometry            = { grid["resolution"].as<double>(),
+                                         grid["origin_x"].as<double>(),
+                                         grid["origin_y"].as<double>(),
+                                         grid["width"].as<int>(),
+                                         grid["height"].as<int>() };
+        const GridGeometry& geometry = snapshot.geometry;
+        if (!std::isfinite(geometry.resolution) || geometry.resolution <= 0.0 ||
+            !std::isfinite(geometry.origin_x) || !std::isfinite(geometry.origin_y) ||
+            geometry.width <= 0 || geometry.height <= 0 ||
+            std::int64_t{ geometry.width } * geometry.height > kMaxCells)
+        {
+            error = "world.yaml has an impossible grid";
+            return std::nullopt;
+        }
+        snapshot.next_room   = yaml["next_room"].as<int>(1);
+        snapshot.next_object = yaml["next_object"].as<int>(1);
+        snapshot.voxel       = yaml["voxel"].as<double>(0.0);
+        for (const YAML::Node& room : yaml["rooms"])
+        {
+            RoomRecord record;
+            record.id              = room["id"].as<std::string>();
+            record.name            = room["name"].as<std::string>("");
+            record.type            = room["type"].as<std::string>("");
+            record.type_confidence = room["type_confidence"].as<double>(0.0);
+            record.type_source     = typeSourceFrom(room["type_source"].as<std::string>(""));
+            record.x               = room["x"].as<double>(0.0);
+            record.y               = room["y"].as<double>(0.0);
+            record.checked         = room["checked"].as<bool>(false);
+            for (const YAML::Node& point : room["outline"])
+            {
+                record.outline.emplace_back(point[0].as<double>(), point[1].as<double>());
+            }
+            snapshot.rooms.push_back(std::move(record));
+        }
+        for (const YAML::Node& node : yaml["objects"])
+        {
+            MappedObject object;
+            object.id = node["id"].as<int>();
+            for (const auto& vote : node["votes"])
+            {
+                object.votes[vote.first.as<std::string>()] = vote.second.as<float>();
+            }
+            object.name            = node["name"].as<std::string>("");
+            object.caption         = node["caption"].as<std::string>("");
+            object.observations    = node["observations"].as<int>(0);
+            object.first_seen      = node["first_seen"].as<double>(0.0);
+            object.last_seen       = node["last_seen"].as<double>(0.0);
+            object.misses          = node["misses"].as<int>(0);
+            object.top_seen        = node["top_seen"].as<bool>(false);
+            object.state           = stateOf(node["state"].as<std::string>("active"));
+            object.best_view_score = node["best_view_score"].as<double>(0.0);
+            object.operator_label  = node["operator_label"].as<std::string>("");
+            object.operator_named  = node["operator_named"].as<bool>(false);
+            object.removed_by      = node["removed_by"].as<std::string>("");
+            // Restored, the newest counted sighting is the last seen.
+            if (object.observations > 0)
+            {
+                object.sighting_stamps = { object.last_seen };
+            }
+            object.box_pinned = node["box_pinned"].as<bool>(false);
+            object.checked    = node["checked"].as<bool>(false);
+            if (object.box_pinned)
+            {
+                // Its saved box is the operator's, and restore() keeps it.
+                object.box_centre = { node["centre"][0].as<double>(),
+                                      node["centre"][1].as<double>() };
+                object.box_size   = { node["size"][0].as<double>(), node["size"][1].as<double>() };
+                object.box_yaw    = node["yaw"].as<double>(0.0);
+            }
+            slot_of[object.id] = snapshot.objects.size();
+            snapshot.objects.push_back(std::move(object));
+        }
+        for (const YAML::Node& node : yaml["events"])
+        {
+            const auto kind = kindNamed(node["kind"].as<std::string>(""));
+            if (!kind)
+            {
+                continue;  // A kind this build does not know, from a newer one.
+            }
+            snapshot.events.push_back(
+                { .stamp  = node["t"].as<double>(0.0),
+                  .id     = node["id"].as<int>(0),
+                  .kind   = *kind,
+                  .label  = node["label"].as<std::string>(""),
+                  .at     = { node["at"][0].as<double>(0.0), node["at"][1].as<double>(0.0) },
+                  .other  = node["other"].as<int>(0),
+                  .detail = node["detail"].as<std::string>("") });
+        }
+    }
+    catch (const YAML::Exception& exception)
+    {
+        error = std::string("world.yaml: ") + exception.what();
+        return std::nullopt;
+    }
+
+    std::ifstream objects(root / "objects.bin", std::ios::binary);
+    std::uint32_t magic   = 0;
+    std::uint32_t version = 0;
+    std::uint32_t count   = 0;
+    if (!get(objects, magic) || !get(objects, version) || !get(objects, count) || magic != kMagic ||
+        version != kVersion)
+    {
+        error = "objects.bin is missing or not a world file";
+        return std::nullopt;
+    }
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        std::int32_t  id         = 0;
+        std::uint32_t voxels     = 0;
+        std::uint32_t dimensions = 0;
+        std::int32_t  embedded   = 0;
+        if (!get(objects, id) || !get(objects, voxels))
+        {
+            error = "objects.bin is truncated";
+            return std::nullopt;
+        }
+        if (!fits(objects, std::uint64_t{ voxels } * sizeof(std::uint64_t)))
+        {
+            error = "objects.bin is truncated";
+            return std::nullopt;
+        }
+        std::vector<std::uint64_t> keys(voxels);
+        objects.read(
+            reinterpret_cast<char*>(keys.data()),
+            static_cast<std::streamsize>(voxels * sizeof(std::uint64_t)));
+        if (!get(objects, dimensions) || !get(objects, embedded))
+        {
+            error = "objects.bin is truncated";
+            return std::nullopt;
+        }
+        if (!fits(objects, std::uint64_t{ dimensions } * sizeof(float)))
+        {
+            error = "objects.bin is truncated";
+            return std::nullopt;
+        }
+        std::vector<float> embedding(dimensions);
+        objects.read(
+            reinterpret_cast<char*>(embedding.data()),
+            static_cast<std::streamsize>(dimensions * sizeof(float)));
+        if (!objects)
+        {
+            error = "objects.bin is truncated";
+            return std::nullopt;
+        }
+        const auto slot = slot_of.find(id);
+        if (slot == slot_of.end())
+        {
+            continue;
+        }
+        MappedObject& object   = snapshot.objects[slot->second];
+        object.voxels          = std::move(keys);
+        object.embedding       = std::move(embedding);
+        object.embedding_count = embedded;
+    }
+    // One named in world.yaml with nothing in objects.bin is nowhere, and never missed.
+    std::erase_if(snapshot.objects, [](const MappedObject& object) {
+        return object.voxels.empty();
+    });
+
+    std::ifstream coverage(root / "coverage.bin", std::ios::binary);
+    std::uint32_t cells = 0;
+    if (!get(coverage, magic) || !get(coverage, version) || !get(coverage, cells) ||
+        magic != kMagic || (version != 1 && version != kCoverageVersion))
+    {
+        error = "coverage.bin is missing or not a world file";
+        return std::nullopt;
+    }
+    if (version == 1)
+    {
+        std::vector<std::uint8_t> directions;
+        for (auto* layer : { &snapshot.cells,
+                             &snapshot.quality,
+                             &snapshot.surface_quality,
+                             &snapshot.flags,
+                             &directions })
+        {
+            getLayer(coverage, *layer, cells);
+        }
+    }
+    else
+    {
+        for (auto* layer : { &snapshot.cells,
+                             &snapshot.plan,
+                             &snapshot.quality,
+                             &snapshot.surface_quality,
+                             &snapshot.flags })
+        {
+            getLayer(coverage, *layer, cells);
+        }
+        getLayer(coverage, snapshot.structure_hits, cells);
+        getLayer(coverage, snapshot.band_clear, cells);
+    }
+    if (!coverage)
+    {
+        error = "coverage.bin is truncated";
+        return std::nullopt;
+    }
+    return snapshot;
+}
+
+std::optional<WorldSnapshot> loadWorld(const std::string& directory, std::string& error)
+{
+    // Callers run in service callbacks and at start-up: a damaged file comes back as an error.
+    try
+    {
+        return readWorld(directory, error);
+    }
+    catch (const std::exception& exception)
+    {
+        error = std::string("the world files: ") + exception.what();
+        return std::nullopt;
+    }
+}
+
+Crops loadCrops(const std::string& directory, const std::vector<int>& ids)
+{
+    Crops crops;
+    for (const int id : ids)
+    {
+        std::ifstream in(
+            std::filesystem::path(directory) / "crops" / (objectId(id) + ".jpg"),
+            std::ios::binary);
+        if (in)
+        {
+            crops[id].assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+    }
+    return crops;
+}
+
+}  // namespace canopy

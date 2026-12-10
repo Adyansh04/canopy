@@ -43,8 +43,8 @@
     max_image_age_s: 300.0
 
     # SAM 3.1's score is its match times the word's presence in the frame. On 202 renders of a
-    # six-room flat this list scored F1 0.68 at 0.6 (YOLOE 0.56 at best on it): 0.7 scores 0.70 but
-    # loses furniture, and the map's two-sightings rule already drops a stray detection.
+    # six-room test world this list scored F1 0.68 at 0.6 (YOLOE 0.56 at best on it): 0.7 scores
+    # 0.70 but loses furniture, and the map's two-sightings rule already drops a stray detection.
     box_threshold: 0.6
 
     # An image embedding per instance, for the world model's matching and text search.
@@ -81,8 +81,8 @@
       - trash can
       - lamp
       - bottle
-      # A bathroom's own: without them the room table cannot type one. On the flat, which has
-      # none, they added one stray in 202 frames, and 0.16 s a frame.
+      # A bathroom's own: without them the room table cannot type one. In a test world that
+      # has none, they added one stray in 202 frames, and 0.16 s a frame.
       - toilet
       - sink
       - bathtub

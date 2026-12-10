@@ -8,7 +8,7 @@
 #include <numbers>
 #include <vector>
 
-#include "canopy/keyframes.hpp"
+#include "canopy/frames/keyframes.hpp"
 
 namespace canopy
 {
@@ -57,7 +57,7 @@ TEST(Keyframes, ViewHeldOnlyWhenEveryPoseIsNearTheLast)
 
 TEST(Keyframes, NewViewOnFirstTurnMoveOrAge)
 {
-    const KeyframeRule          rule;  // 10 deg, 0.3 m, 5 s
+    const KeyframeRule          rule;  // 0.17 rad, 0.3 m, 5 s
     const Eigen::Isometry3d     level = camera(0, 0, 0);
     const std::vector<KeptView> kept{ { .pose = level, .stamp_s = 5.0 } };
     EXPECT_TRUE(isNewView({}, level, 5.0, rule));
@@ -71,7 +71,7 @@ TEST(Keyframes, NewViewOnFirstTurnMoveOrAge)
 
 TEST(Keyframes, DefaultPeriodKeepsAStandingRobotInsideACameraConsumersAge)
 {
-    // grove-g1 reads stills up to 12 s old.
+    // A consumer of the stills reads only recent ones.
     EXPECT_LE(KeyframeRule{}.period_s, 5.0);
 }
 

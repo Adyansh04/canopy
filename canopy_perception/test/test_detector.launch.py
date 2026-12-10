@@ -132,7 +132,7 @@ class TestDetector(unittest.TestCase):
         self.assertEqual(set(instance.data), {255})
 
     def test_03_the_stamp_is_a_frame_that_was_looked_at(self):
-        # The geometry node pairs masks with depth by this stamp, so it must be a frame's stamp,
+        # The world model pairs masks with depth by this stamp, so it must be a frame's stamp,
         # not the publish time.
         masks = self._await_mask(timeout_s=30.0)
 

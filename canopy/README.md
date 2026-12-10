@@ -13,14 +13,16 @@ It also plans where the robot should stand and look next, and answers "where is 
 
 ## How it works
 
-Everything below is plain C++ with no ROS in it (`src/`, `include/canopy/`), so each part is unit
-tested on its own. The node only wires it to topics and services.
+The parts below are plain C++ with no ROS in them (`src/`, `include/canopy/`), each unit tested on
+its own. The node keeps the state that ties them together over a run (rooms, describe requests,
+saving) and wires them to topics and services.
 
 ### Rooms (`room_segmentation`)
 
 - A room is a place where the free space is widest; two rooms meet where it narrows to a doorway.
 - Rooms are cut on a **walls-only** version of the map. Furniture is taken out first:
-  - anything the LiDAR sees over at wall height (1.4 to 2.2 m up) is furniture, not wall;
+  - anything the LiDAR sees over at wall height (1.4 to 2.2 m up) is furniture, not wall
+    (`wall_layers` counts the returns in that band and the rays that cross it empty);
   - so is any blob standing clear of the walls with nothing above it.
 - Corridors too narrow for a 2.4 m disc are split off as their own rooms.
 - A room keeps its id (`R3`) when SLAM redraws the map.
@@ -76,6 +78,14 @@ Along the way:
 - Furniture boxes snap to the outline the map shows under them, so an approach pose is computed
   from where the sofa really is. It stands square to a side, as near its middle as a short walk
   allows, and at a corner only when no side is clear (`approach.*` in `config/canopy.yaml`).
+
+### Finding things (`object_search`)
+
+- A query matches an object's id (`O12`), or its label or name in the room table's words: full
+  marks. A label or name holding the query, or held by it, scores less, the caption less again,
+  and a runner-up label by its share of the votes.
+- A query embedding scores by cosine (`search.embedding_*`); the better of the two counts.
+- A stale object scores half. A query of only words such as "all the objects" lists everything.
 
 ## Node: `canopy` (executable `world_model`)
 
@@ -176,15 +186,45 @@ with the standard library and Pillow, and nothing the robot does waits on them.
 
 `doc/` holds a flat a simulated Unitree G1 explored, and pictures of it.
 
+## Code layout
+
+The algorithms are plain C++ in the `canopy_core` library, one folder per module under
+`include/canopy/` and `src/`. The node wires them to topics, services and parameters.
+
+| Module | What it holds |
+|---|---|
+| `map` | The occupancy grid, the LiDAR's wall layers, camera coverage |
+| `rooms` | Room segmentation and typing, and each room's identity across re-segmentation |
+| `objects` | The object map (lifting, fusion, clean-up, history, footprints) and object search |
+| `frames` | Which camera frames are keyframes, and when the view is still |
+| `planning` | The viewpoint planner's passes, walking distances, frontiers and pockets, approach poses |
+| `store` | Saving, loading and drawing the world |
+| `describe` | Which room or object the describer is asked about next |
+| `node` | The ROS node, one source file per concern: parameters, camera frames, detections, walls, rooms, viewpoints, services, saving, state and markers |
+
+Headers in a module's `detail/` folder are canopy's own: they are not part of its API.
+
 ## Tests
 
-No simulator:
+No simulator. One gtest file per part of `canopy_core`, named after it (`test_frontier_pass`,
+`test_object_fusion`, `test_world_store`, ...), plus:
 
 - `test_room_segmentation`: hand-drawn plans and two saved maps (`test/maps`).
-- `test_viewpoint_planner`: a ray-cast camera covering two rooms and a corridor.
-- `test_object_map`, `test_world_parts`.
+- The planner's tests: a ray-cast camera covering two rooms and a corridor
+  (`test/planner_world.hpp`). The object map's: a camera rendering boxes in a room
+  (`test/object_scene.hpp`).
 - `test_world_edit`: the node resumes the example world, and the map editor changes it on disk.
   The node must refuse to save over that, take it with `~/reload`, and keep it.
+
+Timings and sanitizers, outside the normal build (`cmake/canopy_common.cmake`):
+
+```bash
+colcon build --packages-select canopy --build-base build_bench --install-base install_bench \
+  --cmake-args -DCANOPY_BENCHMARKS=ON
+build_bench/canopy/bench_canopy
+colcon build --packages-select canopy_perception canopy --build-base build_asan \
+  --install-base install_asan --cmake-args -DCANOPY_SANITIZE=address,undefined
+```
 
 The end-to-end run lives with a robot: grove-g1 explores its simulated flat and scores rooms,
 coverage and objects against ground truth.

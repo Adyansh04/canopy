@@ -9,7 +9,7 @@
 #include <opencv2/imgproc.hpp>
 #include <set>
 
-#include "canopy/room_segmentation.hpp"
+#include "canopy/rooms/room_segmentation.hpp"
 
 namespace canopy
 {
@@ -133,7 +133,7 @@ TEST(RoomSegmentation, FurnitureDoesNotSplitARoom)
 
 TEST(RoomSegmentation, ClearsFurnitureStandingClearOfTheWalls)
 {
-    // The apartment's TV corner: a TV cabinet against the wall and, clear of the walls, an
+    // A TV corner: a TV cabinet against the wall and, clear of the walls, an
     // armchair, a coffee table and a sofa, each an outline round an inside the LiDAR never saw.
     cv::Mat cells(cellsOf(8.2), cellsOf(8.2), CV_8UC1, cv::Scalar(kOccupied));
     fill(cells, 0.1, 0.1, 8.1, 8.1, kFree);
@@ -229,8 +229,8 @@ TEST(RoomSegmentation, SplitsTheFacilityIntoItsRoomsAndHub)
     }
     EXPECT_GE(result.regions.size(), 4U);
     EXPECT_LE(result.regions.size(), 6U);
-    // Two peaks die where three regions meet here. Pointing at each other instead of at the
-    // survivor, they left 596 more free cells in no room; the rest lie outside the building.
+    // Two peaks die where three regions meet here and must point at the survivor, or the floor
+    // draining into them is in no room; the 4454 cells left are outside the building.
     EXPECT_LE(cv::countNonZero((cells == kFree) & (result.labels == 0)), 4454);
 }
 
@@ -245,7 +245,7 @@ TEST(RoomSegmentation, FindsTheApartmentsRooms)
     geometry.origin_y         = -6.5;
     const Segmentation result = segmentRooms(cells, geometry, {});
 
-    // The middle of each room from worlds/apartment.truth.yaml, each in a region of its own.
+    // The middle of each room, each in a region of its own.
     const std::vector<cv::Point2d> middles{ { -1.0, 0.0 }, { 9.0, 0.0 },  { 6.0, 3.5 },
                                             { 12.0, 3.5 }, { 6.5, -3.5 }, { 12.5, -3.5 } };
     std::set<int>                  labels;

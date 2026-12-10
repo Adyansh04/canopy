@@ -3,8 +3,6 @@ project(canopy_perception)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/canopy_common.cmake)
 
-# --- dependencies ----------------------------------------------------------
-
 find_package(ament_cmake REQUIRED)
 find_package(ament_cmake_python REQUIRED)
 find_package(canopy_msgs REQUIRED)
@@ -13,8 +11,6 @@ find_package(sensor_msgs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(vision_msgs REQUIRED)
-
-# --- libraries -------------------------------------------------------------
 
 add_library(canopy_perception_core src/depth_history.cpp src/depth_image.cpp src/phrase.cpp)
 canopy_target_defaults(canopy_perception_core)
@@ -31,13 +27,9 @@ target_link_libraries(canopy_mock_detector_node PUBLIC
   ${vision_msgs_TARGETS}
 )
 
-# --- executables -----------------------------------------------------------
-
 add_executable(mock_detector src/mock_detector_main.cpp)
 canopy_target_defaults(mock_detector)
 target_link_libraries(mock_detector PUBLIC canopy_mock_detector_node)
-
-# --- install ---------------------------------------------------------------
 
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
@@ -54,8 +46,6 @@ install(PROGRAMS
   scripts/segmenter
   DESTINATION lib/${PROJECT_NAME})
 
-# --- tests -----------------------------------------------------------------
-
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
   ament_lint_auto_find_test_dependencies()
@@ -69,7 +59,7 @@ if(BUILD_TESTING)
 
   find_package(launch_testing_ament_cmake REQUIRED)
 
-  # Against a stub model server: needs neither a simulator nor a GPU.
+  # Against stubs of the model server or the segmentation service: no simulator or GPU.
   add_launch_test(test/test_detector.launch.py TARGET test_detector TIMEOUT 240)
   add_launch_test(test/test_segment_service.launch.py TARGET test_segment_service TIMEOUT 120)
   add_launch_test(test/test_segmenter.launch.py TARGET test_segmenter TIMEOUT 120)
@@ -86,8 +76,6 @@ if(BUILD_TESTING)
 
   canopy_add_lint_tests()
 endif()
-
-# --- export ----------------------------------------------------------------
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
 ament_export_include_directories(include)

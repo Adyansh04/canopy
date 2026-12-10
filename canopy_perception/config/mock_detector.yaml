@@ -2,7 +2,7 @@
 # publishes. Wildcard key: it runs under whatever name the detector it stands in for has.
 /**:
   ros__parameters:
-    # `phrases` comes from the launch file, which feeds the real detector too.
+    # `phrases` comes from the robot's launch file, which feeds the real detector too.
 
     # Seconds the masks lag the camera. Around 1.5 mimics the real detector downstream.
     mock_latency_s: 0.0

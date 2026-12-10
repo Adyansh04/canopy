@@ -13,8 +13,8 @@
     # models share one GPU and frames arrive 1.4 to 1.9 s old; a moving scene wants less.
     max_image_age_s: 2.5
 
-    # YOLOE's scores run lower than Grounding DINO's. On the renders and photos it was tried on,
-    # most detections under 0.3 had the wrong name or repeated another one.
+    # YOLOE's scores run low: on the renders and photos it was tried on, most detections under
+    # 0.3 had the wrong name or repeated another one.
     box_threshold: 0.30
 
     phrases:

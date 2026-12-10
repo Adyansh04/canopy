@@ -1,5 +1,7 @@
 """Gemini's REST API as a describer, under client-side caps on each model's free tier."""
 
+from __future__ import annotations
+
 import copy
 import fcntl
 import json
@@ -8,10 +10,18 @@ import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from .describers import Unavailable, http_post, jpeg_base64
 from .prompts import answer_schema, parse_answer, prompt_for
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+
+    import numpy as np
+
+    from .describers import Transport
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
 # Google's free tier per model, [a minute, a day], from AI Studio's rate-limit page (2026-09-27).
@@ -30,7 +40,7 @@ class Capped(Unavailable):
     """Held back by the client's own caps, before any request was sent."""
 
 
-def _next_pacific_day(now):
+def _next_pacific_day(now: float) -> float:
     day = datetime.fromtimestamp(now, PACIFIC).date() + timedelta(days=1)
     return datetime.combine(day, datetime.min.time(), PACIFIC).timestamp()
 
@@ -42,7 +52,12 @@ class GeminiLimiter:
     failed ones too, and the count is taken before the request is sent.
     """
 
-    def __init__(self, path, models, clock=time.time):
+    def __init__(
+        self,
+        path: str | Path,
+        models: Mapping[str, Mapping[str, Any]],
+        clock: Callable[[], float] = time.time,
+    ) -> None:
         self._path = Path(path).expanduser()
         self._caps = {}
         for model, caps in models.items():
@@ -53,11 +68,11 @@ class GeminiLimiter:
             )
         self._clock = clock
 
-    def acquire(self, model):
+    def acquire(self, model: str) -> None:
         """Counts one request to `model`, or raises Unavailable without counting it."""
         per_minute, per_day = self._caps[model]
 
-        def take(state, now):
+        def take(state: dict[str, Any], now: float) -> None:
             usage = state["models"].setdefault(
                 model, {"count": 0, "recent": [], "parked_until": 0.0}
             )
@@ -72,10 +87,10 @@ class GeminiLimiter:
 
         self._update(take)
 
-    def park(self, model, seconds=None):
+    def park(self, model: str, seconds: float | None = None) -> None:
         """No requests to `model` for `seconds`, or until the next Pacific day when None."""
 
-        def change(state, now):
+        def change(state: dict[str, Any], now: float) -> None:
             usage = state["models"].setdefault(
                 model, {"count": 0, "recent": [], "parked_until": 0.0}
             )
@@ -84,10 +99,10 @@ class GeminiLimiter:
 
         self._update(change)
 
-    def usage(self):
+    def usage(self) -> dict[str, Any]:
         return self._update(lambda state, now: copy.deepcopy(state))
 
-    def _update(self, change):
+    def _update(self, change: Callable[[dict[str, Any], float], Any]) -> Any:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         # A separate lock file, because the state file is replaced rather than rewritten.
         with open(self._path.with_name(self._path.name + ".lock"), "a") as lock:
@@ -101,7 +116,7 @@ class GeminiLimiter:
             os.replace(staging, self._path)
             return result
 
-    def _load(self, now):
+    def _load(self, now: float) -> dict[str, Any]:
         today = datetime.fromtimestamp(now, PACIFIC).date().isoformat()
         try:
             state = json.loads(self._path.read_text())
@@ -133,7 +148,7 @@ class GeminiLimiter:
         return {"day": today, "models": models}
 
 
-def _gemini_schema(schema):
+def _gemini_schema(schema: dict[str, Any]) -> dict[str, Any]:
     """JSON Schema to the OpenAPI subset that Gemini's responseSchema takes."""
     converted = {"type": schema["type"].upper()}
     if "enum" in schema:
@@ -146,7 +161,7 @@ def _gemini_schema(schema):
     return converted
 
 
-def _read_key(path):
+def _read_key(path: str | Path) -> str | None:
     """The key from a file holding it bare or as NAME=key; None when there is no file."""
     try:
         lines = Path(path).expanduser().read_text().splitlines()
@@ -159,9 +174,11 @@ def _read_key(path):
     return None
 
 
-def _retry_after(error):
-    """Seconds a quota refusal asks to wait, or None for the rest of the Pacific day: any refusal
-    that does not name only per-minute quotas, which is how the free tier was guarded before."""
+def _retry_after(error: dict[str, Any]) -> float | None:
+    """Seconds a quota refusal asks to wait, or None for the rest of the Pacific day.
+
+    None when the refusal does not name only per-minute quotas; 60 when it names them but no delay.
+    """
     try:
         details = error.get("details") or []
         quotas = [v.get("quotaId", "") for d in details for v in d.get("violations", [])]
@@ -181,14 +198,14 @@ class GeminiDescriber:
 
     def __init__(
         self,
-        routes,
-        models,
-        key_file,
-        limiter,
-        timeout_s=10.0,
-        min_attempt_s=2.0,
-        transport=http_post,
-    ):
+        routes: Mapping[str, Sequence[str]],
+        models: Mapping[str, Mapping[str, Any]],
+        key_file: str | Path,
+        limiter: GeminiLimiter,
+        timeout_s: float = 10.0,
+        min_attempt_s: float = 2.0,
+        transport: Transport = http_post,
+    ) -> None:
         for model in (model for route in routes.values() for model in route):
             if model not in models:
                 raise ValueError(f"{model} is routed to but has no caps in gemini.models")
@@ -201,7 +218,9 @@ class GeminiDescriber:
         self._min_attempt_s = float(min_attempt_s)
         self._transport = transport
 
-    def describe(self, task, images, context):
+    def describe(
+        self, task: str, images: Sequence[np.ndarray], context: dict[str, Any]
+    ) -> dict[str, Any]:
         if not self._key:
             raise Unavailable(f"no Gemini key in {self._key_file}")
         parts = [
@@ -227,7 +246,9 @@ class GeminiDescriber:
                     print(f"  {model}: {error}", file=sys.stderr, flush=True)
         raise Unavailable("; ".join(failures) or f"no model for the {task} task")
 
-    def _ask(self, model, task, parts, timeout):
+    def _ask(
+        self, model: str, task: str, parts: list[dict[str, Any]], timeout: float
+    ) -> dict[str, Any]:
         config = {
             "responseMimeType": "application/json",
             "responseSchema": _gemini_schema(answer_schema(task)),
@@ -274,5 +295,5 @@ class GeminiDescriber:
         answer["model"] = data.get("modelVersion", model)
         return answer
 
-    def _redact(self, text):
+    def _redact(self, text: str) -> str:
         return text.replace(self._key, "<key>") if self._key else text

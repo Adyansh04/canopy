@@ -4,15 +4,25 @@ REQ/REP with msgpack_numpy bodies. ReqClient is the transport; VisionClient name
 "endpoint", as servers/semantic_server.py and any server speaking its protocol expect.
 """
 
+from __future__ import annotations
+
 import array
+from typing import TYPE_CHECKING, Any
 
 import msgpack
 import msgpack_numpy as mnp
 import numpy as np
 import zmq
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
 
-def _decode(obj):
+    from sensor_msgs.msg import Image
+
+    from canopy_msgs.msg import InstanceMaskArray
+
+
+def _decode(obj: Any) -> Any:
     """msgpack_numpy's hook, minus object arrays: those are unpickled, which runs a peer's code."""
     if isinstance(obj, dict) and obj.get(b"nd") and obj.get(b"kind") == b"O":
         raise ValueError("object arrays are refused")
@@ -22,7 +32,7 @@ def _decode(obj):
 class ReqClient:
     """One REQ socket, rebuilt after a failed request: a timed-out REQ socket cannot send again."""
 
-    def __init__(self, address, timeout_ms, server_name):
+    def __init__(self, address: str, timeout_ms: int, server_name: str) -> None:
         self._address = address
         self._timeout_ms = timeout_ms
         self._server_name = server_name
@@ -30,7 +40,7 @@ class ReqClient:
         self._socket = None
         self._connect()
 
-    def _connect(self):
+    def _connect(self) -> None:
         if self._socket is not None:
             self._socket.close(linger=0)
         self._socket = self._context.socket(zmq.REQ)
@@ -38,7 +48,7 @@ class ReqClient:
         self._socket.setsockopt(zmq.SNDTIMEO, self._timeout_ms)
         self._socket.connect(self._address)
 
-    def _send(self, name, request):
+    def _send(self, name: str, request: dict[str, Any]) -> Any:
         try:
             self._socket.send(msgpack.packb(request, default=mnp.encode))
             reply = msgpack.unpackb(self._socket.recv(), object_hook=_decode, raw=False)
@@ -49,7 +59,7 @@ class ReqClient:
             raise RuntimeError(f"{self._server_name} refused {name}: {reply['error']}")
         return reply
 
-    def close(self):
+    def close(self) -> None:
         if self._socket is not None:
             self._socket.close(linger=0)
         self._context.term()
@@ -58,17 +68,17 @@ class ReqClient:
 class VisionClient(ReqClient):
     """The call is named by "endpoint", its body sits under "data"."""
 
-    def __init__(self, address, timeout_ms):
+    def __init__(self, address: str, timeout_ms: int) -> None:
         super().__init__(address, timeout_ms, "the model server")
 
-    def call(self, endpoint, data=None):
+    def call(self, endpoint: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
         request = {"endpoint": endpoint}
         if data is not None:
             request["data"] = data
         return self._send(endpoint, request)
 
 
-def image_to_array(msg):
+def image_to_array(msg: Image) -> np.ndarray:
     """An rgb8 or bgr8 Image as (H, W, 3) RGB uint8, without cv_bridge for one reshape."""
     if msg.encoding not in ("rgb8", "bgr8"):
         raise ValueError(f"expected rgb8 or bgr8, got {msg.encoding}")
@@ -77,7 +87,12 @@ def image_to_array(msg):
     return frame[:, :, ::-1] if msg.encoding == "bgr8" else frame
 
 
-def masks_from_reply(image, reply, names=None, warn=print):
+def masks_from_reply(
+    image: Image,
+    reply: Mapping[str, Any],
+    names: Mapping[str, str] | None = None,
+    warn: Callable[[str], object] = print,
+) -> InstanceMaskArray:
     """A server's segment reply as an InstanceMaskArray on the image's own header.
 
     `names` maps a phrase to the name to publish it under; an instance whose mask does not fit
@@ -87,7 +102,7 @@ def masks_from_reply(image, reply, names=None, warn=print):
 
     names = names or {}
     masks = InstanceMaskArray()
-    # The image's own header: the geometry node pairs on it to find the matching depth frame.
+    # The image's own header: the world model pairs on it to find the matching depth frame.
     masks.header = image.header
     masks.image_width = image.width
     masks.image_height = image.height

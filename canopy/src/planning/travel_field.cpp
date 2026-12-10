@@ -1,0 +1,185 @@
+/**
+ * @file travel_field.cpp
+ * @brief Clearance and walking distances over an occupancy grid.
+ */
+
+#include "canopy/planning/travel_field.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <numbers>
+#include <opencv2/imgproc.hpp>
+#include <queue>
+#include <utility>
+
+namespace canopy
+{
+
+namespace
+{
+
+constexpr float kUnreachable = std::numeric_limits<float>::infinity();
+
+}  // namespace
+
+void TravelField::compute(
+    const cv::Mat& cells, const GridGeometry& geometry, double walk_clearance_m, double x, double y)
+{
+    geometry_ = geometry;
+    // Clearance from what is known to be solid. Unknown space is not a wall: counted as one, no
+    // pose near a frontier would ever be standable while SLAM is still growing the map.
+    const cv::Mat not_occupied = cells != kOccupied;
+    cv::distanceTransform(not_occupied, clearance_, cv::DIST_L2, cv::DIST_MASK_PRECISE);
+    clearance_ *= geometry.resolution;
+    // Nav2 inflates every cell within the robot's radius to lethal, centre to centre; the margin in
+    // walk_clearance_m keeps a doorway exactly twice that wide from being a path here and a wall
+    // there.
+    traversable_ = (clearance_ >= walk_clearance_m) & (cells == kFree);
+    walksFrom(x, y, travel_);
+}
+
+void TravelField::walksFrom(double from_x, double from_y, std::vector<float>& distances) const
+{
+    const GridGeometry& geometry = geometry_;
+    distances.assign(geometry.cellCount(), kUnreachable);
+    const CellIndex start = geometry.toCell(from_x, from_y);
+    if (!geometry.contains(start))
+    {
+        return;
+    }
+
+    using Entry = std::pair<float, int>;
+    std::priority_queue<Entry, std::vector<Entry>, std::greater<>> queue;
+    const auto passable = [this](int x, int y) { return traversable_.at<std::uint8_t>(y, x) != 0; };
+
+    const auto straight = static_cast<float>(geometry.resolution);
+    const auto diagonal = static_cast<float>(geometry.resolution * std::numbers::sqrt2);
+
+    // Standing a little too close to furniture still has to count as somewhere: seed from the
+    // passable cells a metre's walk away, over any cell not an obstacle, never through a wall.
+    const int          reach = geometry.cellsFor(1.0);
+    const int          side  = (2 * reach) + 1;
+    std::vector<float> walked(static_cast<std::size_t>(side) * side, kUnreachable);
+    const auto         local = [&](int x, int y) {
+        return (static_cast<std::size_t>(y - start.y + reach) * static_cast<std::size_t>(side)) +
+               static_cast<std::size_t>(x - start.x + reach);
+    };
+    const auto open = [this](int x, int y) { return clearance_.at<float>(y, x) > 0.0F; };
+    std::priority_queue<Entry, std::vector<Entry>, std::greater<>> near;
+    walked[local(start.x, start.y)] = 0.0F;
+    near.emplace(0.0F, geometry.index(start));
+    while (!near.empty())
+    {
+        const auto [cost, index] = near.top();
+        near.pop();
+        const int x = index % geometry.width;
+        const int y = index / geometry.width;
+        if (cost > walked[local(x, y)])
+        {
+            continue;
+        }
+        if (passable(x, y) && cost < distances[static_cast<std::size_t>(index)])
+        {
+            distances[static_cast<std::size_t>(index)] = cost;
+            queue.emplace(cost, index);
+        }
+        for (int dy = -1; dy <= 1; ++dy)
+        {
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                const int nx = x + dx;
+                const int ny = y + dy;
+                if ((dx == 0 && dy == 0) || std::abs(nx - start.x) > reach ||
+                    std::abs(ny - start.y) > reach || !geometry.contains(nx, ny) || !open(nx, ny) ||
+                    (dx != 0 && dy != 0 && (!open(nx, y) || !open(x, ny))))
+                {
+                    continue;
+                }
+                const float next = cost + ((dx != 0 && dy != 0) ? diagonal : straight);
+                if (next <= 1.0F && next < walked[local(nx, ny)])
+                {
+                    walked[local(nx, ny)] = next;
+                    near.emplace(next, geometry.index(nx, ny));
+                }
+            }
+        }
+    }
+    while (!queue.empty())
+    {
+        const auto [cost, index] = queue.top();
+        queue.pop();
+        if (cost > distances[static_cast<std::size_t>(index)])
+        {
+            continue;
+        }
+        const int x = index % geometry.width;
+        const int y = index / geometry.width;
+        for (int dy = -1; dy <= 1; ++dy)
+        {
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                if ((dx == 0 && dy == 0) || !geometry.contains(x + dx, y + dy) ||
+                    !passable(x + dx, y + dy))
+                {
+                    continue;
+                }
+                // No corner cutting between two blocked cells.
+                if (dx != 0 && dy != 0 && (!passable(x + dx, y) || !passable(x, y + dy)))
+                {
+                    continue;
+                }
+                const int   next = geometry.index(x + dx, y + dy);
+                const float step = (dx != 0 && dy != 0) ? diagonal : straight;
+                if (cost + step < distances[static_cast<std::size_t>(next)])
+                {
+                    distances[static_cast<std::size_t>(next)] = cost + step;
+                    queue.emplace(cost + step, next);
+                }
+            }
+        }
+    }
+}
+
+bool TravelField::standable(double x, double y, double min_clearance_m) const
+{
+    const CellIndex at = geometry_.toCell(x, y);
+    return !clearance_.empty() && geometry_.contains(at) &&
+           clearance_.at<float>(at.y, at.x) >= min_clearance_m &&
+           std::isfinite(travel_[static_cast<std::size_t>(geometry_.index(at))]);
+}
+
+int TravelField::nearestStandable(
+    const CellIndex& centre, int search_cells, int stand_back_cells, double min_clearance_m) const
+{
+    const GridGeometry& geometry   = geometry_;
+    int                 goal       = -1;
+    double              goal_error = 0.0;
+    for (int dy = -search_cells; dy <= search_cells; ++dy)
+    {
+        for (int dx = -search_cells; dx <= search_cells; ++dx)
+        {
+            const int x = centre.x + dx;
+            const int y = centre.y + dy;
+            if (!geometry.contains(x, y) || clearance_.at<float>(y, x) < min_clearance_m ||
+                (dx * dx) + (dy * dy) < stand_back_cells * stand_back_cells)
+            {
+                continue;
+            }
+            const int index = geometry.index(x, y);
+            if (!reachable(index))
+            {
+                continue;
+            }
+            const double error = std::hypot(dx, dy);
+            if (goal < 0 || error < goal_error)
+            {
+                goal       = index;
+                goal_error = error;
+            }
+        }
+    }
+    return goal;
+}
+
+}  // namespace canopy

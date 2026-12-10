@@ -8,6 +8,7 @@ Skipped where sam3_inference_msgs is not built, as in a workspace without sam3_i
 import unittest
 
 import launch_testing
+import launch_testing.markers
 import pytest
 import rclpy
 from launch import LaunchDescription
@@ -70,6 +71,11 @@ def generate_test_description():
             )
         )
     return LaunchDescription([*actions, launch_testing.actions.ReadyToTest()])
+
+
+if SegmentObjects is None:
+    # Nothing is launched: keep the launch up until the skipped tests have reported.
+    launch_testing.markers.keep_alive(generate_test_description)
 
 
 def _segment(label, score, x, y, w, h):
@@ -164,6 +170,7 @@ class TestDetectorService(unittest.TestCase):
 
 
 @launch_testing.post_shutdown_test()
+@unittest.skipIf(SegmentObjects is None, "sam3_inference_msgs is not built")
 class TestShutdown(unittest.TestCase):
     def test_processes_exit_cleanly(self, proc_info):
         launch_testing.asserts.assertExitCodes(proc_info, allowable_exit_codes=[0, -2, -15])

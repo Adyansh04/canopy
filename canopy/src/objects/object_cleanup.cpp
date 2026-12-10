@@ -1,0 +1,264 @@
+/**
+ * @file object_cleanup.cpp
+ * @brief Merging duplicates, pruning glimpses that never came back, and the clean-up pass.
+ */
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <format>
+#include <limits>
+
+#include "canopy/objects/detail/object_support.hpp"
+#include "canopy/objects/object_map.hpp"
+
+namespace canopy
+{
+
+using detail::thinned;
+using detail::touching;
+
+namespace
+{
+
+/// Whether the smaller footprint's centre lies within the larger, whatever their heights: a bed's
+/// legs seen alone sit under it, too low to touch it.
+bool nested(const MappedObject& a, const MappedObject& b)
+{
+    const bool            a_smaller = a.box_size.prod() <= b.box_size.prod();
+    const MappedObject&   inner     = a_smaller ? a : b;
+    const MappedObject&   outer     = a_smaller ? b : a;
+    const Eigen::Vector2d offset    = inner.box_centre - outer.box_centre;
+    const double          c         = std::cos(outer.box_yaw);
+    const double          s         = std::sin(outer.box_yaw);
+    return std::abs((offset.x() * c) + (offset.y() * s)) <= 0.5 * outer.box_size.x() &&
+           std::abs((offset.y() * c) - (offset.x() * s)) <= 0.5 * outer.box_size.y();
+}
+
+/// Longest side of the axis-aligned box around both footprints.
+double jointExtent(const MappedObject& a, const MappedObject& b)
+{
+    Eigen::Vector2d low  = Eigen::Vector2d::Constant(std::numeric_limits<double>::infinity());
+    Eigen::Vector2d high = -low;
+    for (const MappedObject* object : { &a, &b })
+    {
+        for (const Eigen::Vector2d& corner : corners(object->box()))
+        {
+            low  = low.cwiseMin(corner);
+            high = high.cwiseMax(corner);
+        }
+    }
+    return (high - low).maxCoeff();
+}
+
+}  // namespace
+
+void ObjectMap::mergeInto(MappedObject& keep, MappedObject& drop) const
+{
+    keep.top_seen = keep.top_seen || drop.top_seen;
+    for (const auto& [label, weight] : drop.votes)
+    {
+        keep.votes[label] += weight;
+    }
+    if (!drop.embedding.empty() && drop.embedding.size() == keep.embedding.size())
+    {
+        const auto a    = static_cast<float>(keep.embedding_count);
+        const auto b    = static_cast<float>(drop.embedding_count);
+        double     norm = 0.0;
+        for (std::size_t i = 0; i < keep.embedding.size(); ++i)
+        {
+            keep.embedding[i] = ((keep.embedding[i] * a) + (drop.embedding[i] * b)) / (a + b);
+            norm += static_cast<double>(keep.embedding[i]) * keep.embedding[i];
+        }
+        const auto scale = static_cast<float>(1.0 / std::max(std::sqrt(norm), 1e-9));
+        for (float& value : keep.embedding)
+        {
+            value *= scale;
+        }
+        keep.embedding_count += drop.embedding_count;
+    }
+    else if (keep.embedding.empty())
+    {
+        keep.embedding       = drop.embedding;
+        keep.embedding_count = drop.embedding_count;
+    }
+    std::vector<std::uint64_t> merged;
+    std::set_union(
+        keep.voxels.begin(),
+        keep.voxels.end(),
+        drop.voxels.begin(),
+        drop.voxels.end(),
+        std::back_inserter(merged));
+    keep.voxels = thinned(merged, static_cast<std::size_t>(params_.max_voxels));
+    // Two fragments of one instant, one per camera, are still one sighting.
+    const bool one_instant = keep.last_seen - keep.first_seen < params_.sighting_gap_s &&
+                             drop.last_seen - drop.first_seen < params_.sighting_gap_s &&
+                             std::abs(keep.first_seen - drop.first_seen) < params_.sighting_gap_s;
+    keep.observations += one_instant ? 0 : drop.observations;
+    for (const double stamp : drop.sighting_stamps)
+    {
+        recordSighting(keep.sighting_stamps, stamp);
+    }
+    keep.first_seen      = std::min(keep.first_seen, drop.first_seen);
+    keep.last_seen       = std::max(keep.last_seen, drop.last_seen);
+    keep.best_view_score = std::max(keep.best_view_score, drop.best_view_score);
+    // What an operator said about either survives the merge.
+    if (keep.name.empty() || (drop.operator_named && !keep.operator_named))
+    {
+        keep.name           = drop.name;
+        keep.caption        = drop.caption;
+        keep.operator_named = drop.operator_named;
+    }
+    if (keep.operator_label.empty())
+    {
+        keep.operator_label = drop.operator_label;
+    }
+    keep.checked = keep.checked || drop.checked;
+    refreshShape(keep);
+}
+
+int ObjectMap::mergeDuplicates()
+{
+    int merged = 0;
+    for (std::size_t i = 0; i < objects_.size(); ++i)
+    {
+        for (std::size_t j = i + 1; j < objects_.size(); ++j)
+        {
+            MappedObject& a = objects_[i];
+            MappedObject& b = objects_[j];
+            // Two objects an operator labelled were told apart on purpose, as a split leaves them.
+            if (a.state == ObjectState::kRemoved || b.state == ObjectState::kRemoved ||
+                (!a.operator_label.empty() && !b.operator_label.empty()))
+            {
+                continue;
+            }
+            const bool same = a.label() == b.label();
+            if (!same && !(similarity(a.embedding, b.embedding) >= params_.kin_similarity))
+            {
+                continue;
+            }
+            const bool overlapping =
+                (a.centroid - b.centroid).norm() <= params_.merge_distance &&
+                std::max(overlap(a.voxels, b.voxels), overlap(b.voxels, a.voxels)) >=
+                    params_.merge_overlap;
+            // Parts of one object share no voxels: two sides of a table touch, and a table's legs
+            // and the ends either side of a chair stand apart, however far their centres.
+            const bool parts =
+                same && (touching(a, b, params_.merge_gap) || nested(a, b) ||
+                         (isSupport(a.label()) && touching(a, b, params_.support_merge_gap) &&
+                          jointExtent(a, b) <= params_.max_merged_extent));
+            if (!overlapping && !parts)
+            {
+                continue;
+            }
+            // The one an operator worked on keeps its id, else the better established.
+            const bool          keep_a = a.touchedByOperator() != b.touchedByOperator() ?
+                                             a.touchedByOperator() :
+                                             a.observations >= b.observations;
+            const MappedObject& gone   = keep_a ? b : a;
+            if (noted_.erase(gone.id) > 0)
+            {
+                record({ .stamp  = std::max(a.last_seen, b.last_seen),
+                         .id     = gone.id,
+                         .kind   = ObjectEvent::Kind::kMerged,
+                         .label  = gone.label(),
+                         .at     = gone.box_centre,
+                         .other  = (keep_a ? a : b).id,
+                         .detail = {} });
+            }
+            mergeInto(keep_a ? a : b, keep_a ? b : a);
+            objects_.erase(objects_.begin() + static_cast<std::ptrdiff_t>(keep_a ? j : i));
+            ++merged;
+            j = i;  // Restart the inner scan: `a` changed, or `i` now holds another object.
+        }
+    }
+    return merged;
+}
+
+int ObjectMap::pruneUnconfirmed(double now)
+{
+    const auto before = objects_.size();
+    std::erase_if(objects_, [&](const MappedObject& object) {
+        const bool drop = object.observations < params_.min_observations &&
+                          now - object.first_seen > params_.confirm_s;
+        if (drop)
+        {
+            dropped_.push_back(object.label());
+        }
+        return drop;
+    });
+    return static_cast<int>(before - objects_.size());
+}
+
+std::vector<std::string> ObjectMap::cleanUp(const CleanupParams& params)
+{
+    const auto weight = [](const MappedObject& object) {
+        double sum = 0.0;
+        for (const auto& [label, votes] : object.votes)
+        {
+            sum += votes;
+        }
+        return sum;
+    };
+    const auto live = [](const MappedObject& object) {
+        return object.state != ObjectState::kRemoved;
+    };
+    std::map<int, std::string> why;
+    for (const MappedObject& object : objects_)
+    {
+        if (!live(object) || object.touchedByOperator())
+        {
+            continue;
+        }
+        std::string name = object.name;
+        std::ranges::transform(name, name.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        const bool flat =
+            std::ranges::find(params.flat_labels, object.label()) != params.flat_labels.end();
+        if (object.z_max < params.floor_top && (!flat || name.ends_with("floor")))
+        {
+            why[object.id] = "the floor";
+        }
+    }
+    // Two things standing on the floor cannot fill one space: the far weaker one is a piece of the
+    // other. Anything higher may rest on or in it, as a mug on a table or a book in a shelf.
+    for (const MappedObject& inner : objects_)
+    {
+        if (!live(inner) || inner.touchedByOperator() || why.contains(inner.id) ||
+            inner.z_min > params.floor_standing)
+        {
+            continue;
+        }
+        for (const MappedObject& outer : objects_)
+        {
+            const double reach = 0.5 * (inner.box_size.norm() + outer.box_size.norm());
+            if (&outer == &inner || !live(outer) || why.contains(outer.id) ||
+                outer.z_min > params.floor_standing ||
+                weight(inner) * params.fragment_ratio > weight(outer) ||
+                (inner.box_centre - outer.box_centre).norm() > reach)
+            {
+                continue;
+            }
+            if (overlap(inner.voxels, outer.voxels) >= params.fragment_share)
+            {
+                why[inner.id] = std::format("inside O{}", outer.id);
+                break;
+            }
+        }
+    }
+    std::vector<std::string> removed;
+    for (MappedObject& object : objects_)
+    {
+        if (const auto found = why.find(object.id); found != why.end())
+        {
+            object.state      = ObjectState::kRemoved;
+            object.removed_by = "clean-up: " + found->second;
+            removed.push_back(std::format("{} {} ({})", object.id, object.label(), found->second));
+        }
+    }
+    relateSupports();
+    return removed;
+}
+
+}  // namespace canopy

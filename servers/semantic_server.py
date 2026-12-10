@@ -3,14 +3,15 @@
 
 The robot's image carries no torch or CUDA, so its nodes reach the models over ZMQ.
 canopy_perception's detector and describer are the clients. `phrases` is the detector's
-vocabulary: SAM 3.1 takes about 0.45 s a frame and 40 ms a phrase on a laptop RTX 4080, so its
-lists stay short, while YOLOE scores a whole list against every region in one pass.
+vocabulary. A segmentation service such as SAM 3.1 (`sam3_inference`) is paid per phrase, so its
+list stays short, while YOLOE scores a whole list against every region in one pass.
 
 Each backend is chosen by a flag or by --config, and the replies name no model-specific fields:
 
-  --detector   sam3.1    SAM 3.1's image detector with the request's phrases (default)
-               yoloe     YOLOE-26 prompted with the request's phrases
+  --detector   yoloe     YOLOE-26 prompted with the request's phrases (default)
                yoloe-pf  YOLOE-26 prompt-free: its built-in vocabulary; phrases are ignored
+               none      no detector: masks come from a segmentation service, and the server
+                         only embeds
   --embedder   siglip2   SigLIP 2 image and text embeddings (default), or none
   --describer  gemini    Gemini REST API, free tier: each task's models in turn, each under its
                          own caps a minute and a day (DEFAULTS["gemini"])
@@ -33,7 +34,7 @@ Models:
 
     ./servers/semantic_server.py
     ./servers/semantic_server.py --describer openai          # offline, after start-vlm.sh start
-    ./servers/semantic_server.py --config semantic.yaml --set sam3.1.batch=8
+    ./servers/semantic_server.py --config semantic.yaml --set yoloe.imgsz=800
     ./servers/semantic_server.py --self-test frame.png --describe-test
 
 Run servers/setup.sh first. --config takes a YAML file shaped like DEFAULTS in
@@ -60,9 +61,12 @@ describe is answered on port + 1 (5562), everything else on port (5561), ping on
 call waits seconds on the network and must not hold up a segment request behind it.
 """
 
+from __future__ import annotations
+
 import argparse
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -70,8 +74,11 @@ from semantic.config import VENV_HINT, VOCABULARY, load_config
 from semantic.describers import padded_crop
 from semantic.server import DESCRIBERS, DETECTORS, EMBEDDERS, build_server, serve
 
+if TYPE_CHECKING:
+    from semantic.server import SemanticServer
 
-def _load_phrases(value):
+
+def _load_phrases(value: str) -> list[str]:
     """Comma-separated phrases, or the phrases of a detector parameter file."""
     if value.endswith((".yaml", ".yml")):
         import yaml
@@ -85,7 +92,7 @@ def _load_phrases(value):
     return [phrase.strip() for phrase in value.split(",") if phrase.strip()]
 
 
-def self_test(server, args):
+def self_test(server: SemanticServer, args: argparse.Namespace) -> int:
     """Runs segment (and describe) over image files and prints what came back, without a socket."""
     import torch
     from PIL import Image
@@ -145,7 +152,7 @@ def self_test(server, args):
     return 0
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", help="YAML file shaped like DEFAULTS")
     parser.add_argument(

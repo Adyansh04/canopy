@@ -1,0 +1,130 @@
+#ifndef CANOPY__ROOMS__ROOM_MODEL_HPP_
+#define CANOPY__ROOMS__ROOM_MODEL_HPP_
+
+/**
+ * @file room_model.hpp
+ * @brief The map's rooms kept across re-segmentation: their ids, names and types, and which room
+ *        each cell is in.
+ */
+
+#include <Eigen/Core>
+#include <opencv2/core.hpp>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "canopy/map/grid.hpp"
+#include "canopy/rooms/room_segmentation.hpp"
+#include "canopy/rooms/room_typing.hpp"
+
+namespace canopy
+{
+
+class ObjectMap;
+
+/// A room as canopy keeps it: what it is called and typed as, and its region on the current map.
+struct Room
+{
+    std::string id;                     ///< "R3"; stays with the room as the map grows.
+    std::string name;                   ///< "room C", or an operator's name.
+    std::string type;                   ///< A room type of the table, or empty.
+    double      type_confidence = 0.0;  ///< How sure whatever typed it was, 0 to 1.
+    TypeSource  type_source     = TypeSource::kNone;
+    bool        checked         = false;  ///< An operator reviewed it in a map editor.
+    Region      region;                   ///< Its region in the latest segmentation.
+};
+
+/// What survives about a room; its geometry is re-segmented from the map on load.
+struct RoomRecord
+{
+    std::string id;    ///< "R3".
+    std::string name;  ///< "room C", or an operator's name.
+    std::string type;
+    double      type_confidence = 0.0;
+    TypeSource  type_source     = TypeSource::kNone;
+    double      x               = 0.0;  ///< A point inside the room, to find it again, m.
+    double      y               = 0.0;
+    bool        checked         = false;  ///< An operator reviewed it; carried for tools.
+    /// Its outline when saved, map frame, for tools: loading re-segments the map instead.
+    std::vector<Eigen::Vector2d> outline;
+};
+
+/**
+ * @class RoomModel
+ * @brief The rooms of the map and the room label of every cell, kept across re-segmentation.
+ * @details A region that continues one of the previous segmentation's keeps that room's id, name
+ * and type; a new region gets the next id and an alias people can say ("room D").
+ */
+class RoomModel
+{
+public:
+    /**
+     * @brief Segments the walls-only map into rooms, carrying each room over to the region that
+     *        continues it.
+     *
+     * @param walls_only CV_8U Cell values with the furniture taken out.
+     * @param geometry   Placement of @p walls_only.
+     * @param params     Segmentation thresholds.
+     */
+    void resegment(
+        const cv::Mat& walls_only, const GridGeometry& geometry,
+        const RoomSegmentationParams& params);
+
+    /// Carries the room labels onto a grown or shifted grid, nearest cell.
+    void resample(const GridGeometry& geometry);
+
+    /// Ids handed to new rooms start at @p next_room or later, so none repeats a saved one.
+    void reserveIds(int next_room);
+
+    /// Takes the names and types saved with a world onto the rooms that now contain their points.
+    void applyRecords(const std::vector<RoomRecord>& records);
+
+    /// The rooms as saved: names, types and a point inside each.
+    [[nodiscard]] std::vector<RoomRecord> records() const;
+
+    /**
+     * @brief Types the rooms from the confirmed objects in them, where those settle it.
+     *
+     * @param objects The object map.
+     * @param table   Room types and their objects; an empty table types nothing.
+     * @param settled Confidence from which the objects' type replaces a describer's.
+     * @return Whether any room's type or confidence changed.
+     */
+    bool typeFromObjects(const ObjectMap& objects, const RoomTypeTable& table, double settled);
+
+    /**
+     * @brief Takes a describer's type for a room, unless an operator typed it.
+     * @return Whether the room's type changed; "other" and an empty type change nothing.
+     */
+    bool takeDescription(std::string_view id, std::string_view type, double confidence);
+
+    /// The room label of the cell at (@p x, @p y), or of the nearest room within 1.5 m; 0 for none.
+    [[nodiscard]] int labelAt(double x, double y) const;
+
+    /// The room with region label @p label, or nullptr.
+    [[nodiscard]] const Room* byLabel(int label) const;
+
+    /// The room whose id, name or type is @p text, whatever its case, or nullptr.
+    [[nodiscard]] const Room* byText(std::string_view text) const;
+
+    /// A point inside @p room: its centroid, or its first cell when a bent room leaves it outside.
+    [[nodiscard]] Eigen::Vector2d pointIn(const Room& room) const;
+
+    [[nodiscard]] const std::vector<Room>& rooms() const { return rooms_; }
+
+    /// CV_32S room labels on the latest map, 0 outside every room; empty before the first.
+    [[nodiscard]] const cv::Mat& labels() const { return labels_; }
+
+    /// The number the next new room's id takes.
+    [[nodiscard]] int nextRoom() const { return next_room_; }
+
+private:
+    std::vector<Room> rooms_;  // rooms_[i] has region label i + 1.
+    cv::Mat           labels_;
+    GridGeometry      geometry_;
+    int               next_room_ = 1;
+};
+
+}  // namespace canopy
+
+#endif  // CANOPY__ROOMS__ROOM_MODEL_HPP_

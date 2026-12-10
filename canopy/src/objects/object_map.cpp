@@ -1,0 +1,309 @@
+/**
+ * @file object_map.cpp
+ * @brief The object map's core: an object's label and shape, supports, lookup and restore.
+ */
+
+#include "canopy/objects/object_map.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <opencv2/imgproc.hpp>
+#include <utility>
+
+#include "canopy/objects/detail/object_support.hpp"
+
+namespace canopy
+{
+
+using detail::kKeyMask;
+using detail::kKeyOffset;
+using detail::thinned;
+using detail::touching;
+using detail::trimmedRange;
+
+std::string MappedObject::label() const
+{
+    if (!operator_label.empty())
+    {
+        return operator_label;
+    }
+    const auto best =
+        std::max_element(votes.begin(), votes.end(), [](const auto& a, const auto& b) {
+            return a.second < b.second;
+        });
+    return best == votes.end() ? std::string{} : best->first;
+}
+
+float MappedObject::confidence() const
+{
+    if (!operator_label.empty())
+    {
+        return 1.0F;
+    }
+    float total = 0.0F;
+    float best  = 0.0F;
+    for (const auto& [label, weight] : votes)
+    {
+        total += weight;
+        best = std::max(best, weight);
+    }
+    return total > 0.0F ? best / total : 0.0F;
+}
+
+ObjectMap::ObjectMap(ObjectMapParams params)
+  : params_(std::move(params))
+{}
+
+std::uint64_t ObjectMap::keyOf(const Eigen::Vector3d& point) const
+{
+    const auto axis = [this](double value) {
+        const auto cell = static_cast<std::int64_t>(std::floor(value / params_.voxel)) + kKeyOffset;
+        return static_cast<std::uint64_t>(std::clamp<std::int64_t>(cell, 0, kKeyMask));
+    };
+    return (axis(point.x()) << 42U) | (axis(point.y()) << 21U) | axis(point.z());
+}
+
+Eigen::Vector3d ObjectMap::centreOf(std::uint64_t key) const
+{
+    const auto axis = [this](std::uint64_t bits) {
+        return (static_cast<double>(static_cast<std::int64_t>(bits & kKeyMask) - kKeyOffset) + 0.5) *
+               params_.voxel;
+    };
+    return { axis(key >> 42U), axis(key >> 21U), axis(key) };
+}
+
+void ObjectMap::setFrame(double yaw)
+{
+    frame_yaw_ = yaw;
+    for (MappedObject& object : objects_)
+    {
+        refreshShape(object);
+    }
+}
+
+void ObjectMap::refreshShape(MappedObject& object) const
+{
+    if (object.voxels.empty())
+    {
+        return;
+    }
+    const std::vector<std::uint64_t> sample = thinned(object.voxels, 5000);
+    std::vector<cv::Point2f>         footprint;
+    footprint.reserve(sample.size());
+    Eigen::Vector3d sum   = Eigen::Vector3d::Zero();
+    double          z_min = std::numeric_limits<double>::max();
+    double          z_max = std::numeric_limits<double>::lowest();
+    for (const std::uint64_t key : sample)
+    {
+        const Eigen::Vector3d centre = centreOf(key);
+        sum += centre;
+        z_min = std::min(z_min, centre.z());
+        z_max = std::max(z_max, centre.z());
+        footprint.emplace_back(static_cast<float>(centre.x()), static_cast<float>(centre.y()));
+    }
+    object.centroid = sum / static_cast<double>(sample.size());
+    object.z_min    = z_min - (0.5 * params_.voxel);
+    object.z_max    = z_max + (0.5 * params_.voxel);
+    // A mug's edge the table's mask took in stands above the table: its top is the highest layer
+    // with a good share of the voxels of the densest one in the band clutter stands in. A shelf's
+    // front face fills every layer alike, so its top stays its highest voxel.
+    std::vector<int> layers(
+        static_cast<std::size_t>(std::lround((z_max - z_min) / params_.voxel)) + 1,
+        0);
+    for (const std::uint64_t key : sample)
+    {
+        ++layers[static_cast<std::size_t>(std::lround((centreOf(key).z() - z_min) / params_.voxel))];
+    }
+    const auto band =
+        static_cast<std::size_t>(std::lround(params_.top_clutter_height / params_.voxel));
+    const auto lowest = layers.size() - 1 - std::min(band, layers.size() - 1);
+    const int  densest =
+        *std::max_element(layers.begin() + static_cast<std::ptrdiff_t>(lowest), layers.end());
+    std::size_t top = layers.size() - 1;
+    while (top > lowest && layers[top] < params_.top_layer_share * densest)
+    {
+        --top;
+    }
+    object.top = z_min + (static_cast<double>(top) + 0.5) * params_.voxel;
+    if (object.box_pinned)
+    {
+        return;
+    }
+
+    // Along the walls unless the tightest box is much smaller: a partial or round footprint
+    // fits the walls as well as any angle, and must not turn diagonal for a sliver.
+    const auto fit = [&](double yaw) {
+        const double        c = std::cos(yaw);
+        const double        s = std::sin(yaw);
+        std::vector<double> along;
+        std::vector<double> across;
+        along.reserve(footprint.size());
+        across.reserve(footprint.size());
+        for (const cv::Point2f& point : footprint)
+        {
+            along.push_back((point.x * c) + (point.y * s));
+            across.push_back((point.y * c) - (point.x * s));
+        }
+        // Order statistics, so a few stray voxels do not stretch the box.
+        const auto trim =
+            static_cast<std::size_t>(params_.box_trim * static_cast<double>(footprint.size()));
+        const auto [along_low, along_high]   = trimmedRange(along, trim);
+        const auto [across_low, across_high] = trimmedRange(across, trim);
+        const double mid_along               = 0.5 * (along_low + along_high);
+        const double mid_across              = 0.5 * (across_low + across_high);
+        object.box_yaw                       = yaw;
+        object.box_centre                    = { (mid_along * c) - (mid_across * s),
+                                                 (mid_along * s) + (mid_across * c) };
+        object.box_size                      = { along_high - along_low + params_.voxel,
+                                                 across_high - across_low + params_.voxel };
+    };
+    fit(frame_yaw_);
+    const cv::RotatedRect tightest = cv::minAreaRect(footprint);
+    const double          tightest_area =
+        (tightest.size.width + params_.voxel) * (tightest.size.height + params_.voxel);
+    if (tightest_area < params_.turned_area_ratio * object.box_size.x() * object.box_size.y())
+    {
+        fit(tightest.angle * std::numbers::pi / 180.0);
+    }
+}
+
+std::vector<const MappedObject*> ObjectMap::glimpses() const
+{
+    std::vector<const MappedObject*> out;
+    for (const MappedObject& object : objects_)
+    {
+        if (object.state == ObjectState::kRemoved || confirmed(object))
+        {
+            continue;
+        }
+        const bool piece = std::ranges::any_of(objects_, [&](const MappedObject& other) {
+            return other.state != ObjectState::kRemoved && confirmed(other) &&
+                   other.label() == object.label() &&
+                   touching(object, other, params_.position_tolerance);
+        });
+        if (!piece)
+        {
+            out.push_back(&object);
+        }
+    }
+    return out;
+}
+
+void ObjectMap::relateSupports()
+{
+    for (MappedObject& object : objects_)
+    {
+        object.support         = 0;
+        double       best_top  = -1.0;
+        const double footprint = object.box_size.x() * object.box_size.y();
+        for (const MappedObject& under : objects_)
+        {
+            if (under.id == object.id || under.state == ObjectState::kRemoved ||
+                !isSupport(under.label()) || under.box_size.x() * under.box_size.y() <= footprint)
+            {
+                continue;
+            }
+            if (object.z_min < under.top - params_.support_below ||
+                object.z_min > under.top + params_.support_above)
+            {
+                continue;
+            }
+            const Eigen::Vector2d offset      = object.box_centre - under.box_centre;
+            const double          c           = std::cos(under.box_yaw);
+            const double          s           = std::sin(under.box_yaw);
+            const double          side_margin = params_.support_margin;
+            if (std::abs((c * offset.x()) + (s * offset.y())) >
+                    (0.5 * under.box_size.x()) + side_margin ||
+                std::abs((-s * offset.x()) + (c * offset.y())) >
+                    (0.5 * under.box_size.y()) + side_margin)
+            {
+                continue;
+            }
+            if (under.top > best_top)
+            {
+                best_top       = under.top;
+                object.support = under.id;
+            }
+        }
+    }
+}
+
+bool ObjectMap::isSupport(const std::string& label) const
+{
+    return std::find(params_.support_labels.begin(), params_.support_labels.end(), label) !=
+           params_.support_labels.end();
+}
+
+std::vector<Surface> ObjectMap::surfaces() const
+{
+    std::vector<Surface> out;
+    for (const MappedObject& object : objects_)
+    {
+        // A top no view has taken in is where a camera stopped looking, not a surface.
+        if (object.state == ObjectState::kRemoved || !isSupport(object.label()) ||
+            object.height() < 0.2 || !object.top_seen)
+        {
+            continue;
+        }
+        Surface surface;
+        surface.id     = object.id;
+        surface.height = object.top;
+        for (const Eigen::Vector2d& corner : corners(object.box()))
+        {
+            surface.footprint.emplace_back(corner.x(), corner.y());
+        }
+        out.push_back(std::move(surface));
+    }
+    return out;
+}
+
+MappedObject* ObjectMap::find(int id)
+{
+    const auto found = std::find_if(objects_.begin(), objects_.end(), [id](const MappedObject& o) {
+        return o.id == id;
+    });
+    return found == objects_.end() ? nullptr : &*found;
+}
+
+const MappedObject* ObjectMap::find(int id) const
+{
+    const auto found = std::find_if(objects_.begin(), objects_.end(), [id](const MappedObject& o) {
+        return o.id == id;
+    });
+    return found == objects_.end() ? nullptr : &*found;
+}
+
+void ObjectMap::restore(std::vector<MappedObject> objects, int next_id)
+{
+    objects_ = std::move(objects);
+    next_id_ = std::max(next_id, 1);
+    for (MappedObject& object : objects_)
+    {
+        next_id_ = std::max(next_id_, object.id + 1);
+        std::sort(object.voxels.begin(), object.voxels.end());
+        refreshShape(object);
+    }
+    // What rests on what is not saved: re-derived here, as integrate() would on the next frame.
+    relateSupports();
+    // The history goes on from the objects as restored: nothing has happened to them yet.
+    noted_.clear();
+    for (const MappedObject& object : objects_)
+    {
+        if (confirmed(object))
+        {
+            noted_.emplace(object.id, Noted{ object.state, object.box_centre });
+        }
+    }
+}
+
+void ObjectMap::restoreEvents(std::vector<ObjectEvent> events)
+{
+    events_.assign(std::make_move_iterator(events.begin()), std::make_move_iterator(events.end()));
+    while (events_.size() > static_cast<std::size_t>(std::max(params_.max_events, 0)))
+    {
+        events_.pop_front();
+    }
+}
+
+}  // namespace canopy

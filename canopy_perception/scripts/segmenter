@@ -7,7 +7,10 @@ server the detector uses, or from a segmentation service (`segment_service`, suc
 sam3_inference's SAM 3.1 in TensorRT). Python because it is a ZMQ and msgpack client.
 """
 
+from __future__ import annotations
+
 import threading
+from typing import Any
 
 import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -30,7 +33,7 @@ IMAGE_QOS = QoSProfile(
 
 
 class Segmenter(Node):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__("segmenter", automatically_declare_parameters_from_overrides=True)
         self._address = self._param("server_address", "tcp://127.0.0.1:5561")
         self._max_image_age_s = float(self._param("max_image_age_s", 2.0))
@@ -53,6 +56,8 @@ class Segmenter(Node):
         self._segment_service = str(self._param("segment_service", ""))
         group = ReentrantCallbackGroup()
         self._client = None
+        # The reentrant group runs calls in parallel, and a ZMQ REQ socket is not thread-safe.
+        self._client_lock = threading.Lock()
         if self._segment_service:
             # Imported here: only a workspace with sam3_inference has the type.
             from sam3_inference_msgs.srv import SegmentObjects
@@ -65,10 +70,10 @@ class Segmenter(Node):
             self._client = VisionClient(self._address, int(self._timeout_s * 1000))
         self.create_service(Segment, "~/segment", self._segment, callback_group=group)
 
-    def _param(self, name, default):
+    def _param(self, name: str, default: Any) -> Any:
         return self.get_parameter_or(name, rclpy.parameter.Parameter(name, value=default)).value
 
-    def _segment(self, request, response):
+    def _segment(self, request: Segment.Request, response: Segment.Response) -> Segment.Response:
         prompt = request.prompt.strip()
         image = self._images.get(request.camera)
         if not prompt:
@@ -89,15 +94,14 @@ class Segmenter(Node):
         if self._segment_service:
             return self._segment_with_service(image, prompt, response)
         try:
-            reply = self._client.call(
-                "segment",
-                {
-                    "image": image_to_array(image),
-                    "phrases": [prompt],
-                    "box_threshold": self._box_threshold,
-                    "text_threshold": self._text_threshold,
-                },
-            )
+            payload = {
+                "image": image_to_array(image),
+                "phrases": [prompt],
+                "box_threshold": self._box_threshold,
+                "text_threshold": self._text_threshold,
+            }
+            with self._client_lock:
+                reply = self._client.call("segment", payload)
         except (RuntimeError, ValueError) as error:
             response.message = (
                 f"the vision server at {self._address} did not segment ({error}); is it running?"
@@ -107,7 +111,9 @@ class Segmenter(Node):
         response.success = True
         return response
 
-    def _segment_with_service(self, image, prompt, response):
+    def _segment_with_service(
+        self, image: Image, prompt: str, response: Segment.Response
+    ) -> Segment.Response:
         if not self._segmenter.service_is_ready():
             response.message = f"no segmentation service at {self._segment_service}"
             return response
@@ -131,12 +137,12 @@ class Segmenter(Node):
         response.success = True
         return response
 
-    def close(self):
+    def close(self) -> None:
         if self._client is not None:
             self._client.close()
 
 
-def main():
+def main() -> None:
     rclpy.init()
     node = Segmenter()
     try:

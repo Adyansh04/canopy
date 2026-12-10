@@ -1,15 +1,23 @@
 """Detectors: `name` and segment(image, phrases, box_threshold, text_threshold) -> instances."""
 
+from __future__ import annotations
+
 import contextlib
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .config import VENV_HINT
+from .weights import ensure
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping, Sequence
+
+    from ultralytics import YOLOE
 
 
-def _roi_and_crop(mask):
+def _roi_and_crop(mask: np.ndarray) -> tuple[list[int], np.ndarray] | None:
     """Full-frame boolean mask to (roi, cropped uint8 mask), or None when it is empty."""
     rows = np.flatnonzero(mask.any(axis=1))
     cols = np.flatnonzero(mask.any(axis=0))
@@ -21,7 +29,7 @@ def _roi_and_crop(mask):
     return [x0, y0, x1 - x0, y1 - y0], crop
 
 
-def _box_iou(a, b):
+def _box_iou(a: Sequence[float], b: Sequence[float]) -> float:
     """Intersection over union of two [x, y, w, h] boxes."""
     width = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
     height = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
@@ -31,7 +39,9 @@ def _box_iou(a, b):
     return overlap / (a[2] * a[3] + b[2] * b[3] - overlap)
 
 
-def _suppress_duplicates(instances, iou_threshold=0.7):
+def _suppress_duplicates(
+    instances: list[dict[str, Any]], iou_threshold: float = 0.7
+) -> list[dict[str, Any]]:
     """Drops an instance whose box repeats a better-scored one's, whatever either is called.
 
     YOLOE-26's end-to-end head skips NMS, and neighbouring anchors can each report one object;
@@ -48,8 +58,15 @@ class YoloeDetector:
     """YOLOE-26 instance masks; text-prompted by the phrases, or prompt-free."""
 
     def __init__(
-        self, model, device, weights_dir, prompt_free=False, imgsz=640, half=True, max_det=100
-    ):
+        self,
+        model: YOLOE,
+        device: str,
+        weights_dir: str | Path,
+        prompt_free: bool = False,
+        imgsz: int = 640,
+        half: bool = True,
+        max_det: int = 100,
+    ) -> None:
         self.name = "yoloe-pf" if prompt_free else "yoloe"
         self._model = model
         self._device = device
@@ -60,7 +77,13 @@ class YoloeDetector:
         self._max_det = max_det
         self._vocabulary = None
 
-    def segment(self, image, phrases, box_threshold, text_threshold):
+    def segment(
+        self,
+        image: np.ndarray,
+        phrases: Iterable[str],
+        box_threshold: float,
+        text_threshold: float,
+    ) -> list[dict[str, Any]]:
         del text_threshold  # one calibrated score per region
         if not self._prompt_free:
             self._use_vocabulary(tuple(phrases))
@@ -95,7 +118,7 @@ class YoloeDetector:
             )
         return _suppress_duplicates(instances)
 
-    def _use_vocabulary(self, vocabulary):
+    def _use_vocabulary(self, vocabulary: tuple[str, ...]) -> None:
         if not vocabulary:
             raise ValueError("at least one phrase is required; --detector yoloe-pf takes none")
         if vocabulary == self._vocabulary:
@@ -107,14 +130,18 @@ class YoloeDetector:
         self._vocabulary = vocabulary
 
 
-def build_yoloe(section, device, prompt_free):
+# YOLOE-26 text prompting loads this encoder from the working directory.
+TEXT_ENCODER = "mobileclip2_b.ts"
+
+
+def build_yoloe(section: Mapping[str, Any], device: str, prompt_free: bool) -> YoloeDetector:
     os.environ.setdefault("YOLO_AUTOINSTALL", "False")
     os.environ.setdefault("YOLO_OFFLINE", "True")  # no analytics, no surprise downloads
     from ultralytics import YOLOE
 
     weights = Path(section["weights"]).expanduser()
-    if not weights.is_file():
-        raise FileNotFoundError(f"{weights} is missing; {VENV_HINT}")
+    # Text prompting reads its text encoder from the weights' folder; prompt-free needs none.
+    ensure(weights.parent, [weights.name] if prompt_free else [weights.name, TEXT_ENCODER])
     model = YOLOE(str(weights))
     model.to(device)
     return YoloeDetector(

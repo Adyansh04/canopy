@@ -1,17 +1,23 @@
 """What a describer is asked, and its answer turned into the reply's fields."""
 
+from __future__ import annotations
+
 import functools
 import json
 import math
 import re
+from typing import TYPE_CHECKING, Any
 
 from .config import REPO
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 ROOM_TABLE = REPO / "canopy/config/room_types.yaml"
 
 
 @functools.cache
-def _room_types():
+def _room_types() -> tuple[str, ...]:
     """The world model's room types: its table's, the hallway it types by shape, and 'other'."""
     import yaml
 
@@ -40,7 +46,7 @@ ROOM_SYNONYMS = {
 }
 
 
-def votes_in(context, key):
+def votes_in(context: Mapping[str, Any], key: str) -> dict[str, float]:
     """{name: count}, most votes first, from a dict, a list of names, or [name, count] pairs."""
     raw = context.get(key) or {}
     pairs = (
@@ -59,11 +65,11 @@ def votes_in(context, key):
     return dict(sorted(votes.items(), key=lambda item: -item[1]))
 
 
-def _listing(votes):
+def _listing(votes: Mapping[str, float]) -> str:
     return ", ".join(f"{name} ({count:g})" for name, count in votes.items()) or "none"
 
 
-def prompt_for(task, n_images, context):
+def prompt_for(task: str, n_images: int, context: Mapping[str, Any]) -> str:
     if task == "object":
         votes = votes_in(context, "labels")
         if not votes:
@@ -100,7 +106,7 @@ def prompt_for(task, n_images, context):
     )
 
 
-def answer_schema(task):
+def answer_schema(task: str) -> dict[str, Any]:
     properties = {
         "name": {"type": "string"},
         "caption": {"type": "string"},
@@ -112,7 +118,7 @@ def answer_schema(task):
     return {"type": "object", "properties": properties, "required": list(properties)}
 
 
-def _noun(value):
+def _noun(value: object) -> str:
     words = re.sub(r"[^a-z0-9\s-]", " ", str(value or "").lower()).split()
     if words and words[0] in ("a", "an", "the"):
         words = words[1:]
@@ -120,7 +126,7 @@ def _noun(value):
     return " ".join(words[-3:])
 
 
-def room_type_of(value):
+def room_type_of(value: object) -> str:
     text = " ".join(str(value or "").lower().replace("_", " ").replace("-", " ").split())
     for room in _room_types()[:-1]:  # not "other", which is inside words like "mother"
         if room in text:
@@ -131,7 +137,7 @@ def room_type_of(value):
     return "other"
 
 
-def _confidence(value):
+def _confidence(value: object) -> float:
     try:
         number = float(str(value).strip().rstrip("%"))
     except ValueError:
@@ -143,7 +149,7 @@ def _confidence(value):
     return min(max(number, 0.0), 1.0)
 
 
-def parse_answer(text, task):
+def parse_answer(text: str, task: str) -> dict[str, Any]:
     """A describer's JSON answer, normalised; ValueError when it holds nothing usable."""
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:

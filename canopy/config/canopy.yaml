@@ -1,7 +1,8 @@
 # The world model: rooms, camera coverage and objects over the SLAM map. Loaded by
-# launch/world_model.launch.py; every value here has the same default in the node.
+# launch/world_model.launch.py; every value here is the node's default, except
+# search.everything_words, which the node leaves empty.
 #
-# Tuned on a Unitree G1 exploring a simulated six-room flat, which the run numbers below refer to.
+# Tuned on one legged robot exploring a simulated six-room home; the measurements below are from it.
 # The robot's own values (planner.robot_radius and the clearances, travel_speed, turn_speed,
 # dwell_time) belong in a params file of the robot's, passed as params_file.
 /**:
@@ -9,16 +10,22 @@
     map_frame: "map"
     base_frame: "base_footprint"
 
-    # Empty keeps the world in memory only. The launch file points this next to the map.
+    # Empty keeps the world in memory only. The launch file sets it from world_dir:=.
     world_dir: ""
     autosave_period_s: 60.0
+
+    # Work rates, s: queued frames are fused, the rooms and objects published, and describe
+    # requests sent, once each period.
+    integrate_period_s: 0.05
+    publish_period_s: 1.0
+    describe_period_s: 2.0
 
     # Frames count only after the base has been still for settle_s: mid-turn, a frame whose stamp
     # trails its capture, as a driver stamping arrival leaves it, lands degrees off. Judged over the
     # window as a whole, so a legged robot swaying where it stands counts as still: the mean speed
     # under still_linear (m/s) and turn rate under still_angular (rad/s), and the base no further
     # than those times settle_s (5 cm, 2.9 degrees) from its pose at the frame. Per-sample limits
-    # left a standing G1 still in 33 of 159 viewpoint dwells; the window, in all 159.
+    # left a standing robot still in 33 of 159 viewpoint dwells; the window, in all 159.
     require_stillness: true
     still_linear: 0.05
     still_angular: 0.05
@@ -28,7 +35,7 @@
     # still_linear * settle_s. A body tilting for a posture is still to the odometry, not to this.
     # 0.05 is still_angular * settle_s, the turn the odometry itself allows over the window: a
     # tighter bound than the base's own rejects frames of a base the gate above calls still.
-    # Raise it for a robot whose gait sways the head more; the viewpoint log counts the frames
+    # Raise it for a robot whose gait sways the camera more; the viewpoint log counts the frames
     # this rejects ("still frames turning").
     still_view_rad: 0.05
     # Keyframes, on ~/<camera>/still_image while a detector reads them: one frame per view from a
@@ -36,7 +43,7 @@
     # optical axis turned keyframe.min_turn_rad (10 deg; a 17 deg posture tilt counts) or the
     # camera moved keyframe.min_move_m since the last keyframe, or after keyframe.period_s on one
     # view; a short period keeps a standing robot's detections fresh for a consumer that reads only
-    # recent stills (grove-g1 reads them up to 12 s old). Each is kept with its depth and poses
+    # recent stills. Each is kept with its depth and poses
     # until its masks come back, at most keyframe.max per camera (the oldest go) and
     # keyframe.max_age_s long: a detector that died frees them. keyframe.max is above the
     # detector's max_queue (64) plus the one it works on, or the newest keyframe would push the one
@@ -74,7 +81,7 @@
       face_incidence_limit: 1.31
       surface_incidence_limit: 1.48
       # A face SLAM redraws this near an old one facing the same way keeps its credit, m: loop
-      # closures move walls a cell or two, and the credit stayed on the old cells (run 45).
+      # closures move walls a cell or two, and without it the credit stays on the old cells.
       face_redraw_reach: 0.1
 
     # A keep-out mask (nav_msgs/OccupancyGrid, latched, cells at 100 kept out), such as a site's
@@ -86,8 +93,8 @@
     planner:
       # Nav2's footprint radius; standing poses keep this plus the margin from obstacles. The margin
       # is wide because Nav2 stops up to 0.5 m short, and a stop beside a low coffee table the
-      # LiDAR barely sees left the robot where Nav2 could plan nothing. At 0.15 (run 30) the robot
-      # wedged by the living room's armchair within 11 minutes, StepClear or not.
+      # LiDAR barely sees left the robot where Nav2 could plan nothing. A margin of 0.15 wedged
+      # the robot beside an armchair within minutes, recovery behaviours or not.
       robot_radius: 0.45
       clearance_margin: 0.25
       # Frontier goals stand wider: a 2 m shadow drew the robot into a pocket with 0.75 m of
@@ -104,15 +111,16 @@
       min_viewpoint_gain: 40.0
       # The pass ends once the best viewpoint pays less than this, weighted targets per second,
       # and every room has these shares of its floor and faces seen; until then only the short
-      # rooms' targets count. Runs 26-29 spent 28-45% of their time past the rate for 4% of the
-      # gain; run 31, cut on the rate alone, left three rooms' faces at 0.64-0.72.
+      # rooms' targets count. Past the rate, 28-45% of the time bought 4% of the gain; cutting on
+      # the rate alone left three rooms' faces at 0.64-0.72.
       min_viewpoint_rate: 2.0
       room_floor_goal: 0.9
       room_face_goal: 0.8
       # Objects stand against faces and sit on surfaces, so those targets weigh more than floor.
       face_weight: 2.0
       surface_weight: 3.0
-      # Measured on the AGILE gait: Nav2 averages about 0.35 m/s, turning is 1:1 up to 0.84 rad/s.
+      # Measured on one walking robot: Nav2 averages about 0.35 m/s, turning is 1:1 up to
+      # 0.84 rad/s.
       travel_speed: 0.35
       turn_speed: 0.8
       # The detector answers about once a second on frames 1.4-1.9 s old.
@@ -124,8 +132,8 @@
       # Poses scored per request: those with the most unseen work per second of getting there.
       max_candidates: 400
       # The next viewpoint is the first stop of the shortest walk through the few that together
-      # see the most, re-planned each time. On the ground-truth replay, greedy order walked 258 m
-      # for 28.7 min; a tour of 8 walked 173 m for 25.7 min.
+      # see the most, re-planned each time. On a replay with the map known, greedy order walked
+      # 258 m for 28.7 min; a tour of 8 walked 173 m for 25.7 min.
       tour_size: 8
       min_frontier_size: 0.75
       frontier_stand_back: 0.5
@@ -140,24 +148,24 @@
       frontier_seen_radius: 1.5
       # The frontier pass ends once this many visits in a row added less known map than this, m2:
       # the rooms are found by then, and the camera pass walking through them fills the corners.
-      # Run 20: the first 11 visits mapped 187 of 208 m2 at 8 to 33 m2 each; the 14 after added 0
-      # to 4.5 m2 each.
+      # In one exploration the first 11 visits mapped 187 of 208 m2 at 8 to 33 m2 each; the 14
+      # after added 0 to 4.5 m2 each.
       frontier_stall_visits: 4
       min_frontier_growth: 12.0
       # Once stalled, a frontier that leads on is still visited: one opening onto this much
       # unknown, m2, this far from every place the robot stood, m. Pockets behind furniture open
-      # onto a few m2; run 59's hallway, 6 m from anywhere the robot had been, onto 169.
+      # onto a few m2; a hallway 6 m from anywhere the robot had been opened onto 169.
       way_on_unknown: 20.0
       way_on_distance: 4.0
       # The frontier pass ignores unknown under min_frontier_unknown, so corners of rooms (the
-      # floor behind the bedroom's wardrobe, a notch in a wall) were never scanned and their
+      # floor behind a wardrobe, a notch in a wall) were never scanned and their
       # walls never closed. After the camera pass, which maps most of them on its way, the robot
       # looks into the unknown pockets this big left inside the building, from within the range,
       # m2 / m.
       pocket_min_area: 0.1
       pocket_look_range: 3.0
-      # Pocket edge a look must see that no other look does, m: on run 40's map, looks at less
-      # were walks of up to 50 s for strips the floor plan closes anyway.
+      # Pocket edge a look must see that no other look does, m: looks at less were walks of up
+      # to 50 s for strips the floor plan closes anyway.
       pocket_min_edge: 0.4
       max_attempts: 2
       # Around a viewpoint Nav2 could not reach, nothing is offered again, m.
@@ -206,7 +214,7 @@
       max_merged_extent: 3.5
       # A support's top is its highest voxel layer with this share of the voxels of the densest one
       # within top_clutter_height of its highest voxel, m: the rim of a mug its mask took in raised
-      # run 49's coffee table from 0.39 to 0.52 m, and a shelf's lower tiers are no top.
+      # a coffee table from 0.39 to 0.52 m, and a shelf's lower tiers are no top.
       top_layer_share: 0.2
       top_clutter_height: 0.3
       # Anything real in view is detected in several frames of a dwell; one sighting that no
@@ -218,8 +226,9 @@
       # render arrive a few ms apart, a camera's next frame 100 ms later.
       sighting_gap_s: 0.05
       # Embedding cosine at which two masks are the same kind of thing without sharing a label.
-      # SigLIP 2 on masked crops of the flat's objects: unlike kinds median 0.69, 95th percentile
-      # 0.80; at 0.85 1 % of unlike pairs pass. Lower, a bowl joins the table it stands on.
+      # SigLIP 2 on masked crops of a test world's objects: unlike kinds median 0.69, 95th
+      # percentile 0.80; at 0.85 1 % of unlike pairs pass. Lower, a bowl joins the table it
+      # stands on.
       kin_similarity: 0.85
       # The camera pass goes back to where something was seen once, as far as this, m, and looks
       # at it again: the TV on its stand shows only a strip at the image's upper edge, and one
@@ -241,13 +250,13 @@
       fit_max_stretch: 1.0
       fit_min_depth: 0.2
       # Then each side moves to where the object ends: in by the scan's blur where it faces free
-      # floor, out to the wall where the wall's band took the object's back. Runs 26-29 boxes were
+      # floor, out to the wall where the wall's band took the object's back. Without this, boxes run
       # 0.10-0.17 m too big across chairs, sofas and tables, 0.10-0.12 m short across counters.
       fit_edge_bleed: 0.05
       fit_wall_reach: 0.2
-      # A box mostly on floor the scan saw free has drifted: run 28's crate spread 2.3 m over the
-      # storage room as SLAM moved its map; the map's outline of at least fit_min_adrift_share m2
-      # then replaces it. A plant's leaves over free floor are no drift: run 33 swapped a plant
+      # A box mostly on floor the scan saw free has drifted: a crate spread 2.3 m over a storage
+      # room as SLAM moved its map; the map's outline of at least fit_min_adrift_share m2 then
+      # replaces it. A plant's leaves over free floor are no drift, or a plant would be swapped
       # for the 9 cells of its pot.
       fit_adrift_free: 0.5
       fit_min_adrift_share: 0.04
@@ -255,7 +264,7 @@
     # ~/clean_up, for once exploring is over: marks removed what is surely not an object. A top
     # under floor_top, m, is the floor unless a flat_labels kind; a floor-standing object
     # fragment_share inside one with fragment_ratio times its votes is a piece of it. On four
-    # real-detector runs of the test flat these took out 15 of 77 objects that matched nothing,
+    # real-detector runs of a test world these took out 15 of 77 objects that matched nothing,
     # and none of 132 real ones. Anything an operator labelled, named, placed or checked is
     # left alone.
     cleanup:
@@ -272,10 +281,10 @@
       max_wall_gap: 2.5
       min_wall_run: 0.3
       # A free gap in such a wall no wider than this is a crack, closed: grazing beams mark thin
-      # walls free in places (run 35's hallway walls came out dashed). Doorways are far wider.
+      # walls free in places (a hallway's walls came out dashed). Doorways are far wider.
       max_wall_crack: 0.3
       # Any other unseen stretch between two solid cells closes only across one piece of
-      # furniture's depth: at 2.5 m it filled the floor behind the bedroom's wardrobe to the wall.
+      # furniture's depth: at 2.5 m it filled the floor behind a wardrobe to the wall.
       max_furniture_depth: 1.2
 
     rooms:
@@ -326,5 +335,7 @@
     # give is below this confidence. Objects this sure of another type, and as sure as the
     # describer was, retype the room.
     describe_room_views: 3
+    # Longest side of a room view, px: canopy's describer shrinks larger images to 512 px.
+    describe_view_max_px: 512
     describe_room_coverage: 0.8
     describe_rooms_below: 0.8

@@ -17,7 +17,10 @@ for a link too slow for raw images, such as WiFi to a robot; camera_info still c
 camera.
 """
 
+from __future__ import annotations
+
 import os
+from typing import TYPE_CHECKING
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -27,6 +30,9 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
+if TYPE_CHECKING:
+    from launch import LaunchContext
+
 SHARE = get_package_share_directory("canopy")
 # The transport each image crosses a slow link in: depth stays lossless, so never JPEG.
 TRANSPORTS = {
@@ -35,7 +41,7 @@ TRANSPORTS = {
 }
 
 
-def cameras_of(context):
+def cameras_of(context: LaunchContext) -> list[tuple[str, str]]:
     """(name, namespace) per camera, from name=namespace entries."""
     pairs = []
     for entry in LaunchConfiguration("cameras").perform(context).split(","):
@@ -45,7 +51,7 @@ def cameras_of(context):
     return pairs
 
 
-def decoder(name, namespace, stream):
+def decoder(name: str, namespace: str, stream: str) -> Node:
     """Decodes one of a camera's compressed images into the raw image under /decoded<namespace>."""
     transport = TRANSPORTS[stream]
     return Node(
@@ -61,7 +67,7 @@ def decoder(name, namespace, stream):
     )
 
 
-def nodes(context):
+def nodes(context: LaunchContext) -> list[Node]:
     cameras = cameras_of(context)
     compressed = LaunchConfiguration("camera_transport").perform(context) == "compressed"
     remappings = []
@@ -130,7 +136,7 @@ def nodes(context):
     ]
 
 
-def generate_launch_description():
+def generate_launch_description() -> LaunchDescription:
     return LaunchDescription(
         [
             DeclareLaunchArgument(
@@ -168,13 +174,21 @@ def generate_launch_description():
                 default_value="false",
                 description="Name objects and type rooms through canopy_perception's describer.",
             ),
-            DeclareLaunchArgument("odom_topic", default_value="/odom"),
+            DeclareLaunchArgument(
+                "odom_topic",
+                default_value="/odom",
+                description="The robot's nav_msgs/Odometry, to tell when it stands still.",
+            ),
             DeclareLaunchArgument(
                 "cloud_topic",
                 default_value="/points",
                 description="A LiDAR's PointCloud2, for the walls above the furniture.",
             ),
-            DeclareLaunchArgument("map_topic", default_value="/map"),
+            DeclareLaunchArgument(
+                "map_topic",
+                default_value="/map",
+                description="The SLAM occupancy grid the rooms, coverage and viewpoints are built on.",
+            ),
             DeclareLaunchArgument(
                 "params_file",
                 default_value="",
@@ -194,13 +208,20 @@ def generate_launch_description():
                 arguments=["-d", os.path.join(SHARE, "config", "canopy.rviz")],
                 condition=IfCondition(LaunchConfiguration("rviz")),
             ),
-            # Names objects through the host semantic server (servers/semantic_server.py).
+            # Talks to the host semantic server (servers/semantic_server.py).
             Node(
                 package="canopy_perception",
                 executable="object_describer",
                 name="object_describer",
                 output="both",
                 condition=IfCondition(LaunchConfiguration("describe")),
+                parameters=[
+                    os.path.join(
+                        get_package_share_directory("canopy_perception"),
+                        "config",
+                        "object_describer.yaml",
+                    )
+                ],
                 remappings=[("describe_requests", "/canopy/describe_requests")],
             ),
         ]

@@ -1,0 +1,76 @@
+/**
+ * @file test_travel_field.cpp
+ * @brief Walking distances and where a robot may stand.
+ */
+
+#include <gmock/gmock.h>
+
+#include <cmath>
+#include <opencv2/imgproc.hpp>
+
+#include "canopy/planning/travel_field.hpp"
+#include "canopy/planning/viewpoint_planner.hpp"
+#include "planner_world.hpp"
+
+namespace canopy
+{
+namespace
+{
+
+TEST(TravelField, WalksNoPathThroughAWallItStandsBeside)
+{
+    // Two rooms sealed from each other by a 0.1 m wall; the robot stands 0.4 m from it, where the
+    // odometry drift leaves it.
+    cv::Mat            cells(cellsOf(4.0), cellsOf(8.0), CV_8UC1, cv::Scalar(kFree));
+    const GridGeometry geometry{ kResolution, 0.0, 0.0, cells.cols, cells.rows };
+    cv::rectangle(cells, cv::Rect(0, 0, cells.cols, cells.rows), cv::Scalar(kOccupied), 2);
+    cells.colRange(cellsOf(4.0), cellsOf(4.1)).setTo(kOccupied);
+    TravelField field;
+    field.compute(cells, geometry, PlannerParams{}.walkClearance(), 3.6, 2.0);
+    const std::vector<float>& travel = field.travel();
+    EXPECT_TRUE(
+        std::isfinite(travel[static_cast<std::size_t>(geometry.index(geometry.toCell(2.0, 2.0)))]));
+    EXPECT_FALSE(
+        std::isfinite(travel[static_cast<std::size_t>(geometry.index(geometry.toCell(6.0, 2.0)))]));
+}
+
+TEST(TravelField, StandsNearestTheMiddleAStepBackFromIt)
+{
+    cv::Mat            cells(cellsOf(4.0), cellsOf(4.0), CV_8UC1, cv::Scalar(kFree));
+    const GridGeometry geometry{ kResolution, 0.0, 0.0, cells.cols, cells.rows };
+    cv::rectangle(cells, cv::Rect(0, 0, cells.cols, cells.rows), cv::Scalar(kOccupied), 2);
+    TravelField field;
+    field.compute(cells, geometry, 0.5, 2.0, 2.0);
+    const CellIndex centre = geometry.toCell(2.0, 2.0);
+    const int       goal   = field.nearestStandable(centre, 10, 4, 0.5);
+    ASSERT_GE(goal, 0);
+    EXPECT_EQ(goal % geometry.width, centre.x);
+    EXPECT_EQ(goal / geometry.width, centre.y - 4);
+    EXPECT_TRUE(field.standable(2.0, 2.0, 0.5));
+    // Nothing near a corner has the clearance.
+    EXPECT_EQ(field.nearestStandable(geometry.toCell(0.1, 0.1), 2, 0, 0.5), -1);
+    EXPECT_FALSE(field.standable(0.1, 0.1, 0.5));
+}
+
+TEST(TravelField, KeepsOutOfADoorwayNav2WouldNotPlanThrough)
+{
+    // The left room's door, 1.2 m, narrowed to 0.9 m: twice the robot radius.
+    World narrow = twoRoomsAndACorridor();
+    narrow.box(1.9, 1.7, 3.1, 1.8, kWallHeight);
+    narrow.box(2.05, 1.7, 2.95, 1.8, 0.0F);
+    narrow.finish();
+    const World wide = twoRoomsAndACorridor();
+
+    const auto reaches_the_room = [](const World& world) {
+        TravelField field;
+        field.compute(world.cells, world.geometry, PlannerParams{}.walkClearance(), 1.0, 0.9);
+        const CellIndex inside = world.geometry.toCell(1.0, 3.0);
+        return std::isfinite(
+            field.travel()[static_cast<std::size_t>(world.geometry.index(inside.x, inside.y))]);
+    };
+    EXPECT_FALSE(reaches_the_room(narrow));
+    EXPECT_TRUE(reaches_the_room(wide));
+}
+
+}  // namespace
+}  // namespace canopy

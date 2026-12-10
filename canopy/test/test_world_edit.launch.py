@@ -31,8 +31,10 @@ from canopy_msgs.srv import FindObjects
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGE = os.path.dirname(HERE)
 EXAMPLE = os.path.join(PACKAGE, "doc", "apartment")
+# The path edit comes first so the editor module imports; hence E402 below.
 sys.path.insert(0, os.path.join(os.path.dirname(PACKAGE), "editor"))
-import canopy_editor as editor  # noqa: E402
+import world_edits as edits  # noqa: E402
+import world_files as files  # noqa: E402
 
 WORLD_DIR = tempfile.mkdtemp(prefix="canopy_world_edit_")
 for name in ("world.yaml", "objects.bin", "coverage.bin", "map.pgm", "map.yaml"):
@@ -61,7 +63,7 @@ def generate_test_description():
 def occupancy_grid(directory):
     """The saved map as map_server would serve it: PGM rows run from the top, the grid's from the
     bottom, and map_saver's greys mean free, occupied and unknown."""
-    world = editor.read_map(pathlib.Path(directory))
+    world = files.read_map(pathlib.Path(directory))
     with open(os.path.join(directory, "map.pgm"), "rb") as stream:
         raw = stream.read()
     pixels = raw[len(raw) - world["width"] * world["height"] :]
@@ -145,7 +147,7 @@ class WorldEditTest(unittest.TestCase):
             self.spin_until(lambda: self.objects is not None and self.objects.objects, 60.0),
             "the world model never resumed the example world",
         )
-        world = editor.World(WORLD_DIR)
+        world = edits.World(WORLD_DIR)
         shown = [
             o for o in world.objects.values() if o["state"] == "active" and o["observations"] >= 2
         ]

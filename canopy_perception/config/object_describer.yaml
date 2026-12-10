@@ -1,0 +1,10 @@
+# The describer: asks the semantic server's describer (servers/semantic_server.py) to name objects
+# and type rooms, one request at a time.
+/**:
+  ros__parameters:
+    # The server answers describe on its own port, so a slow answer holds up no detector.
+    server_address: tcp://127.0.0.1:5562
+    # A VLM answer takes seconds; a request without one by then is dropped, and canopy asks again.
+    zmq_timeout_ms: 30000
+    # Requests waiting at most, one per object or room; past it the oldest is dropped.
+    queue_size: 50
