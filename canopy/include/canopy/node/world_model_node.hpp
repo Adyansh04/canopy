@@ -28,6 +28,7 @@
 #include <canopy_msgs/srv/report_viewpoint.hpp>
 #include <chrono>
 #include <deque>
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <map>
 #include <memory>
 #include <nav_msgs/msg/occupancy_grid.hpp>
@@ -52,6 +53,7 @@
 #include "canopy/frames/stillness.hpp"
 #include "canopy/map/coverage_map.hpp"
 #include "canopy/map/wall_layers.hpp"
+#include "canopy/metrics/latency_histogram.hpp"
 #include "canopy/objects/object_map.hpp"
 #include "canopy/objects/object_search.hpp"
 #include "canopy/planning/approach_pose.hpp"
@@ -227,14 +229,19 @@ private:
     /// Types the rooms from their objects; marks the world dirty when a type changed.
     void typeRooms();
     void publishState();
+    /// Publishes ~/timing: percentiles of each timed path since the last publication.
+    void publishTiming();
     void publishMarkers(const std::vector<CoverageTally>& tallies);
     /// The run so far: viewpoints in order, glimpses, and where the camera looks.
     void appendRunMarkers(
         visualization_msgs::msg::MarkerArray& markers, const rclcpp::Time& stamp, int& id) const;
     /// Adds the robot's pose to ~/trail once it has moved on.
-    void        extendTrail();
-    void        requestDescriptions();
+    void extendTrail();
+    void requestDescriptions();
+    /// Writes the world to world_dir and records the save on the trace; empty, or why it failed.
     std::string saveNow();
+    /// Writes the world to world_dir; empty, or why it failed.
+    std::string writeWorld();
     /// The picture saved beside the world: rooms, objects and their names on the map.
     [[nodiscard]] cv::Mat renderSemanticMap() const;
     /// Published, drawn and answered for: not removed, and confirmed rather than one glimpse.
@@ -290,6 +297,7 @@ private:
     double       integrate_period_s_   = 0.05;
     double       publish_period_s_     = 1.0;
     double       describe_period_s_    = 2.0;
+    double       timing_period_s_      = 10.0;  ///< 0: ~/timing is not published.
     bool         describe_             = false;
     int          describe_min_crop_    = 32;
     int          describe_room_views_  = 3;
@@ -368,24 +376,23 @@ private:
     int        views_moving_    = 0;  // Still frames viewStill rejected, since the last viewpoint.
     // Time this node's own work takes, since the last viewpoint: what keeps the world model
     // real time beside a detector's queue.
-    struct Timing
+    /// One timed path, counted twice: since the last viewpoint, for that viewpoint's log line, and
+    /// since ~/timing was last published.
+    struct TimedPath
     {
-        int    count    = 0;
-        double total_ms = 0.0;
-        double max_ms   = 0.0;
-        void   add(std::chrono::steady_clock::duration took)
+        LatencyHistogram since_viewpoint;
+        LatencyHistogram since_publish;
+        void             record(std::chrono::steady_clock::duration took)
         {
-            const double ms = std::chrono::duration<double, std::milli>(took).count();
-            ++count;
-            total_ms += ms;
-            max_ms = std::max(max_ms, ms);
+            since_viewpoint.record(took);
+            since_publish.record(took);
         }
-        [[nodiscard]] double meanMs() const { return count > 0 ? total_ms / count : 0.0; }
     };
-    Timing       depth_timing_;  // Coverage from one depth frame.
-    Timing       mask_timing_;   // Lifting and associating one frame's masks.
-    Timing       cloud_timing_;  // One LiDAR cloud into the wall map.
-    Timing       state_timing_;  // Rooms, floor plan and everything published once a second.
+    TimedPath    depth_timing_;  // Coverage from one depth frame.
+    TimedPath    mask_timing_;   // Lifting and associating one frame's masks.
+    TimedPath    cloud_timing_;  // One LiDAR cloud into the wall map.
+    TimedPath    state_timing_;  // Rooms, floor plan and everything published once a second.
+    TimedPath    plan_timing_;   // One next_viewpoint plan.
     GridGeometry predicted_on_;  // The grid heading_to_'s predicted targets index.
 
     // ROS plumbing. The frame history is read first: the transforms kept must reach as far back.
@@ -398,14 +405,15 @@ private:
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
     rclcpp::Subscription<canopy_msgs::msg::Description>::SharedPtr description_sub_;
 
-    rclcpp::Publisher<canopy_msgs::msg::RoomArray>::SharedPtr          rooms_pub_;
-    rclcpp::Publisher<canopy_msgs::msg::WorldObjectArray>::SharedPtr   objects_pub_;
-    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr         coverage_pub_;
-    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr         walls_pub_;
-    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr         floor_plan_pub_;
-    rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr                  trail_pub_;
-    rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr markers_pub_;
-    rclcpp::Publisher<canopy_msgs::msg::DescribeRequest>::SharedPtr    describe_pub_;
+    rclcpp::Publisher<canopy_msgs::msg::RoomArray>::SharedPtr           rooms_pub_;
+    rclcpp::Publisher<canopy_msgs::msg::WorldObjectArray>::SharedPtr    objects_pub_;
+    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr          coverage_pub_;
+    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr          walls_pub_;
+    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr          floor_plan_pub_;
+    rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr                   trail_pub_;
+    rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr  markers_pub_;
+    rclcpp::Publisher<canopy_msgs::msg::DescribeRequest>::SharedPtr     describe_pub_;
+    rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr timing_pub_;
 
     rclcpp::Service<canopy_msgs::srv::NextViewpoint>::SharedPtr   next_viewpoint_srv_;
     rclcpp::Service<canopy_msgs::srv::ReportViewpoint>::SharedPtr report_viewpoint_srv_;
@@ -422,6 +430,7 @@ private:
     rclcpp::TimerBase::SharedPtr publish_timer_;
     rclcpp::TimerBase::SharedPtr describe_timer_;
     rclcpp::TimerBase::SharedPtr autosave_timer_;
+    rclcpp::TimerBase::SharedPtr timing_timer_;
     /// Paces repeated callback errors; steady, so a paused simulation clock cannot hold them back.
     rclcpp::Clock log_clock_{ RCL_STEADY_TIME };
 };

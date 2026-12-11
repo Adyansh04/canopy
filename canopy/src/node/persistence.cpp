@@ -10,12 +10,20 @@
 #include <opencv2/imgcodecs.hpp>
 #include <utility>
 
+#include "canopy/node/detail/tracing.hpp"
 #include "canopy/node/world_model_node.hpp"
 
 namespace canopy
 {
 
 std::string WorldModelNode::saveNow()
+{
+    std::string failure = writeWorld();
+    trace::saveDone(failure.empty());
+    return failure;
+}
+
+std::string WorldModelNode::writeWorld()
 {
     if (world_dir_.empty() || cells_.empty())
     {

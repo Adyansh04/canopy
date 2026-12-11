@@ -64,3 +64,79 @@ jobs:
         run: |
           python3 -m unittest servers/test_semantic_server.py
           python3 -m unittest editor/test_canopy_editor.py
+          python3 -m unittest canopy/bench/test_compare_bench.py
+
+  bench:
+    # Times canopy's core in Release, keeps the result as an artifact, and fails a pull request
+    # whose medians are more than 10 % slower than main's last run (canopy/bench/compare_bench.py).
+    runs-on: ubuntu-24.04
+    container: ros:lyrical-ros-base
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src/canopy
+
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends libbenchmark-dev liblttng-ust-dev pkg-config
+          rosdep update --rosdistro lyrical
+          rosdep install --from-paths src --ignore-src --rosdistro lyrical -y
+
+      # Tracing on, so the tracepoint provider is compiled somewhere in CI.
+      - name: Build
+        run: |
+          source /opt/ros/lyrical/setup.bash
+          colcon build --packages-up-to canopy --cmake-args -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF -DCANOPY_BENCHMARKS=ON -DCANOPY_TRACING=ON
+
+      - name: Run
+        run: |
+          build/canopy/bench_canopy --benchmark_repetitions=5 \
+            --benchmark_report_aggregates_only=true \
+            --benchmark_out=bench.json --benchmark_out_format=json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench
+          path: bench.json
+
+      - name: Find main's last run
+        id: main
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS: ${{ github.api_url }}/repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1
+        run: |
+          run_id=$(python3 -c '
+          import json, os, urllib.request
+          request = urllib.request.Request(
+              os.environ["RUNS"], headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"]})
+          runs = json.load(urllib.request.urlopen(request))["workflow_runs"]
+          print(runs[0]["id"] if runs else "")')
+          echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
+
+      # Main's runs from before this job have no artifact: then there is nothing to compare.
+      - uses: actions/download-artifact@v4
+        if: steps.main.outputs.run_id != ''
+        continue-on-error: true
+        with:
+          name: bench
+          path: main
+          run-id: ${{ steps.main.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Compare with main
+        if: github.event_name == 'pull_request'
+        run: |
+          if [[ ! -f main/bench.json ]]; then
+            echo "No benchmark run on main yet; nothing to compare."
+            exit 0
+          fi
+          python3 src/canopy/canopy/bench/compare_bench.py main/bench.json bench.json --threshold 0.10

@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "canopy/node/detail/node_support.hpp"
+#include "canopy/node/detail/tracing.hpp"
 #include "canopy/node/world_model_node.hpp"
 
 namespace canopy
@@ -108,6 +109,10 @@ void WorldModelNode::onMasks(
 {
     // Held like depth: a fast detector answers before its frame's transform, or the frame itself,
     // has arrived here. Empty ones too: finding nothing is how an object that has gone is noticed.
+    trace::observationReceived(
+        camera.name.c_str(),
+        seconds(masks->header.stamp),
+        static_cast<std::uint32_t>(masks->instances.size()));
     camera.pending_masks.push_back(masks);
     while (camera.pending_masks.size() > keyframe_max_)
     {

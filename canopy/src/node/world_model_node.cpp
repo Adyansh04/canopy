@@ -10,6 +10,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "canopy/node/detail/tracing.hpp"
+
 namespace canopy
 {
 
@@ -172,6 +174,9 @@ void WorldModelNode::advertise()
     describe_pub_ = create_publisher<canopy_msgs::msg::DescribeRequest>(
         "~/describe_requests",
         rclcpp::QoS(rclcpp::KeepLast(10)).reliable());
+    timing_pub_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
+        "~/timing",
+        rclcpp::QoS(rclcpp::KeepLast(1)).reliable());
 
     using NextViewpointSrv   = canopy_msgs::srv::NextViewpoint;
     using ReportViewpointSrv = canopy_msgs::srv::ReportViewpoint;
@@ -183,7 +188,9 @@ void WorldModelNode::advertise()
         [this](
             const NextViewpointSrv::Request::SharedPtr&  request,
             const NextViewpointSrv::Response::SharedPtr& response) {
+            trace::planRequested(request->mode.c_str());
             serve("next_viewpoint", *response, [&] { onNextViewpoint(request, response); });
+            trace::planReplied(response->viewpoint_id, response->status);
         });
     report_viewpoint_srv_ = create_service<ReportViewpointSrv>(
         "~/report_viewpoint",
@@ -246,12 +253,18 @@ void WorldModelNode::startTimers()
         guard("publish", [this] {
             const auto started = std::chrono::steady_clock::now();
             publishState();
-            state_timing_.add(std::chrono::steady_clock::now() - started);
+            state_timing_.record(std::chrono::steady_clock::now() - started);
         });
     });
     describe_timer_ = create_wall_timer(std::chrono::duration<double>(describe_period_s_), [this] {
         guard("describe", [this] { requestDescriptions(); });
     });
+    if (timing_period_s_ > 0.0)
+    {
+        timing_timer_ = create_wall_timer(std::chrono::duration<double>(timing_period_s_), [this] {
+            guard("timing", [this] { publishTiming(); });
+        });
+    }
     if (!world_dir_.empty() && autosave_period_s_ > 0.0)
     {
         autosave_timer_ =

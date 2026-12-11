@@ -93,8 +93,9 @@ void WorldModelNode::onNextViewpoint(
             plan.reason += "; " + pocket.reason;
         }
     }
-    const double took_ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    const auto   took    = std::chrono::steady_clock::now() - started;
+    const double took_ms = std::chrono::duration<double, std::milli>(took).count();
+    plan_timing_.record(took);
 
     response->message = plan.reason;
     switch (plan.status)
@@ -163,27 +164,27 @@ void WorldModelNode::onNextViewpoint(
         mask_tally_.no_depth,
         mask_tally_.no_pose,
         mask_tally_.dropped,
-        depth_timing_.meanMs(),
-        depth_timing_.max_ms,
-        depth_timing_.count,
-        mask_timing_.meanMs(),
-        mask_timing_.max_ms,
-        mask_timing_.count,
-        cloud_timing_.meanMs(),
-        cloud_timing_.max_ms,
-        cloud_timing_.count,
-        state_timing_.meanMs(),
-        state_timing_.max_ms,
-        state_timing_.count);
+        depth_timing_.since_viewpoint.mean() * 1e3,
+        depth_timing_.since_viewpoint.max() * 1e3,
+        static_cast<int>(depth_timing_.since_viewpoint.count()),
+        mask_timing_.since_viewpoint.mean() * 1e3,
+        mask_timing_.since_viewpoint.max() * 1e3,
+        static_cast<int>(mask_timing_.since_viewpoint.count()),
+        cloud_timing_.since_viewpoint.mean() * 1e3,
+        cloud_timing_.since_viewpoint.max() * 1e3,
+        static_cast<int>(cloud_timing_.since_viewpoint.count()),
+        state_timing_.since_viewpoint.mean() * 1e3,
+        state_timing_.since_viewpoint.max() * 1e3,
+        static_cast<int>(state_timing_.since_viewpoint.count()));
     mask_tally_      = {};
     depth_tally_     = {};
     keyframes_taken_ = 0;
     views_moving_    = 0;
-    depth_timing_    = {};
-    mask_timing_     = {};
-    cloud_timing_    = {};
-    state_timing_    = {};
-    predicted_on_    = geometry_;
+    depth_timing_.since_viewpoint.reset();
+    mask_timing_.since_viewpoint.reset();
+    cloud_timing_.since_viewpoint.reset();
+    state_timing_.since_viewpoint.reset();
+    predicted_on_ = geometry_;
     visits_.push_back({ viewpoint.x, viewpoint.y, viewpoint.id, look.has_value(), std::nullopt });
 }
 

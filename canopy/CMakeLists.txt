@@ -7,6 +7,7 @@ find_package(ament_cmake REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(canopy_msgs REQUIRED)
 find_package(canopy_perception REQUIRED)
+find_package(diagnostic_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
@@ -28,6 +29,7 @@ add_library(canopy_core
   src/map/coverage_map.cpp
   src/map/grid.cpp
   src/map/wall_layers.cpp
+  src/metrics/latency_histogram.cpp
   src/objects/object_cleanup.cpp
   src/objects/object_footprints.cpp
   src/objects/object_fusion.cpp
@@ -88,12 +90,24 @@ target_link_libraries(canopy_node PUBLIC
   tf2_ros::tf2_ros
   tf2_eigen::tf2_eigen
   ${canopy_msgs_TARGETS}
+  ${diagnostic_msgs_TARGETS}
   ${geometry_msgs_TARGETS}
   ${nav_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
   ${std_srvs_TARGETS}
   ${visualization_msgs_TARGETS}
 )
+
+# canopy's LTTng-UST tracepoints (include/canopy/node/detail/tracing.hpp): off unless asked for, as
+# they need liblttng-ust-dev; without them the trace calls compile to nothing.
+option(CANOPY_TRACING "Build canopy's LTTng-UST tracepoints" OFF)
+if(CANOPY_TRACING)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(LTTNG_UST REQUIRED IMPORTED_TARGET lttng-ust)
+  target_sources(canopy_node PRIVATE src/node/tracing_provider.c)
+  target_compile_definitions(canopy_node PUBLIC CANOPY_TRACING)
+  target_link_libraries(canopy_node PUBLIC PkgConfig::LTTNG_UST)
+endif()
 
 add_executable(world_model src/node/world_model_main.cpp)
 canopy_target_defaults(world_model)
@@ -114,11 +128,13 @@ install(
 option(CANOPY_BENCHMARKS "Build the benchmarks in bench/" OFF)
 if(CANOPY_BENCHMARKS)
   find_package(benchmark REQUIRED)
-  add_executable(bench_canopy bench/bench_core.cpp)
+  add_executable(bench_canopy bench/bench_fusion.cpp bench/bench_planning.cpp)
   canopy_target_defaults(bench_canopy)
   target_compile_definitions(bench_canopy PRIVATE
-    CANOPY_BENCH_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/test/maps")
-  target_link_libraries(bench_canopy PRIVATE canopy_core opencv_imgcodecs benchmark::benchmark)
+    CANOPY_BENCH_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/test/maps"
+    CANOPY_BENCH_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/config")
+  target_link_libraries(bench_canopy PRIVATE
+    canopy_core opencv_imgcodecs benchmark::benchmark benchmark::benchmark_main)
 endif()
 
 if(BUILD_TESTING)
@@ -165,6 +181,9 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_keyframes test/test_keyframes.cpp)
   target_link_libraries(test_keyframes canopy_core)
+
+  ament_add_gmock(test_latency_histogram test/test_latency_histogram.cpp)
+  target_link_libraries(test_latency_histogram canopy_core)
 
   ament_add_gmock(test_second_look test/test_second_look.cpp)
   target_link_libraries(test_second_look canopy_core)

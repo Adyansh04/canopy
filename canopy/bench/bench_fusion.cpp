@@ -1,0 +1,183 @@
+/**
+ * @file bench_fusion.cpp
+ * @brief Timings of canopy's per-frame work: coverage credit, mask fusion, absence checks and
+ * object search, on an 848 x 480 depth frame from the example apartment.
+ *
+ * Built with `-DCANOPY_BENCHMARKS=ON`, run as `build/canopy/bench_canopy`; not a test.
+ */
+
+#include <benchmark/benchmark.h>
+
+#include <Eigen/Geometry>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <random>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "bench_fixtures.hpp"
+#include "canopy/map/coverage_map.hpp"
+#include "canopy/objects/object_map.hpp"
+#include "canopy/objects/object_search.hpp"
+#include "canopy/rooms/room_typing.hpp"
+
+namespace canopy::bench
+{
+namespace
+{
+
+/// An object map that has seen @p masks twice, far enough apart to confirm every object.
+ObjectMap confirmedMap(const std::vector<MaskInput>& masks, FrameInput frame)
+{
+    ObjectMap map;
+    frame.stamp = 1.0;
+    static_cast<void>(map.integrate(masks, frame));
+    frame.stamp = 2.0;
+    static_cast<void>(map.integrate(masks, frame));
+    return map;
+}
+
+void creditADepthFrame(benchmark::State& state)
+{
+    const cv::Mat      cells    = apartment();
+    const GridGeometry geometry = geometryOf(cells);
+    const FloorView    view(openestSpot(cells, geometry));
+    CoverageMap        coverage;
+    coverage.setMap(cells, geometry);
+    for (auto _ : state)
+    {
+        benchmark::DoNotOptimize(coverage.integrate(view.image(), view.intrinsics, view.pose));
+    }
+}
+BENCHMARK(creditADepthFrame)->Unit(benchmark::kMillisecond);
+
+/// Eight masks over the bare floor: lifting runs, and the floor cut leaves nothing to fuse.
+void fuseAFramesMasks(benchmark::State& state)
+{
+    const cv::Mat                   cells = apartment();
+    const FloorView                 view(openestSpot(cells, geometryOf(cells)));
+    const std::vector<std::uint8_t> filled(96 * 72, 255);
+    const std::vector<cv::Rect>     rois  = clutterRois();
+    const std::vector<MaskInput>    masks = masksOver(rois, filled, "box");
+    const FrameInput                frame{ .stamp           = 1.0,
+                                           .depth           = view.image(),
+                                           .intrinsics      = view.intrinsics,
+                                           .map_from_camera = view.pose };
+    for (auto _ : state)
+    {
+        state.PauseTiming();
+        ObjectMap map;
+        state.ResumeTiming();
+        benchmark::DoNotOptimize(map.integrate(masks, frame));
+    }
+}
+BENCHMARK(fuseAFramesMasks)->Unit(benchmark::kMillisecond);
+
+/// Eight masks over things standing on the floor, seen again by a map that knows all eight: the
+/// association and absorption a viewpoint's dwell repeats every frame.
+void fuseIntoAWarmMap(benchmark::State& state)
+{
+    const cv::Mat               cells = apartment();
+    FloorView                   view(openestSpot(cells, geometryOf(cells)));
+    const std::vector<cv::Rect> rois = clutterRois();
+    view.standUp(rois, 0.6F);
+    const std::vector<std::uint8_t> filled(96 * 72, 255);
+    const std::vector<MaskInput>    masks = masksOver(rois, filled, "box");
+    FrameInput                      frame{ .stamp           = 3.0,
+                                           .depth           = view.image(),
+                                           .intrinsics      = view.intrinsics,
+                                           .map_from_camera = view.pose };
+    const ObjectMap                 warm = confirmedMap(masks, frame);
+    state.counters["objects"]            = static_cast<double>(warm.objects().size());
+    for (auto _ : state)
+    {
+        state.PauseTiming();
+        ObjectMap map = warm;
+        state.ResumeTiming();
+        benchmark::DoNotOptimize(map.integrate(masks, frame));
+    }
+}
+BENCHMARK(fuseIntoAWarmMap)->Unit(benchmark::kMillisecond);
+
+/// The same eight objects gone: a frame without masks whose depth sees through where they stood.
+void checkAbsenceOfMissingObjects(benchmark::State& state)
+{
+    const cv::Mat               cells = apartment();
+    FloorView                   standing(openestSpot(cells, geometryOf(cells)));
+    const FloorView             bare(openestSpot(cells, geometryOf(cells)));
+    const std::vector<cv::Rect> rois = clutterRois();
+    standing.standUp(rois, 0.6F);
+    const std::vector<std::uint8_t> filled(96 * 72, 255);
+    const ObjectMap                 warm = confirmedMap(
+        masksOver(rois, filled, "box"),
+        FrameInput{ .depth           = standing.image(),
+                                    .intrinsics      = standing.intrinsics,
+                                    .map_from_camera = standing.pose });
+    const std::vector<MaskInput> none;
+    const FrameInput             frame{ .stamp           = 3.0,
+                                        .depth           = bare.image(),
+                                        .intrinsics      = bare.intrinsics,
+                                        .map_from_camera = bare.pose };
+    state.counters["objects"] = static_cast<double>(warm.objects().size());
+    for (auto _ : state)
+    {
+        state.PauseTiming();
+        ObjectMap map = warm;
+        state.ResumeTiming();
+        benchmark::DoNotOptimize(map.integrate(none, frame));
+    }
+}
+BENCHMARK(checkAbsenceOfMissingObjects)->Unit(benchmark::kMillisecond);
+
+/// L2-normalised Gaussian vectors, the shape of SigLIP 2's 1152-wide embeddings.
+std::vector<float> randomEmbedding(std::mt19937& random)
+{
+    std::normal_distribution<float> gauss;
+    std::vector<float>              embedding(1152);
+    double                          norm = 0.0;
+    for (float& value : embedding)
+    {
+        value = gauss(random);
+        norm += static_cast<double>(value) * value;
+    }
+    const auto scale = static_cast<float>(1.0 / std::sqrt(norm));
+    for (float& value : embedding)
+    {
+        value *= scale;
+    }
+    return embedding;
+}
+
+/// A query against a map of `state.range(0)` labelled, embedded objects.
+void searchManyObjects(benchmark::State& state)
+{
+    static constexpr std::array<std::string_view, 8> kLabels{ "mug",   "chair", "table", "sofa",
+                                                              "plant", "lamp",  "book",  "box" };
+    std::mt19937                                     random(7);
+    std::vector<MappedObject> objects(static_cast<std::size_t>(state.range(0)));
+    for (std::size_t i = 0; i < objects.size(); ++i)
+    {
+        objects[i].id = static_cast<int>(i) + 1;
+        objects[i].votes.emplace(kLabels[i % kLabels.size()], 1.0F);
+        objects[i].embedding = randomEmbedding(random);
+    }
+    std::vector<const MappedObject*> candidates;
+    candidates.reserve(objects.size());
+    for (const MappedObject& object : objects)
+    {
+        candidates.push_back(&object);
+    }
+    const RoomTypeTable types =
+        RoomTypeTable::fromYaml(std::string(CANOPY_BENCH_CONFIG) + "/room_types.yaml");
+    const std::vector<float> query = randomEmbedding(random);
+    for (auto _ : state)
+    {
+        benchmark::DoNotOptimize(searchObjects(candidates, "red mug", query, types, {}));
+    }
+}
+BENCHMARK(searchManyObjects)->Arg(1000)->Arg(10000)->Unit(benchmark::kMillisecond);
+
+}  // namespace
+}  // namespace canopy::bench

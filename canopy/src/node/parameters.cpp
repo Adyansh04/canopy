@@ -152,6 +152,12 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "tf_wait_s", tf_wait_s_);
     declareInto(*this, "resegment_period_s", resegment_period_s_);
     declareInto(*this, "autosave_period_s", autosave_period_s_);
+    declareInto(*this, "timing_period_s", timing_period_s_);
+    if (!(timing_period_s_ >= 0.0))
+    {
+        throw std::invalid_argument(
+            "timing_period_s must be 0 or more, got " + std::to_string(timing_period_s_));
+    }
     for (const auto& [name, period] : { std::pair{ "integrate_period_s", &integrate_period_s_ },
                                         std::pair{ "publish_period_s", &publish_period_s_ },
                                         std::pair{ "describe_period_s", &describe_period_s_ } })

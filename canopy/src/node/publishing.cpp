@@ -4,6 +4,9 @@
  */
 
 #include <algorithm>
+#include <format>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include "canopy/node/detail/node_support.hpp"
@@ -59,6 +62,44 @@ canopy_msgs::msg::WorldObject WorldModelNode::toMessage(const MappedObject& obje
     out.last_seen    = rclcpp::Time(static_cast<std::int64_t>(object.last_seen * 1e9));
     out.state        = static_cast<std::uint8_t>(object.state);
     return out;
+}
+
+void WorldModelNode::publishTiming()
+{
+    diagnostic_msgs::msg::DiagnosticArray array;
+    array.header.stamp = now();
+    const auto ms      = [](double seconds) { return std::format("{:.3f}", seconds * 1e3); };
+    const auto entry   = [](std::string key, std::string value) {
+        diagnostic_msgs::msg::KeyValue pair;
+        pair.key   = std::move(key);
+        pair.value = std::move(value);
+        return pair;
+    };
+    const auto report = [&](std::string_view path, LatencyHistogram& histogram) {
+        diagnostic_msgs::msg::DiagnosticStatus status;
+        status.level       = diagnostic_msgs::msg::DiagnosticStatus::OK;
+        status.name        = std::format("canopy: {}", path);
+        status.hardware_id = "canopy";
+        status.message     = std::format(
+            "p50 {} ms, p99 {} ms, {} runs",
+            ms(histogram.quantile(0.5)),
+            ms(histogram.quantile(0.99)),
+            histogram.count());
+        status.values = { entry("count", std::to_string(histogram.count())),
+                          entry("mean_ms", ms(histogram.mean())),
+                          entry("p50_ms", ms(histogram.quantile(0.5))),
+                          entry("p90_ms", ms(histogram.quantile(0.9))),
+                          entry("p99_ms", ms(histogram.quantile(0.99))),
+                          entry("max_ms", ms(histogram.max())) };
+        array.status.push_back(std::move(status));
+        histogram.reset();
+    };
+    report("depth", depth_timing_.since_publish);
+    report("masks", mask_timing_.since_publish);
+    report("cloud", cloud_timing_.since_publish);
+    report("state", state_timing_.since_publish);
+    report("plan", plan_timing_.since_publish);
+    timing_pub_->publish(array);
 }
 
 void WorldModelNode::publishState()

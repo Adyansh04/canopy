@@ -105,6 +105,7 @@ Along the way:
 | Pub | `~/trail` | `nav_msgs/Path` (latched): where the robot has walked |
 | Pub | `~/markers` | `visualization_msgs/MarkerArray` for RViz: rooms, doorways, objects, viewpoints, the cameras' view on the floor |
 | Pub | `~/describe_requests` | `canopy_msgs/DescribeRequest`, with `describe:=true` |
+| Pub | `~/timing` | `diagnostic_msgs/DiagnosticArray` every `timing_period_s` (10 s): count, mean, p50, p90, p99 and maximum of the depth, mask, cloud, state and plan work since the last |
 | Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: that camera's keyframes, one per view from a still base and camera (`keyframe.*`), while a detector with `still_frames` reads them; each is kept with its depth and poses until its masks come back, so a slow detector's masks still land |
 | Srv | `~/next_viewpoint`, `~/report_viewpoint` | the exploration loop |
 | Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them |
@@ -216,12 +217,15 @@ No simulator. One gtest file per part of `canopy_core`, named after it (`test_fr
 - `test_world_edit`: the node resumes the example world, and the map editor changes it on disk.
   The node must refuse to save over that, take it with `~/reload`, and keep it.
 
-Timings and sanitizers, outside the normal build (`cmake/canopy_common.cmake`):
+Timings and sanitizers, outside the normal build (`cmake/canopy_common.cmake`). The benchmarks
+in `bench/bench_fusion.cpp` time per-frame work (coverage credit, mask fusion into an empty and
+a known map, absence checks, search over 1,000 and 10,000 objects), those in
+`bench/bench_planning.cpp` the map work and plans:
 
 ```bash
 colcon build --packages-select canopy --build-base build_bench --install-base install_bench \
-  --cmake-args -DCANOPY_BENCHMARKS=ON
-build_bench/canopy/bench_canopy
+  --cmake-args -DCMAKE_BUILD_TYPE=Release -DCANOPY_BENCHMARKS=ON
+build_bench/canopy/bench_canopy --benchmark_repetitions=5 --benchmark_report_aggregates_only=true
 colcon build --packages-select canopy_perception canopy --build-base build_asan \
   --install-base install_asan --cmake-args -DCANOPY_SANITIZE=address,undefined
 ```
