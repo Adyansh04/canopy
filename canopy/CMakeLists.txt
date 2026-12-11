@@ -49,9 +49,12 @@ add_library(canopy_core
   src/observations/camera_lift.cpp
   src/observations/observation_batch.cpp
   src/planning/approach_pose.cpp
+  src/planning/candidates.cpp
+  src/planning/cost.cpp
   src/planning/coverage_pass.cpp
   src/planning/coverage_round.cpp
   src/planning/frontier_pass.cpp
+  src/planning/gain.cpp
   src/planning/pocket_looks.cpp
   src/planning/second_look.cpp
   src/planning/tour.cpp

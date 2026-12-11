@@ -14,6 +14,7 @@
 
 #include "canopy/map/coverage_map.hpp"
 #include "canopy/map/grid.hpp"
+#include "canopy/planning/detail/view_scoring.hpp"
 #include "canopy/planning/viewpoint_planner.hpp"
 
 namespace canopy::detail
@@ -32,13 +33,7 @@ class CoverageRound
 {
 public:
     /// One pass over the candidates: the best viewpoint, and every one worth a visit.
-    struct Choice
-    {
-        Plan                   plan;
-        double                 utility = 0.0;  ///< Gain per second of the best.
-        double                 gain    = 0.0;  ///< The largest gain of any.
-        std::vector<Viewpoint> options;
-    };
+    using Choice = CoverageChoice;
 
     CoverageRound(
         ViewpointPlanner& planner, CoverageMap& coverage, const cv::Mat& room_labels,
