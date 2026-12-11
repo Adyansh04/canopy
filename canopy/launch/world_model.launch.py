@@ -16,7 +16,7 @@ compressedDepth images instead of the raw ones and decodes them here under /deco
 for a link too slow for raw images, such as WiFi to a robot; camera_info still comes from the
 camera.
 
-canopy is a lifecycle node: autostart:=true (the default) configures and activates it, and
+canopy is a lifecycle node: autostart:=true (the default) has it configure and activate itself, and
 container:=<name> loads it into that component container instead of a process of its own, so
 sources composed there hand it their messages without serialization; a multi-threaded container
 (component_container_mt) answers queries while canopy fuses.
@@ -117,6 +117,9 @@ def nodes(context: LaunchContext) -> list[Node]:
             "describe": ParameterValue(LaunchConfiguration("describe"), value_type=bool),
             "room_types_file": os.path.join(SHARE, "config", "room_types.yaml"),
             "cameras": [name for name, _ in cameras],
+            # The node configures and activates itself, which a component container needs: the
+            # launch may be gone by the time it is loaded.
+            "autostart": ParameterValue(LaunchConfiguration("autostart"), value_type=bool),
         },
     ]
     robot = LaunchConfiguration("params_file").perform(context)
@@ -128,7 +131,6 @@ def nodes(context: LaunchContext) -> list[Node]:
         ("cloud", LaunchConfiguration("cloud_topic")),
         ("descriptions", "/object_describer/descriptions"),
     ]
-    autostart = LaunchConfiguration("autostart")
     container = LaunchConfiguration("container").perform(context)
     if container:
         world_model = LoadComposableNodes(
@@ -139,7 +141,6 @@ def nodes(context: LaunchContext) -> list[Node]:
                     plugin="canopy::WorldModelNode",
                     name="canopy",
                     namespace="",
-                    autostart=autostart,
                     parameters=parameters,
                     remappings=remappings,
                     extra_arguments=[{"use_intra_process_comms": True}],
@@ -152,7 +153,6 @@ def nodes(context: LaunchContext) -> list[Node]:
             executable="world_model",
             name="canopy",
             namespace="",
-            autostart=autostart,
             output="both",
             parameters=parameters,
             remappings=remappings,

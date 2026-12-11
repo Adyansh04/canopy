@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <lifecycle_msgs/msg/state.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <stdexcept>
 #include <utility>
@@ -116,6 +117,18 @@ WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
   , tf_listener_(tf_buffer_)
 {
     declareParameters();
+    // Configured and activated once spinning, in a process of its own or a component container:
+    // no launch or lifecycle manager has to stay around to do it.
+    if (declare_parameter<bool>("autostart", false))
+    {
+        autostart_timer_ = create_wall_timer(std::chrono::nanoseconds(0), [this] {
+            autostart_timer_->cancel();
+            if (configure().id() == lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE)
+            {
+                activate();
+            }
+        });
+    }
 }
 
 WorldModelNode::CallbackReturn

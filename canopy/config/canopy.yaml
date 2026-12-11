@@ -7,6 +7,9 @@
 # dwell_time) belong in a params file of the robot's, passed as params_file.
 /**:
   ros__parameters:
+    # Configure and activate on starting, alone or in a component container; false waits for a
+    # lifecycle manager or `ros2 lifecycle set`. world_model.launch.py sets it from autostart:=.
+    autostart: false
     map_frame: "map"
     base_frame: "base_footprint"
 

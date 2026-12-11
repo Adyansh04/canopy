@@ -8,6 +8,7 @@ find_package(Eigen3 REQUIRED)
 find_package(canopy_msgs REQUIRED)
 find_package(canopy_perception REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
+find_package(lifecycle_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
@@ -98,6 +99,7 @@ target_link_libraries(canopy_node PUBLIC
   ${canopy_msgs_TARGETS}
   ${diagnostic_msgs_TARGETS}
   ${geometry_msgs_TARGETS}
+  ${lifecycle_msgs_TARGETS}
   ${nav_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
   ${std_srvs_TARGETS}
@@ -244,6 +246,8 @@ if(BUILD_TESTING)
   add_launch_test(test/test_world_edit.launch.py TARGET test_world_edit TIMEOUT 120)
   # Configure, activate, deactivate and cleanup through the lifecycle services; no simulator.
   add_launch_test(test/test_lifecycle.launch.py TARGET test_lifecycle TIMEOUT 120)
+  # canopy in a component container starts itself, with no launch left to drive it.
+  add_launch_test(test/test_container.launch.py TARGET test_container TIMEOUT 120)
   # Plans answered from the planner's thread, the reply deferred; no simulator.
   add_launch_test(test/test_deferred_plan.launch.py TARGET test_deferred_plan TIMEOUT 120)
 

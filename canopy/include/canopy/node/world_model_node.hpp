@@ -565,6 +565,7 @@ private:
     rclcpp::TimerBase::SharedPtr describe_timer_;
     rclcpp::TimerBase::SharedPtr autosave_timer_;
     rclcpp::TimerBase::SharedPtr timing_timer_;
+    rclcpp::TimerBase::SharedPtr autostart_timer_;  // Fires once, when autostart is true.
 
     // The planner's and the saver's threads, from configure to cleanup, and what they hand back.
     std::unique_ptr<detail::Worker>   planner_worker_;

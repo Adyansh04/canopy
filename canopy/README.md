@@ -92,8 +92,9 @@ Along the way:
 A lifecycle node. Configure resumes the world saved in `world_dir` and creates the publishers
 and services; activate subscribes and starts fusing, publishing and saving; deactivate stops
 that again, and the services then answer that canopy is not active; cleanup saves and lets go
-of the topics, keeping the world in memory for the next configure. The launch file configures
-and activates it unless `autostart:=false`.
+of the topics, keeping the world in memory for the next configure. With its `autostart`
+parameter true it configures and activates itself once spinning, in a process of its own or in
+a component container; the launch file sets it from `autostart:=`, true by default.
 
 One thread fuses what the sensors send and, after each change, publishes a snapshot of the
 world: an immutable copy that shares every object and layer that did not change. Three other
