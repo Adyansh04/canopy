@@ -22,3 +22,10 @@ string other_id
 
 # removed: why, such as "clean-up: floor".
 string detail
+
+# moved: where it stood before, map frame; z unused.
+geometry_msgs/Point from_position
+
+# The source and robot whose observation made it happen; empty when time or housekeeping did.
+string source
+string robot

@@ -56,6 +56,7 @@ std::vector<std::pair<int, int>> ObjectMap::linkMoves(double now)
             continue;
         }
         const Eigen::Vector2d from = old->box_centre;
+        const SourceId by = fresh->touched_by != kNoSource ? fresh->touched_by : old->touched_by;
         // The id stays; where it is, what it looks like and the belief are the new sighting's.
         old->voxels          = std::move(fresh->voxels);
         old->sighting_stamps = std::move(fresh->sighting_stamps);
@@ -74,7 +75,9 @@ std::vector<std::pair<int, int>> ObjectMap::linkMoves(double now)
         old->top_seen        = fresh->top_seen;
         old->best_view_score = fresh->best_view_score;
         old->existence       = fresh->existence;
-        old->state           = ObjectState::kActive;
+        old->sources |= fresh->sources;
+        old->touched_by = by;
+        old->state      = ObjectState::kActive;
         refreshShape(*old);
         record({ .stamp  = now,
                  .id     = old->id,
@@ -83,7 +86,8 @@ std::vector<std::pair<int, int>> ObjectMap::linkMoves(double now)
                  .at     = old->box_centre,
                  .other  = 0,
                  .detail = {},
-                 .from   = from });
+                 .from   = from,
+                 .source = by });
         noted_[old->id] = Noted{ ObjectState::kActive, old->box_centre };
         // Already in the history under its own id, that story goes on under the old one.
         if (noted_.erase(fresh->id) > 0)
@@ -95,7 +99,8 @@ std::vector<std::pair<int, int>> ObjectMap::linkMoves(double now)
                      .at     = old->box_centre,
                      .other  = old->id,
                      .detail = "moved here from elsewhere",
-                     .from   = std::nullopt });
+                     .from   = std::nullopt,
+                     .source = by });
         }
         moved.emplace_back(fresh->id, old->id);
         // Erasing shifts what follows, the old object perhaps: nothing is held across it.

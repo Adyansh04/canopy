@@ -52,6 +52,7 @@
 #include <tf2_ros/buffer.hpp>
 #include <tf2_ros/transform_listener.hpp>
 #include <vector>
+#include <vision_msgs/msg/detection3_d_array.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 
 #include "canopy/describe/describe_scheduler.hpp"
@@ -68,6 +69,7 @@
 #include "canopy/planning/second_look.hpp"
 #include "canopy/planning/travel_field.hpp"
 #include "canopy/planning/viewpoint_planner.hpp"
+#include "canopy/query/object_query.hpp"
 #include "canopy/rooms/room_model.hpp"
 #include "canopy/rooms/room_segmentation.hpp"
 #include "canopy/rooms/room_typing.hpp"
@@ -251,8 +253,10 @@ private:
     /// Publishes what a fusion step did to objects on ~/object_events, rooms as they are now.
     void publishEvents(const std::vector<ObjectEvent>& events);
     /// An event as a message, its room looked up in @p rooms.
-    [[nodiscard]] static canopy_msgs::msg::ObjectEvent
-    eventMessage(const ObjectEvent& event, const RoomModel& rooms);
+    [[nodiscard]] canopy_msgs::msg::ObjectEvent
+    eventMessage(const ObjectEvent& event, const RoomModel& rooms) const;
+    /// The configured name of @p source; empty for kNoSource.
+    [[nodiscard]] std::string sourceName(SourceId source) const;
     /// The latest snapshot, for any thread; nullptr while inactive.
     [[nodiscard]] std::shared_ptr<const WorldSnapshot> world() const
     {
@@ -361,8 +365,13 @@ private:
     [[nodiscard]] std::vector<SearchMatch> matchObjects(
         const WorldSnapshot& world, const std::string& query, const std::string& room,
         const std::vector<float>& query_embedding) const;
-    [[nodiscard]] static canopy_msgs::msg::WorldObject
-    toMessage(const WorldSnapshot& world, const MappedObject& object);
+    /// A find_objects request as a query; nullopt with @p problem set when it names an unknown
+    /// room, object or relation.
+    [[nodiscard]] std::optional<ObjectQuery> queryOf(
+        const WorldSnapshot& world, const canopy_msgs::srv::FindObjects::Request& request,
+        std::string& problem) const;
+    [[nodiscard]] canopy_msgs::msg::WorldObject
+    toMessage(const WorldSnapshot& world, const MappedObject& object, double now_s) const;
     [[nodiscard]] std::optional<DepthImage> depthView(const sensor_msgs::msg::Image& image);
     void                                    updateCameraModel(
                                            CameraFeed& camera, const std::string& frame, const builtin_interfaces::msg::Time& stamp);
@@ -574,6 +583,8 @@ private:
 
     rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::RoomArray>::SharedPtr rooms_pub_;
     rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::WorldObjectArray>::SharedPtr objects_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<vision_msgs::msg::Detection3DArray>::SharedPtr
+                                                                                  detections_pub_;
     rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::OccupancyGrid>::SharedPtr coverage_pub_;
     rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::OccupancyGrid>::SharedPtr walls_pub_;
     rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::OccupancyGrid>::SharedPtr floor_plan_pub_;

@@ -236,7 +236,8 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
                   .from   = node["from"] ? std::optional(Eigen::Vector2d(
                                              node["from"][0].as<double>(0.0),
                                              node["from"][1].as<double>(0.0))) :
-                                           std::nullopt });
+                                           std::nullopt,
+                  .source = kNoSource });
         }
     }
     catch (const YAML::Exception& exception)
