@@ -40,11 +40,12 @@ colcon build --symlink-install --packages-select canopy_perception
 | Sub | `still_image` with `still_frames` (detector) | `sensor_msgs/Image`, reliable, depth 64: keyframes, queued |
 | Pub | `~/queue` (detector) | `std_msgs/UInt32`, latched: keyframes waiting or being segmented; a tree waits for 0 before it saves the world |
 | Sub | `object_poses`, `depth/image_raw`, `camera_info` (mock) | `vision_msgs/Detection3DArray` in the camera frame, `sensor_msgs/Image`, `sensor_msgs/CameraInfo` |
+| Sub | `color/image_raw` (mock) | `sensor_msgs/Image`, rgb8 or bgr8, best effort, depth 1: the frame its overlay is drawn on |
 | Sub | `truth` (mock_observation_source) | `vision_msgs/Detection3DArray`: the simulator's ground-truth boxes, in any frame on TF |
 | Sub | `cloud` (mock_observation_source, `min_points` above 0) | `sensor_msgs/PointCloud2`, best effort, depth 1: the LiDAR's returns, in any frame on TF |
 | Pub | `observations_3d` (mock_observation_source) | `canopy_msgs/Observation3DArray`, reliable, a box per observation, in the truth's frame |
 | Pub | `~/instance_masks` (both detectors) | `canopy_msgs/InstanceMaskArray`, reliable, stamped with the image's own stamp |
-| Pub | `~/overlay` (detector) | `sensor_msgs/Image`, rgb8: the segmented frame with its masks tinted and labelled, drawn only while something subscribes |
+| Pub | `~/overlay` (both detectors) | `sensor_msgs/Image`, rgb8: the segmented frame with its masks tinted and labelled, drawn only while something subscribes |
 | Sub | `describe_requests` (describer) | `canopy_msgs/DescribeRequest` |
 | Pub | `~/descriptions` (describer) | `canopy_msgs/Description` |
 | Sub | each topic in `cameras` (segmenter) | `sensor_msgs/Image`, best effort, depth 1 |
@@ -98,6 +99,8 @@ segmenter's server address, timeout and limits; canopy's `world_model.launch.py`
 - `slugify` turns a phrase into the id it is published under: "Red Block" is `red_block`;
   `isInstanceOf` takes a numbered body (`chair_3`) as an instance of its class.
 - `countPointsInBox` counts the cloud points in an oriented box, the floor under it left out.
+- `drawMasks` tints instance masks over the image they were cut from and labels them, each label
+  in its own colour (`labelColour`).
 
 ## Why three nodes are Python
 
@@ -127,6 +130,7 @@ remaps.
 | `test_depth_history` | Pairing a late mask with its own frame, refusing one outside the tolerance, and dropping frames past the window or the frame cap. |
 | `test_phrase` | Phrases as ids, and numbered bodies as instances of a class. |
 | `test_cloud_box` | Cloud points in a box: its margins, the floor under it left out, its orientation. |
+| `test_mask_overlay` | Masks drawn over their image: a colour per label, the mask tinted and the rest of its box left, a mask off the image clipped. |
 | `test_detector` | The detector against a stub server: the request encoding, the mask message, the image's own stamp, and a phrase list that is re-read rather than cached. |
 | `test_segmenter` | The segmenter against the same stub: masks for the named camera's frame with its stamp, and a plain answer for an unknown camera or an empty prompt. |
 | `test_mock_observation_source` | The 3D mock with noise and dropout off: boxes in reach come back at their true places, one out of reach does not; with labels and `min_points`, only a labelled box its cloud hits comes back, under its phrase. |

@@ -6,6 +6,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/canopy_common.cmake)
 find_package(ament_cmake REQUIRED)
 find_package(ament_cmake_python REQUIRED)
 find_package(canopy_msgs REQUIRED)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(tf2 REQUIRED)
@@ -14,9 +15,10 @@ find_package(tf2_ros REQUIRED)
 find_package(vision_msgs REQUIRED)
 
 add_library(canopy_perception_core
-  src/cloud_box.cpp src/depth_history.cpp src/depth_image.cpp src/phrase.cpp)
+  src/cloud_box.cpp src/depth_history.cpp src/depth_image.cpp src/mask_overlay.cpp src/phrase.cpp)
 canopy_target_defaults(canopy_perception_core)
-target_link_libraries(canopy_perception_core PUBLIC ${sensor_msgs_TARGETS})
+target_link_libraries(canopy_perception_core PUBLIC
+  ${canopy_msgs_TARGETS} ${sensor_msgs_TARGETS} opencv_core opencv_imgproc)
 
 add_library(canopy_mock_detector_node src/mock_detector_node.cpp)
 canopy_target_defaults(canopy_mock_detector_node)
@@ -78,6 +80,9 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_cloud_box test/test_cloud_box.cpp)
   target_link_libraries(test_cloud_box canopy_perception_core)
+
+  ament_add_gmock(test_mask_overlay test/test_mask_overlay.cpp)
+  target_link_libraries(test_mask_overlay canopy_perception_core)
 
   find_package(launch_testing_ament_cmake REQUIRED)
 

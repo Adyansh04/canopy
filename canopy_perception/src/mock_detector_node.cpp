@@ -8,12 +8,14 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <opencv2/imgproc.hpp>
 #include <tf2/LinearMath/Quaternion.hpp>
 #include <tf2/LinearMath/Vector3.hpp>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
 #include "canopy_perception/depth_history.hpp"
 #include "canopy_perception/depth_image.hpp"
+#include "canopy_perception/mask_overlay.hpp"
 #include "canopy_perception/phrase.hpp"
 
 namespace canopy_perception
@@ -80,6 +82,13 @@ MockDetector::MockDetector(const rclcpp::NodeOptions& options)
         [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr info) {
             camera_info_ = std::move(info);
         });
+
+    // As the real detector: the masks over the colour frame, drawn only while someone watches.
+    overlay_pub_ = create_publisher<sensor_msgs::msg::Image>("~/overlay", sensorQos());
+    colour_sub_  = create_subscription<sensor_msgs::msg::Image>(
+        "color/image_raw",
+        sensorQos(),
+        [this](sensor_msgs::msg::Image::ConstSharedPtr colour) { colour_ = std::move(colour); });
 
     timer_ =
         create_wall_timer(std::chrono::duration<double>(1.0 / std::max(rate_hz, 0.1)), [this]() {
@@ -275,6 +284,31 @@ void MockDetector::publishMasks()
         }
     }
     masks_pub_->publish(masks);
+    publishOverlay(masks);
+}
+
+void MockDetector::publishOverlay(const canopy_msgs::msg::InstanceMaskArray& masks)
+{
+    if (overlay_pub_->get_subscription_count() == 0 || colour_ == nullptr ||
+        colour_->width != masks.image_width || colour_->height != masks.image_height ||
+        (colour_->encoding != "rgb8" && colour_->encoding != "bgr8"))
+    {
+        return;
+    }
+    sensor_msgs::msg::Image out = *colour_;
+    cv::Mat                 rgb(
+        static_cast<int>(out.height),
+        static_cast<int>(out.width),
+        CV_8UC3,
+        out.data.data(),
+        out.step);
+    if (out.encoding == "bgr8")
+    {
+        cv::cvtColor(rgb, rgb, cv::COLOR_BGR2RGB);
+        out.encoding = "rgb8";
+    }
+    drawMasks(rgb, masks);
+    overlay_pub_->publish(out);
 }
 
 }  // namespace canopy_perception
