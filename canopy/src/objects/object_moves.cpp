@@ -88,7 +88,7 @@ std::vector<std::pair<int, int>> ObjectMap::linkMoves(double now)
                  .detail = {},
                  .from   = from,
                  .source = by });
-        noted_[old->id] = Noted{ ObjectState::kActive, old->box_centre };
+        noted_[old->id] = Noted{ ObjectState::kActive, old->box() };
         // Already in the history under its own id, that story goes on under the old one.
         if (noted_.erase(fresh->id) > 0)
         {

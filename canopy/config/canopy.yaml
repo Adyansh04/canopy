@@ -97,9 +97,10 @@
     # in by room_types.yaml, then frontiers; done when a verify look leaves a match believed above
     # found_belief within verify_max_range_m, or, with nothing left to search, on a believed match
     # it could never stand near).
-    # reverify patrols a long session: objects believed below verify_below looked at again, then
-    # rooms whose floor was seen within coverage.max_age_s on less than fresh_floor_share of it
-    # looked around with look_headings headings from their most open spot.
+    # reverify patrols a long session: objects believed below verify_below, or not detected for
+    # verify_unseen_s, looked at again, then rooms whose floor was seen within coverage.max_age_s
+    # on less than fresh_floor_share of it looked around with look_headings headings from their
+    # most open spot.
     strategies: ["room_by_room", "two_pass", "frontier", "coverage", "target_search", "reverify"]
     default_strategy: "room_by_room"
     # Several robots sharing this world model: robots, such as ["a", "b"], each with
@@ -125,6 +126,10 @@
       reverify:
         # Between objects.existence's stale_below (0.3) and certain: a look settles it early.
         verify_below: 0.5
+        # Objects not detected for this long are looked at too, s; 0 looks only at doubtful ones.
+        # A patrol after furniture may have moved needs it: an old place seen empty is what lets
+        # the object found elsewhere keep its id.
+        verify_unseen_s: 0.0
         verify_standoff_m: 0.8
         fresh_floor_share: 0.5
         look_headings: 4
@@ -288,8 +293,9 @@
         default_mean_life_h: 72.0
         labels: ["cup", "mug", "bottle", "book", "chair", "table", "sofa", "bed", "cabinet"]
         mean_life_h: [4.0, 4.0, 8.0, 24.0, 24.0, 720.0, 2160.0, 2160.0, 2160.0]
-      # The history: a box moving this far is a move, past AMCL's drift, m; an object that
-      # appears may be one of its label missing up to relink_s, s; max_events are kept.
+      # The history: a box moving this far, past AMCL's drift, and clear of where it was is a
+      # move, m (one still over its old place has grown, as a sofa seen part at a time does); an
+      # object that appears may be one of its label missing up to relink_s, s; max_events are kept.
       move_distance: 0.5
       relink_s: 3600.0
       max_events: 2000

@@ -1,7 +1,8 @@
 /**
  * @file reverify.cpp
- * @brief A patrol for long sessions: objects whose belief has sunk looked at up close, then rooms
- *        whose floor the cameras saw too long ago looked around from their most open spot.
+ * @brief A patrol for long sessions: objects whose belief has sunk, or not seen for a while,
+ *        looked at up close, then rooms whose floor the cameras saw too long ago looked around
+ *        from their most open spot.
  */
 
 #include <algorithm>
@@ -31,16 +32,18 @@ class ReverifyStrategy final : public ExplorationStrategy
 public:
     explicit ReverifyStrategy(const Params& params)
       : verify_below_(params.get("verify_below", 0.5))
+      , verify_unseen_s_(params.get("verify_unseen_s", 0.0))
       , verify_standoff_m_(params.get("verify_standoff_m", 0.8))
       , fresh_floor_share_(params.get("fresh_floor_share", 0.5))
       , look_headings_(params.get("look_headings", 4))
     {
-        if (verify_below_ <= 0.0 || verify_below_ >= 1.0 || verify_standoff_m_ <= 0.0 ||
-            fresh_floor_share_ <= 0.0 || fresh_floor_share_ > 1.0 || look_headings_ < 1 ||
-            look_headings_ > 16)
+        if (verify_below_ <= 0.0 || verify_below_ >= 1.0 || verify_unseen_s_ < 0.0 ||
+            verify_standoff_m_ <= 0.0 || fresh_floor_share_ <= 0.0 || fresh_floor_share_ > 1.0 ||
+            look_headings_ < 1 || look_headings_ > 16)
         {
             throw ConfigError(std::format(
-                "{}: verify_below must be between 0 and 1, verify_standoff_m above 0, "
+                "{}: verify_below must be between 0 and 1, verify_unseen_s at least 0, "
+                "verify_standoff_m above 0, "
                 "fresh_floor_share above 0 and at most 1, look_headings 1 to 16",
                 params.scope()));
         }
@@ -61,7 +64,8 @@ public:
             context.planner->params().walkClearance(),
             context.robot.x,
             context.robot.y);
-        // Doubtful objects first, nearest first: a look settles whether they are still there.
+        // Doubtful objects first, nearest first: a look settles whether they are still there,
+        // and one at an old place, seen through, lets a moved object keep its id.
         for (const MappedObject* object = nearestDoubtful(context); object != nullptr;
              object                     = nearestDoubtful(context))
         {
@@ -81,9 +85,10 @@ public:
                 plan.viewpoint.kind   = ViewpointKind::kReverify;
                 plan.viewpoint.target = object->id;
                 plan.reason           = std::format(
-                    "{} is believed at {:.2f}: looking again",
+                    "{} is believed at {:.2f}, last seen {:.0f} s ago: looking again",
                     objectId(object->id),
-                    object->existence.probability(context.now_s));
+                    object->existence.probability(context.now_s),
+                    context.now_s - object->last_seen);
                 return { .plan = std::move(plan), .used_second_look = false, .pass = "objects" };
             }
         }
@@ -115,15 +120,19 @@ public:
     }
 
 private:
-    /// The nearest shown object believed below verify_below and not looked at this patrol.
+    /// The nearest shown object believed below verify_below, or not detected for verify_unseen_s
+    /// when that is above 0, and not looked at this patrol.
     [[nodiscard]] const MappedObject* nearestDoubtful(const PlanningContext& context) const
     {
         const MappedObject* nearest = nullptr;
         double              best    = std::numeric_limits<double>::infinity();
         for (const auto& object : context.world->objects)
         {
+            const bool doubtful = object->existence.probability(context.now_s) < verify_below_;
+            const bool unseen =
+                verify_unseen_s_ > 0.0 && context.now_s - object->last_seen >= verify_unseen_s_;
             if (!context.world->shown(*object) || looked_at_.contains(object->id) ||
-                object->existence.probability(context.now_s) >= verify_below_)
+                !(doubtful || unseen))
             {
                 continue;
             }
@@ -191,6 +200,7 @@ private:
     }
 
     double                verify_below_;
+    double                verify_unseen_s_;
     double                verify_standoff_m_;
     double                fresh_floor_share_;
     int                   look_headings_;

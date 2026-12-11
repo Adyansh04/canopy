@@ -107,6 +107,36 @@ TEST(ObjectHistory, KeepsTheIdOfAMugFoundElsewhereAfterItWentMissing)
     EXPECT_NEAR(moved->from->x(), 2.54, 0.05);
 }
 
+TEST(ObjectHistory, ASofaSeenPartAtATimeHasNotMoved)
+{
+    // 3.6 m long: the first view takes in its left part, the second all of it.
+    const Box    sofa{ "sofa", { 0.0, 1.6, 0.0 }, { 3.6, 2.5, 0.8 } };
+    const Camera camera;
+    ObjectMap    map;
+    const auto   left = camera.pose(0.2, 0.2, std::numbers::pi / 2.0);
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, left, { sofa }, { sofa }, stamp));
+    }
+    const MappedObject* first = byLabel(map, "sofa");
+    ASSERT_NE(first, nullptr);
+    const int             id   = first->id;
+    const Eigen::Vector2d part = first->box_centre;
+
+    const auto whole = camera.pose(1.8, -0.6, std::numbers::pi / 2.0);
+    for (const double stamp : { 3.0, 4.0 })
+    {
+        fuse(map, render(camera, whole, { sofa }, { sofa }, stamp));
+    }
+    const MappedObject* seen = byLabel(map, "sofa");
+    ASSERT_NE(seen, nullptr);
+    ASSERT_EQ(seen->id, id);
+    // Its box's middle shifted past move_distance, but the box still covers where it was.
+    ASSERT_GT((seen->box_centre - part).norm(), ObjectMapParams{}.move_distance) << "test geometry";
+    using K = ObjectEvent::Kind;
+    EXPECT_THAT(kindsOf(map, id), ::testing::ElementsAre(K::kAppeared));
+}
+
 TEST(ObjectHistory, GoesOnFromARestoredWorldWithoutRepeatingIt)
 {
     const Camera camera;

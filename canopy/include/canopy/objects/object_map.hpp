@@ -101,7 +101,7 @@ struct ObjectMapParams
     double support_below  = 0.08;    ///< A bottom this far below a support's top rests on it, m...
     double support_above  = 0.10;    ///< ...and this far above it, m...
     double support_margin = 0.05;    ///< ...within this of its sides, m.
-    double move_distance  = 0.5;     ///< A confirmed object's box moving this far moved, m.
+    double move_distance  = 0.5;     ///< A box moving this far, clear of its old place, moved, m.
     double relink_s       = 3600.0;  ///< A new object may be one of its label missing as long.
     int    max_events     = 2000;    ///< History kept; the oldest go first.
 
@@ -144,7 +144,7 @@ struct ObjectEvent
     {
         kAppeared,   ///< Confirmed here. `other`: one of its label that went missing first, which
                      ///< it may be.
-        kMoved,      ///< Its box moved move_distance or more since the last event.
+        kMoved,      ///< Its box moved move_distance or more since the last event, clear of it.
         kMissing,    ///< Looked at and not found: stale.
         kSeenAgain,  ///< Found again after it went missing.
         kRemoved,    ///< Not found again and again, or cleaned up, as `detail` says.
@@ -468,8 +468,8 @@ private:
     /// What the history last said of an object.
     struct Noted
     {
-        ObjectState     state = ObjectState::kActive;
-        Eigen::Vector2d at    = Eigen::Vector2d::Zero();
+        ObjectState state = ObjectState::kActive;
+        Footprint   box;  // Where it last said the object was.
     };
 
     void record(ObjectEvent event);

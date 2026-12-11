@@ -83,7 +83,8 @@ Along the way:
   where part of an object went. An object it occludes keeps its voxels and its belief.
 - An object found elsewhere after it went missing keeps its id when it has the same label (or
   embedding) and is in the same room: a `moved` event records both places. Without the absence at
-  the old place, both stay, as two tables would.
+  the old place, both stay, as two tables would. A tracked box that shifts `objects.move_distance`
+  is a move only once clear of where it was: a sofa's box, growing as more of it is seen, is not.
 - A frame taken while the base moves only shows what is gone and seeds candidates; confirming an
   object, its box, its crop and coverage need still frames (`moving.*`).
 - A LiDAR scan shows what is gone as a camera view does, weighted by the scan source's
@@ -250,7 +251,8 @@ nothing is left to search, with a believed match it could never stand near (the 
 otherwise with no `target_id`.
 
 `reverify` patrols a long session: it looks again at each object believed below `verify_below`,
-nearest first, then looks around each room whose floor was seen within `coverage.max_age_s` on
+or, with `verify_unseen_s` above 0, not detected for that long, nearest first; a look that sees
+through an object's old place lets one found elsewhere keep its id. Then it looks around each room whose floor was seen within `coverage.max_age_s` on
 less than `fresh_floor_share` of it, from the room's most open spot. It answers done once nothing
 is left in doubt; the next request starts another patrol.
 

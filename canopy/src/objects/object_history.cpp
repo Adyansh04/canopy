@@ -10,6 +10,7 @@
 #include <set>
 #include <utility>
 
+#include "canopy/objects/detail/object_support.hpp"
 #include "canopy/objects/object_map.hpp"
 
 namespace canopy
@@ -116,7 +117,7 @@ void ObjectMap::note(const MappedObject& object, double stamp)
     if (found == noted_.end())
     {
         event.other = missingKin(object);
-        noted_.emplace(object.id, Noted{ object.state, object.box_centre });
+        noted_.emplace(object.id, Noted{ object.state, object.box() });
         record(std::move(event));
         return;
     }
@@ -136,15 +137,19 @@ void ObjectMap::note(const MappedObject& object, double stamp)
                 event.detail = object.removed_by;
                 break;
         }
-        last = { object.state, object.box_centre };
+        last = { object.state, object.box() };
         record(std::move(event));
         return;
     }
+    // A box still over where the history last put it has grown or been re-estimated, as a big
+    // piece of furniture is when seen part at a time; only one clear of that place has moved.
     if (object.state == ObjectState::kActive &&
-        (object.box_centre - last.at).norm() >= params_.move_distance)
+        (object.box_centre - last.box.centre).norm() >= params_.move_distance &&
+        !detail::footprintsMeet(object.box(), last.box, 0.0))
     {
         event.kind = ObjectEvent::Kind::kMoved;
-        last.at    = object.box_centre;
+        event.from = last.box.centre;
+        last.box   = object.box();
         record(std::move(event));
     }
 }
