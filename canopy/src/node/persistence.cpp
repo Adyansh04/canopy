@@ -14,6 +14,7 @@
 
 #include "canopy/node/detail/tracing.hpp"
 #include "canopy/node/world_model_node.hpp"
+#include "canopy/store/scene_graph.hpp"
 
 namespace canopy
 {
@@ -82,6 +83,9 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
     // coverage.bin's map they rebuild the floor plan offline.
     cv::flip(walls_.walls(0), job.wall_hits, 0);
     job.stamp = world_stamp_;
+    // The same world for tools outside ROS, as a scene graph beside it.
+    publishSnapshot();
+    job.scene_graph = sceneGraphJson(*this->world(), world.saved_stamp_s, map_frame_);
     return job;
 }
 
@@ -119,6 +123,10 @@ WorldModelNode::SaveOutcome WorldModelNode::writeSave(const SaveJob& job) const
         !cv::imwrite((directory / "wall_hits.png").string(), job.wall_hits))
     {
         outcome.failure = "cannot write wall_hits.png";
+    }
+    if (outcome.failure.empty())
+    {
+        outcome.failure = writeSceneGraph(directory, job.scene_graph);
     }
     return outcome;
 }

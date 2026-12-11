@@ -20,6 +20,7 @@
 #include "canopy/planning/approach_pose.hpp"
 #include "canopy/planning/viewpoint_planner.hpp"
 #include "canopy/registry/registry.hpp"
+#include "canopy/strategies/room_claims.hpp"
 #include "canopy/world/world_snapshot.hpp"
 
 namespace canopy
@@ -55,6 +56,8 @@ struct PlanningContext
     const RoomTypeTable*          room_types = nullptr;  ///< Not null: what rooms hold.
     const SearchParams*           search     = nullptr;  ///< Not null: how a target is matched.
     const ApproachParams*         approach   = nullptr;  ///< Not null: how to stand at things.
+    std::string                   robot_id;          ///< The robot asking; empty with one robot.
+    RoomClaims*                   claims = nullptr;  ///< The robots' shared claims; null with one.
 };
 
 /// What a strategy planned, and which of its passes did.

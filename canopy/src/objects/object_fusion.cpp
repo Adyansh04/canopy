@@ -199,6 +199,7 @@ void ObjectMap::absorb(
     object.still_seen = object.still_seen || observation.motion == FrameMotion::kStill;
     object.sources |= observation.source < 32U ? (1U << observation.source) : 0U;
     object.touched_by = observation.source;
+    object.seen_by    = observation.source;
     object.existence.setPrior(params_.existence.priorFor(object.label()));
     object.existence.observe(observation.stamp, true, reliabilityOf(observation.source));
     object.state = ObjectState::kActive;

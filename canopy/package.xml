@@ -23,6 +23,7 @@
   <depend>lifecycle_msgs</depend>
   <depend>libopencv-dev</depend>
   <depend>nav_msgs</depend>
+  <depend>nlohmann-json-dev</depend>
   <depend>rclcpp</depend>
   <depend>rclcpp_components</depend>
   <depend>rclcpp_lifecycle</depend>

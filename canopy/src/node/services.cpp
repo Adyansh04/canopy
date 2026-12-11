@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <format>
 #include <limits>
 #include <set>
@@ -12,6 +13,7 @@
 
 #include "canopy/node/detail/node_support.hpp"
 #include "canopy/node/world_model_node.hpp"
+#include "canopy/store/scene_graph.hpp"
 
 namespace canopy
 {
@@ -423,6 +425,33 @@ void WorldModelNode::onSave(const std::shared_ptr<rmw_request_id_t>& header)
     });
 }
 
+void WorldModelNode::onExportSceneGraph(const std_srvs::srv::Trigger::Response::SharedPtr& response)
+{
+    if (!active())
+    {
+        response->message = "export_scene_graph: canopy is not active";
+        return;
+    }
+    if (world_dir_.empty())
+    {
+        response->message = "world_dir is not set; nowhere to write the scene graph";
+        return;
+    }
+    publishSnapshot();
+    const std::string json = sceneGraphJson(*world(), now().seconds(), map_frame_);
+    const WorldLock   lock(world_dir_, true);
+    const std::string failure = writeSceneGraph(world_dir_, json);
+    response->success         = failure.empty();
+    response->message         = failure.empty() ?
+                                    (std::filesystem::path(world_dir_) / "scene_graph.json").string() :
+                                    failure;
+}
+
+std::string WorldModelNode::robotOfSource(SourceId source) const
+{
+    return source < source_robots_.size() ? robots_[source_robots_[source]].id : std::string{};
+}
+
 std::string WorldModelNode::sourceName(SourceId source) const
 {
     return source < source_names_.size() ? source_names_[source] : std::string{};
@@ -450,6 +479,7 @@ WorldModelNode::eventMessage(const ObjectEvent& event, const RoomModel& rooms) c
         out.from_position.y = event.from->y();
     }
     out.source = sourceName(event.source);
+    out.robot  = robotOfSource(event.source);
     return out;
 }
 

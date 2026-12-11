@@ -64,6 +64,7 @@ Params WorldModelNode::scopedParams(const std::string& scope)
 
 void WorldModelNode::createSources()
 {
+    source_robots_.clear();
     SourceRegistry registry;
     registerBuiltinSources(registry);
     std::vector<SensorReliability> reliabilities;
@@ -73,6 +74,14 @@ void WorldModelNode::createSources()
         const auto         source = static_cast<SourceId>(index);
         const Params       params = scopedParams("source." + name);
         const auto         type   = params.require<std::string>("type");
+        // The robot it rides on: its base and stillness are that robot's.
+        const auto robot_id = params.get<std::string>("robot", "");
+        const auto robot    = robotNamed(robot_id);
+        if (!robot)
+        {
+            throw ConfigError(std::format("source.{}: no robot '{}' among robots", name, robot_id));
+        }
+        source_robots_.push_back(*robot);
         // What its detections and absences are worth to the objects' beliefs, any type.
         const SensorReliability reliability{ .p_miss  = params.get("p_miss", 0.1),
                                              .p_false = params.get("p_false", 0.05) };
@@ -89,6 +98,7 @@ void WorldModelNode::createSources()
             camera_specs_.push_back(CameraSpec{
                 .name        = name,
                 .source      = source,
+                .robot       = *robot,
                 .depth_topic = params.get<std::string>("depth_topic", name + "/depth/image_raw"),
                 .info_topic  = params.get<std::string>("info_topic", name + "/depth/camera_info"),
                 .color_topic = params.get<std::string>("color_topic", name + "/color/image_raw"),
@@ -102,7 +112,7 @@ void WorldModelNode::createSources()
                 *this,
                 SourceConfig{ .name    = name,
                               .id      = source,
-                              .robot   = 0,
+                              .robot   = static_cast<RobotId>(*robot),
                               .voxel_m = objects_.params().voxel });
             sources_.push_back(std::move(adapter));
         }
@@ -171,27 +181,78 @@ void WorldModelNode::drainSources()
     coverage_.setSurfaces(objects_.surfaces());
 }
 
+void WorldModelNode::createRobots()
+{
+    robots_.clear();
+    claims_.reset();
+    if (robot_names_.empty())
+    {
+        robots_.push_back({ .id           = {},
+                            .base_frame   = base_frame_,
+                            .odom_topic   = "odom",
+                            .motion       = {},
+                            .odometry_sub = nullptr });
+        return;
+    }
+    for (const std::string& id : robot_names_)
+    {
+        if (id.empty() || std::ranges::count(robot_names_, id) > 1)
+        {
+            throw ConfigError(std::format("robots: '{}' is empty or listed twice", id));
+        }
+        const Params params = scopedParams("robot." + id);
+        robots_.push_back(
+            { .id           = id,
+              .base_frame   = params.get<std::string>("base_frame", id + "/base_footprint"),
+              .odom_topic   = params.get<std::string>("odom_topic", id + "/odom"),
+              .motion       = {},
+              .odometry_sub = nullptr });
+        if (const auto unread = params.unread(); !unread.empty())
+        {
+            throw ConfigError(std::format("robot.{} has keys canopy does not read", id));
+        }
+    }
+    claims_ = std::make_unique<RoomClaims>(claim_timeout_s_);
+}
+
+std::optional<std::size_t> WorldModelNode::robotNamed(std::string_view id) const
+{
+    if (id.empty())
+    {
+        return robots_.empty() ? std::nullopt : std::optional<std::size_t>(0);
+    }
+    const auto found = std::ranges::find(robots_, id, &RobotFeed::id);
+    return found != robots_.end() ? std::optional<std::size_t>(found - robots_.begin()) :
+                                    std::nullopt;
+}
+
 void WorldModelNode::createStrategies()
 {
     StrategyRegistry registry;
     registerBuiltinStrategies(registry);
+    // A strategy keeps one exploration's state, so each robot has its own.
     strategies_.clear();
-    for (const std::string& name : strategy_names_)
+    strategies_.resize(robots_.size());
+    for (auto& strategies : strategies_)
     {
-        const Params params   = scopedParams("strategy." + name);
-        auto         strategy = registry.make(params.get<std::string>("type", name), params);
-        if (const auto unread = params.unread(); !unread.empty())
+        for (const std::string& name : strategy_names_)
         {
-            std::string keys;
-            for (const std::string& key : unread)
+            const Params params   = scopedParams("strategy." + name);
+            auto         strategy = registry.make(params.get<std::string>("type", name), params);
+            if (const auto unread = params.unread(); !unread.empty())
             {
-                keys += keys.empty() ? key : ", " + key;
+                std::string keys;
+                for (const std::string& key : unread)
+                {
+                    keys += keys.empty() ? key : ", " + key;
+                }
+                throw ConfigError(
+                    std::format("strategy.{} has keys it does not read: {}", name, keys));
             }
-            throw ConfigError(std::format("strategy.{} has keys it does not read: {}", name, keys));
+            strategies.emplace(name, std::move(strategy));
         }
-        strategies_.emplace(name, std::move(strategy));
     }
-    if (!strategies_.contains(default_strategy_))
+    if (!strategies_.front().contains(default_strategy_))
     {
         throw ConfigError(
             std::format("default_strategy '{}' is not among the strategies", default_strategy_));

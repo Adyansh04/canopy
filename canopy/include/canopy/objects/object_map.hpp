@@ -221,6 +221,8 @@ struct MappedObject
     std::uint32_t sources = 0;
     /// The source whose observation or view changed it in the fusion step under way.
     SourceId touched_by = kNoSource;
+    /// The source of its latest sighting since the world was loaded; kNoSource before one.
+    SourceId seen_by = kNoSource;
     /// Stamps of the latest counted sightings, oldest first, s: a mask that comes back late counts
     /// against these, not only against the newest.
     std::vector<double> sighting_stamps;

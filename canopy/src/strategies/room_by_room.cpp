@@ -69,8 +69,9 @@ public:
         reopenGrownRooms(*world.rooms);
         const Room* here =
             world.rooms->byLabel(world.rooms->labelAt(context.robot.x, context.robot.y));
-        if (here != nullptr && !finished_.contains(here->id))
+        if (here != nullptr && !finished_.contains(here->id) && openTo(context, *here))
         {
+            claim(context, *here);
             // Arrived in a room: look around once from where it is first stood in.
             if (entered_.insert(here->id).second)
             {
@@ -105,11 +106,11 @@ public:
                          .used_second_look = false,
                          .pass             = "room " + here->id };
             }
-            finish(*here);
+            finish(context, *here);
         }
         // On to the next room with work: through a doorway of this one when it has one.
-        for (const Room* room = nextRoom(world, here, context.robot); room != nullptr;
-             room             = nextRoom(world, here, context.robot))
+        for (const Room* room = nextRoom(context, here); room != nullptr;
+             room             = nextRoom(context, here))
         {
             Plan first = context.planner->nextCoverageInRoom(
                 *context.coverage,
@@ -119,11 +120,12 @@ public:
                 world.plan);
             if (first.status != PlanStatus::kDone)
             {
+                claim(context, *room);
                 return { .plan             = std::move(first),
                          .used_second_look = false,
                          .pass             = "to room " + room->id };
             }
-            finish(*room);
+            finish(context, *room);
         }
         // Every room seen: the pockets of unknown the frontiers left too small to walk to.
         Plan pocket =
@@ -163,7 +165,30 @@ private:
         return plan;
     }
 
-    void finish(const Room& room) { finished_[room.id] = room.region.area; }
+    /// Done with @p room: it opens again only when SLAM grows it, and another robot may take it.
+    void finish(const PlanningContext& context, const Room& room)
+    {
+        finished_[room.id] = room.region.area;
+        if (context.claims != nullptr)
+        {
+            context.claims->release(room.id, context.robot_id);
+        }
+    }
+
+    /// Whether the asking robot may work in @p room: no other robot holds it.
+    [[nodiscard]] static bool openTo(const PlanningContext& context, const Room& room)
+    {
+        return context.claims == nullptr ||
+               context.claims->openTo(room.id, context.robot_id, context.now_s);
+    }
+
+    static void claim(const PlanningContext& context, const Room& room)
+    {
+        if (context.claims != nullptr)
+        {
+            context.claims->claim(room.id, context.robot_id, context.now_s);
+        }
+    }
 
     /// Finished rooms that SLAM has grown by more than reopen_area_share open again.
     void reopenGrownRooms(const RoomModel& rooms)
@@ -179,20 +204,22 @@ private:
         }
     }
 
-    /// The unfinished room behind the nearest doorway of @p here; else the nearest unfinished
-    /// room by its centre; null when every room is finished.
-    [[nodiscard]] const Room*
-    nextRoom(const WorldSnapshot& world, const Room* here, const Pose2D& robot) const
+    /// The unfinished room open to the asking robot behind the nearest doorway of @p here; else
+    /// the nearest such room by its centre; null when there is none.
+    [[nodiscard]] const Room* nextRoom(const PlanningContext& context, const Room* here) const
     {
-        const Room* best          = nullptr;
-        double      best_distance = std::numeric_limits<double>::infinity();
+        const WorldSnapshot& world         = *context.world;
+        const Pose2D&        robot         = context.robot;
+        const Room*          best          = nullptr;
+        double               best_distance = std::numeric_limits<double>::infinity();
         if (here != nullptr)
         {
             for (const RegionContact& contact : here->region.contacts)
             {
                 const Room*  other    = world.rooms->byLabel(contact.to_label);
                 const double distance = std::hypot(contact.x - robot.x, contact.y - robot.y);
-                if (other != nullptr && !finished_.contains(other->id) && distance < best_distance)
+                if (other != nullptr && !finished_.contains(other->id) && openTo(context, *other) &&
+                    distance < best_distance)
                 {
                     best          = other;
                     best_distance = distance;
@@ -207,7 +234,7 @@ private:
         {
             const double distance =
                 std::hypot(room.region.centroid_x - robot.x, room.region.centroid_y - robot.y);
-            if (!finished_.contains(room.id) && distance < best_distance)
+            if (!finished_.contains(room.id) && openTo(context, room) && distance < best_distance)
             {
                 best          = &room;
                 best_distance = distance;

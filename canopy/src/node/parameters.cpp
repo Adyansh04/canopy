@@ -328,6 +328,14 @@ void WorldModelNode::declareParameters()
                                   "target_search",
                                   "reverify" });
     declareInto(*this, "default_strategy", default_strategy_);
+    // Several robots: each under robot.<id>.; createRobots() reads them at configure.
+    robot_names_ =
+        declare_parameter<std::vector<std::string>>("robots", std::vector<std::string>{});
+    declareInto(*this, "claim_timeout_s", claim_timeout_s_);
+    if (!(claim_timeout_s_ > 0.0))
+    {
+        throw ConfigError("claim_timeout_s must be above 0");
+    }
 }
 
 }  // namespace canopy

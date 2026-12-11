@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "canopy.scene_graph/1",
+  "title": "canopy scene graph",
+  "description": "A building as canopy knows it: its rooms and the objects in them. Positions in frame, m; angles in rad; times in the world model's clock, s.",
+  "type": "object",
+  "required": ["schema", "frame", "stamp", "building", "rooms", "objects"],
+  "properties": {
+    "schema": { "const": "canopy.scene_graph/1" },
+    "frame": { "type": "string", "description": "The frame positions are in, such as map." },
+    "stamp": { "type": "number", "description": "When it was written and beliefs were read, s." },
+    "building": {
+      "type": "object",
+      "required": ["floor_area", "room_count", "object_count"],
+      "properties": {
+        "floor_area": { "type": "number", "minimum": 0, "description": "The rooms' area, m^2." },
+        "room_count": { "type": "integer", "minimum": 0 },
+        "object_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "rooms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "type", "type_confidence", "area", "centroid", "outline", "doorways", "neighbours", "objects"],
+        "properties": {
+          "id": { "type": "string", "description": "Stays with the room as the map grows, such as R3." },
+          "name": { "type": "string" },
+          "type": { "type": "string", "description": "A room type such as kitchen; empty when untyped." },
+          "type_confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "area": { "type": "number", "minimum": 0, "description": "m^2." },
+          "centroid": { "$ref": "#/$defs/point2" },
+          "outline": { "type": "array", "items": { "$ref": "#/$defs/point2" }, "description": "Counter-clockwise." },
+          "doorways": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["to", "at", "width"],
+              "properties": {
+                "to": { "type": "string", "description": "The room on the other side." },
+                "at": { "$ref": "#/$defs/point2" },
+                "width": { "type": "number", "minimum": 0, "description": "Clear width, m." }
+              }
+            }
+          },
+          "neighbours": { "type": "array", "items": { "type": "string" } },
+          "objects": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "objects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "name", "room", "state", "box", "existence", "observations", "last_seen", "relations"],
+        "properties": {
+          "id": { "type": "string", "description": "Such as O12; never reused." },
+          "label": { "type": "string" },
+          "name": { "type": "string", "description": "A description's name; empty until described." },
+          "room": { "type": "string", "description": "The room its footprint's centre is in; empty when outside every room." },
+          "state": { "enum": ["active", "stale", "removed"] },
+          "box": {
+            "type": "object",
+            "required": ["centre", "size", "yaw"],
+            "properties": {
+              "centre": { "$ref": "#/$defs/point3" },
+              "size": { "$ref": "#/$defs/point3" },
+              "yaw": { "type": "number" }
+            }
+          },
+          "existence": { "type": "number", "minimum": 0, "maximum": 1, "description": "Belief it is still there." },
+          "observations": { "type": "integer", "minimum": 0 },
+          "last_seen": { "type": "number" },
+          "relations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["relation", "object"],
+              "properties": {
+                "relation": { "enum": ["on"] },
+                "object": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "point2": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+    "point3": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+  }
+}

@@ -93,38 +93,45 @@ void WorldModelNode::onCameraInfo(
     }
 }
 
-void WorldModelNode::onOdometry(const nav_msgs::msg::Odometry::ConstSharedPtr& odometry)
+void WorldModelNode::onOdometry(
+    std::size_t robot, const nav_msgs::msg::Odometry::ConstSharedPtr& odometry)
 {
-    const double stamp = seconds(odometry->header.stamp);
+    std::deque<MotionSample>& motion = robots_[robot].motion;
+    const double              stamp  = seconds(odometry->header.stamp);
     // Kept in stamp order for the window search in stillOver: a late sample is dropped.
-    if (!motion_.empty() && stamp < motion_.back().stamp_s)
+    if (!motion.empty() && stamp < motion.back().stamp_s)
     {
         return;
     }
     const auto& where = odometry->pose.pose;
     const auto& twist = odometry->twist.twist;
-    motion_.push_back({ .stamp_s = stamp,
-                        .x       = where.position.x,
-                        .y       = where.position.y,
-                        .yaw     = yawOf(where.orientation),
-                        .vx      = twist.linear.x,
-                        .vy      = twist.linear.y,
-                        .wz      = twist.angular.z });
-    while (motion_.front().stamp_s < stamp - 30.0)
+    motion.push_back({ .stamp_s = stamp,
+                       .x       = where.position.x,
+                       .y       = where.position.y,
+                       .yaw     = yawOf(where.orientation),
+                       .vx      = twist.linear.x,
+                       .vy      = twist.linear.y,
+                       .wz      = twist.angular.z });
+    while (motion.front().stamp_s < stamp - 30.0)
     {
-        motion_.pop_front();
+        motion.pop_front();
     }
 }
 
-bool WorldModelNode::wasStill(double stamp) const
+bool WorldModelNode::wasStill(std::size_t robot, double stamp) const
 {
     return !require_stillness_ ||
-           stillOver(motion_, stamp, settle_s_, still_linear_, still_angular_);
+           stillOver(robots_[robot].motion, stamp, settle_s_, still_linear_, still_angular_);
 }
 
-bool WorldModelNode::wasSteady(double stamp) const
+bool WorldModelNode::wasSteady(std::size_t robot, double stamp) const
 {
-    return steadyOver(motion_, stamp, settle_s_, moving_max_turn_rate_, moving_max_tf_age_s_);
+    return steadyOver(
+        robots_[robot].motion,
+        stamp,
+        settle_s_,
+        moving_max_turn_rate_,
+        moving_max_tf_age_s_);
 }
 
 bool WorldModelNode::viewStill(const std::string& frame, double stamp) const
@@ -168,12 +175,12 @@ WorldModelNode::mapFrom(const std::string& frame, const builtin_interfaces::msg:
     }
 }
 
-std::optional<Pose2D> WorldModelNode::robotPose() const
+std::optional<Pose2D> WorldModelNode::robotPose(std::size_t robot) const
 {
     try
     {
         const auto transform =
-            tf_buffer_.lookupTransform(map_frame_, base_frame_, tf2::TimePointZero);
+            tf_buffer_.lookupTransform(map_frame_, robots_[robot].base_frame, tf2::TimePointZero);
         return Pose2D{ transform.transform.translation.x,
                        transform.transform.translation.y,
                        yawOf(transform.transform.rotation) };
@@ -241,7 +248,7 @@ void WorldModelNode::updateCameraModel(
     try
     {
         const Eigen::Isometry3d base_from_camera = tf2::transformToEigen(
-            tf_buffer_.lookupTransform(base_frame_, frame, rclcpp::Time(stamp)));
+            tf_buffer_.lookupTransform(robots_[camera.robot].base_frame, frame, rclcpp::Time(stamp)));
         const Eigen::Vector3d axis = base_from_camera.linear().col(2);
         const Intrinsics&     k    = *camera.intrinsics;
         CameraModel           model;
@@ -306,7 +313,7 @@ void WorldModelNode::integratePending()
             {
                 continue;
             }
-            if (!wasStill(stamp))
+            if (!wasStill(camera.robot, stamp))
             {
                 ++depth_tally_.moving;
                 continue;

@@ -95,8 +95,10 @@ public:
         reopenGrownRooms(*world.rooms);
         const Room* here =
             world.rooms->byLabel(world.rooms->labelAt(context.robot.x, context.robot.y));
-        if (here != nullptr && !searched_.contains(here->id) && entered_.insert(here->id).second)
+        if (here != nullptr && !searched_.contains(here->id) && openTo(context, *here) &&
+            entered_.insert(here->id).second)
         {
+            claim(context, *here);
             return { .plan             = lookAround(context, here->id),
                      .used_second_look = false,
                      .pass             = "room " + here->id };
@@ -112,11 +114,16 @@ public:
                 world.plan);
             if (inside.status != PlanStatus::kDone)
             {
+                claim(context, *room);
                 return { .plan             = std::move(inside),
                          .used_second_look = false,
                          .pass             = "room " + room->id };
             }
             searched_[room->id] = room->region.area;
+            if (context.claims != nullptr)
+            {
+                context.claims->release(room->id, context.robot_id);
+            }
         }
         // Every room mapped so far is searched: the frontiers lead to the rest.
         Plan frontier = context.planner->nextFrontier(world.plan, world.geometry, context.robot);
@@ -295,7 +302,7 @@ private:
         double               best_distance = std::numeric_limits<double>::infinity();
         for (const Room& room : context.world->rooms->rooms())
         {
-            if (searched_.contains(room.id))
+            if (searched_.contains(room.id) || !openTo(context, room))
             {
                 continue;
             }
@@ -319,6 +326,21 @@ private:
             }
         }
         return best;
+    }
+
+    /// Whether the asking robot may search @p room: no other robot holds it.
+    [[nodiscard]] static bool openTo(const PlanningContext& context, const Room& room)
+    {
+        return context.claims == nullptr ||
+               context.claims->openTo(room.id, context.robot_id, context.now_s);
+    }
+
+    static void claim(const PlanningContext& context, const Room& room)
+    {
+        if (context.claims != nullptr)
+        {
+            context.claims->claim(room.id, context.robot_id, context.now_s);
+        }
     }
 
     /// Searched rooms that SLAM has grown by more than reopen_area_share are searched again.

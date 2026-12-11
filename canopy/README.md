@@ -157,6 +157,7 @@ queries wait for fusion.
 | Srv | `~/save` | `std_srvs/Trigger`: writes the world to `world_dir` (it also saves every minute), unless someone else changed it on disk since |
 | Srv | `~/reload` | `std_srvs/Trigger`: takes the world in `world_dir` as it is on disk now, e.g. after the map editor |
 | Srv | `~/clean_up` | `std_srvs/Trigger`: once exploring is over, marks removed what is surely not an object (the floor, a piece inside something far more seen), with the reason; the map editor can bring any back |
+| Srv | `~/export_scene_graph` | `std_srvs/Trigger`: writes `scene_graph.json` to `world_dir` now, without a save; its message is the file's path |
 
 - **Parameters**, each with its reason: `config/canopy.yaml`.
 - **Room types and synonyms**: `config/room_types.yaml`. "dustbin" finds what the detector calls a
@@ -178,6 +179,7 @@ queries wait for fusion.
 | `world.yaml` | Rooms and objects in plain text: ids, names, types, boxes, what rests on what, and the newest `max_events` of what happened to them. |
 | `objects.bin`, `coverage.bin`, `crops/` | Object voxels, what the camera has seen with the map SLAM made and when, and each object's best view. |
 | `wall_hits.png` | The LiDAR's returns at wall height, to rebuild the floor plan offline. |
+| `scene_graph.json` | The building as a scene graph for tools outside ROS: rooms with outlines, doorways and neighbours, and the objects canopy shows, with their rooms, boxes, beliefs, last sightings and what each rests on. `schema/scene_graph.schema.json` (installed in the package's share) defines it as `canopy.scene_graph/1`. |
 
 A later run with the same `world_dir` on the same map picks all of it up and carries on. What an
 operator fixed with the [map editor](../editor) stays fixed: their labels, boxes and room types
@@ -257,6 +259,18 @@ way will not help).
 
 Nav2's `NavigateToPose` and `Spin` are enough for the walking. grove-g1's `explore.xml` is one
 such tree.
+
+### Several robots
+
+One canopy can serve several robots that share a map. List them in `robots`, such as
+`["a", "b"]`, each with `robot.<id>.base_frame` and `robot.<id>.odom_topic` (unset:
+`<id>/base_footprint` and `<id>/odom`), and name each source's robot in `source.<name>.robot`.
+A frame then counts only when its own robot's base was still. `next_viewpoint` plans for the robot
+its request's `robot` names, with strategies of its own, and refuses one canopy does not serve.
+`room_by_room` and `target_search` keep robots apart: a room a robot works in is its own until it
+finishes it or `claim_timeout_s` (120 s) passes without a plan there. Every object names the robot
+that saw it last (`robot`), and every event the robot whose source made it. `get_approach_pose`
+and the markers use the first robot.
 
 ## Tools
 

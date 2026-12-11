@@ -63,7 +63,7 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
         const auto color = camera.pending_color.front();
         camera.pending_color.pop_front();
         const double stamp = seconds(color->header.stamp);
-        if (!wasStill(stamp))
+        if (!wasStill(camera.robot, stamp))
         {
             continue;
         }
@@ -85,11 +85,12 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
         {
             continue;  // The next frame of this view is tried instead.
         }
-        camera.keyframes.push_back({ .stamp_s         = stamp,
-                                     .color           = color,
-                                     .depth           = depth,
-                                     .map_from_camera = *pose,
-                                     .map_from_base = mapFrom(base_frame_, color->header.stamp) });
+        camera.keyframes.push_back(
+            { .stamp_s         = stamp,
+              .color           = color,
+              .depth           = depth,
+              .map_from_camera = *pose,
+              .map_from_base   = mapFrom(robots_[camera.robot].base_frame, color->header.stamp) });
         while (camera.keyframes.size() > keyframe_max_)
         {
             camera.keyframes.pop_front();
@@ -150,10 +151,10 @@ void WorldModelNode::integrateMasks(
     }
     else
     {
-        if (!wasStill(stamp))
+        if (!wasStill(camera.robot, stamp))
         {
             // Too loose in pose to place what it sees, it still shows what is gone and what is new.
-            if (!wasSteady(stamp))
+            if (!wasSteady(camera.robot, stamp))
             {
                 ++mask_tally_.moving;
                 return;
@@ -167,7 +168,7 @@ void WorldModelNode::integrateMasks(
             return;
         }
         pose  = mapFrom(depth->header.frame_id, depth->header.stamp);
-        base  = mapFrom(base_frame_, masks.header.stamp);
+        base  = mapFrom(robots_[camera.robot].base_frame, masks.header.stamp);
         color = camera.color_history.at(stamp);
     }
     const auto view = depthView(*depth);
