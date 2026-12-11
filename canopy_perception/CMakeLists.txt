@@ -13,7 +13,8 @@ find_package(tf2_geometry_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(vision_msgs REQUIRED)
 
-add_library(canopy_perception_core src/depth_history.cpp src/depth_image.cpp src/phrase.cpp)
+add_library(canopy_perception_core
+  src/cloud_box.cpp src/depth_history.cpp src/depth_image.cpp src/phrase.cpp)
 canopy_target_defaults(canopy_perception_core)
 target_link_libraries(canopy_perception_core PUBLIC ${sensor_msgs_TARGETS})
 
@@ -35,8 +36,11 @@ target_link_libraries(mock_detector PUBLIC canopy_mock_detector_node)
 add_library(canopy_mock_observation_source_node src/mock_observation_source_node.cpp)
 canopy_target_defaults(canopy_mock_observation_source_node)
 target_link_libraries(canopy_mock_observation_source_node PUBLIC
+  canopy_perception_core
   rclcpp::rclcpp
+  tf2_geometry_msgs::tf2_geometry_msgs
   tf2_ros::tf2_ros
+  ${sensor_msgs_TARGETS}
   ${canopy_msgs_TARGETS}
   ${vision_msgs_TARGETS}
 )
@@ -71,6 +75,9 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_phrase test/test_phrase.cpp)
   target_link_libraries(test_phrase canopy_perception_core)
+
+  ament_add_gmock(test_cloud_box test/test_cloud_box.cpp)
+  target_link_libraries(test_cloud_box canopy_perception_core)
 
   find_package(launch_testing_ament_cmake REQUIRED)
 
