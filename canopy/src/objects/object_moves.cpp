@@ -41,8 +41,10 @@ std::vector<std::pair<int, int>> ObjectMap::linkMoves(double now)
     std::vector<std::pair<int, int>> moved;
     for (auto fresh = objects_.begin(); fresh != objects_.end();)
     {
-        // Only one just confirmed: the history has not taken it in yet.
-        if (fresh->state != ObjectState::kActive || !confirmed(*fresh) || noted_.contains(fresh->id))
+        // One found while the other was out of sight, in either order: seen at its new place
+        // first, it is linked once the old place is seen empty.
+        if (fresh->state != ObjectState::kActive || !confirmed(*fresh) ||
+            fresh->existence.missedSinceDetected())
         {
             ++fresh;
             continue;
@@ -83,6 +85,18 @@ std::vector<std::pair<int, int>> ObjectMap::linkMoves(double now)
                  .detail = {},
                  .from   = from });
         noted_[old->id] = Noted{ ObjectState::kActive, old->box_centre };
+        // Already in the history under its own id, that story goes on under the old one.
+        if (noted_.erase(fresh->id) > 0)
+        {
+            record({ .stamp  = now,
+                     .id     = fresh->id,
+                     .kind   = ObjectEvent::Kind::kMerged,
+                     .label  = old->label(),
+                     .at     = old->box_centre,
+                     .other  = old->id,
+                     .detail = "moved here from elsewhere",
+                     .from   = std::nullopt });
+        }
         moved.emplace_back(fresh->id, old->id);
         // Erasing shifts what follows, the old object perhaps: nothing is held across it.
         fresh = objects_.erase(fresh);

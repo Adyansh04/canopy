@@ -366,8 +366,11 @@ private:
     [[nodiscard]] std::optional<DepthImage> depthView(const sensor_msgs::msg::Image& image);
     void                                    updateCameraModel(
                                            CameraFeed& camera, const std::string& frame, const builtin_interfaces::msg::Time& stamp);
-    void storeCrop(
-        const MappedObject& object, const sensor_msgs::msg::Image& color, const MaskInput& mask);
+    /// Crops, from a still frame, confirmed objects that have none, a few at a time.
+    void                 cropUnseen(const DepthView& view, const sensor_msgs::msg::Image& color);
+    static constexpr int kCropsPerFrame = 2;  // Each one is a JPEG encode on the saver thread.
+    void                 storeCrop(
+                        const MappedObject& object, const sensor_msgs::msg::Image& color, const MaskInput& mask);
     /// Keeps the newest colour frame as a view of the room the robot stands in.
     void storeRoomView();
     /// A second look chosen on the fusion thread: where to stand, and which glimpses to face.
@@ -522,6 +525,7 @@ private:
     std::vector<float>       depth_scratch_;
     std::deque<MotionSample> motion_;  // Odometry, for stillness.
     Crops                    crops_;
+    double last_scan_fusion_ = -1e9;  // When scans alone last went to the objects, s.
     std::map<std::string, std::deque<std::vector<std::uint8_t>>> room_views_;  // JPEGs by room id.
     bool                                                         dirty_ = false;
     // Frames since the last viewpoint, by what became of them.

@@ -70,6 +70,37 @@ TEST(ObjectMoves, ATableMoved2mKeepsItsIdAndTakesItsNewPlace)
     EXPECT_NEAR(move->from->x(), 0.6, 0.15);
 }
 
+TEST(ObjectMoves, ATableSeenAtItsNewPlaceFirstKeepsItsIdOnceTheOldIsSeenEmpty)
+{
+    const Camera camera = longView();
+    // Two cameras: one sees only the old place, one only the new.
+    const auto here  = camera.pose(-0.4, -1.5, std::numbers::pi / 2.0);
+    const auto there = camera.pose(3.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap  map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, here, { kHere }, { kHere }, stamp));
+    }
+    const int id = byLabel(map, "table")->id;
+    // Found at its new place before the old place is looked at again: two tables for now.
+    for (const double stamp : { 3.0, 4.0 })
+    {
+        fuse(map, render(camera, there, { kThere }, { kThere }, stamp));
+    }
+    ASSERT_EQ(countActive(map), 2);
+    for (const double stamp : { 5.0, 6.0, 7.0 })
+    {
+        fuse(map, render(camera, here, { kThere }, {}, stamp));
+    }
+    EXPECT_EQ(countActive(map), 1);
+    const MappedObject* table = std::as_const(map).find(id);
+    ASSERT_NE(table, nullptr);
+    EXPECT_EQ(table->state, ObjectState::kActive);
+    EXPECT_NEAR(table->box_centre.x(), 2.6, 0.15);
+    using K = ObjectEvent::Kind;
+    EXPECT_THAT(kindsOf(map, id), ::testing::Contains(K::kMoved));
+}
+
 TEST(ObjectMoves, ASecondTableBesideOneStillThereMakesTwo)
 {
     const Camera camera = longView();

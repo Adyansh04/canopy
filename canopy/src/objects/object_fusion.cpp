@@ -351,6 +351,11 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
     // A camera's frame looks for what is gone, sparing what the same source saw in it.
     for (const SourceView& view : batch.views())
     {
+        if (const auto* scan = std::get_if<ScanView>(&view))
+        {
+            clearScan(*scan);
+            continue;
+        }
         const auto* depth = std::get_if<DepthView>(&view);
         if (depth == nullptr)
         {

@@ -85,6 +85,10 @@ Along the way:
   the old place, both stay, as two tables would.
 - A frame taken while the base moves only shows what is gone and seeds candidates; confirming an
   object, its box, its crop and coverage need still frames (`moving.*`).
+- A LiDAR scan shows what is gone as a camera view does, weighted by the scan source's
+  `p_miss` and `p_false`, at most every `objects.scan_absence_gap_s`; it removes no voxels.
+- An object no mask has outlined, from a LiDAR or a 3D detector, takes its crop from the first
+  still camera frame that shows it whole, and the describer names it from that.
 - Furniture boxes snap to the outline the map shows under them, so an approach pose is computed
   from where the sofa really is. It stands square to a side, as near its middle as a short walk
   allows, and at a corner only when no side is clear (`approach.*` in `config/canopy.yaml`).

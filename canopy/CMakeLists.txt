@@ -41,6 +41,7 @@ add_library(canopy_core
   src/objects/object_history.cpp
   src/objects/object_map.cpp
   src/objects/object_moves.cpp
+  src/objects/object_views.cpp
   src/objects/object_search.cpp
   src/objects/ray_clearing.cpp
   src/observations/box_sampling.cpp
@@ -284,6 +285,8 @@ if(BUILD_TESTING)
   add_launch_test(test/test_sources.launch.py TARGET test_sources TIMEOUT 120)
   # Plans answered from the planner's thread, the reply deferred; no simulator.
   add_launch_test(test/test_deferred_plan.launch.py TARGET test_deferred_plan TIMEOUT 120)
+  # A cabinet moved under the LiDAR's eye keeps its id: appeared, then moved; no simulator.
+  add_launch_test(test/test_live_changes.launch.py TARGET test_live_changes TIMEOUT 120)
 
   canopy_add_lint_tests()
 endif()

@@ -255,6 +255,11 @@
       # A view taken while moving may be turned this far from its pose (rad): it shows an object gone
       # only where every pixel this far around (about 9 px at 433 px focal length) sees through.
       moving_pose_error_rad: 0.02
+      # A LiDAR shows an object gone at most every scan_absence_gap_s (s): its scans repeat one
+      # look, and the belief takes each update as independent. Returns are binned by direction in
+      # scan_bin_rad steps (rad, 1 degree: about a voxel at 3 m).
+      scan_absence_gap_s: 1.0
+      scan_bin_rad: 0.0175
       # A table seen from two sides fuses into two parts that share no voxels but touch; tables and
       # shelves are also seen as legs and ends, apart, but never joined into anything longer.
       merge_gap: 0.10

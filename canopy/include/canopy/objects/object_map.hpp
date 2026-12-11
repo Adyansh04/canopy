@@ -95,6 +95,9 @@ struct ObjectMapParams
     /// How far a view taken while moving may be turned from its pose: it shows an object gone only
     /// where every pixel this far around sees through, rad.
     double moving_pose_error_rad = 0.02;
+    /// A LiDAR shows an object gone at most this often, s: its scans are one look, repeated.
+    double scan_absence_gap_s = 1.0;
+    double scan_bin_rad       = 0.0175;  ///< Directions a scan's rays are binned by, rad.
     double support_below  = 0.08;    ///< A bottom this far below a support's top rests on it, m...
     double support_above  = 0.10;    ///< ...and this far above it, m...
     double support_margin = 0.05;    ///< ...within this of its sides, m.
@@ -113,6 +116,16 @@ struct ObjectMapParams
                                              "shelf",     "bookshelf",    "nightstand",
                                              "cabinet",   "dresser",      "tv stand",
                                              "workbench", "side table" };
+};
+
+/// An object's pixels in a camera frame: a region of interest and its mask.
+struct ObjectSilhouette
+{
+    int                       x      = 0;
+    int                       y      = 0;
+    int                       width  = 0;
+    int                       height = 0;
+    std::vector<std::uint8_t> mask;  ///< width x height, row-major; non-zero where it shows.
 };
 
 enum class ObjectState : std::uint8_t
@@ -297,6 +310,24 @@ public:
      */
     void clearView(const DepthView& view, std::span<const int> matched);
 
+    /**
+     * @brief What a LiDAR scan shows of the objects in range: what is gone.
+     * @details The scan's returns are binned by direction from its origin. A voxel shows as gone
+     * where the nearest return in its direction lies well past it; an object mostly gone takes
+     * an absence, weighted by the scan source's reliability, at most every `scan_absence_gap_s`.
+     * A scan removes no voxels.
+     */
+    void clearScan(const ScanView& scan);
+
+    /**
+     * @brief Where @p object shows in a still depth view, for a crop of an object no mask has
+     *        outlined.
+     * @return The pixels its voxels fall on where the depth agrees; nothing when the frame cuts
+     *         it off, something stands in front of it, or it shows smaller than @p min_size_px.
+     */
+    [[nodiscard]] std::optional<ObjectSilhouette>
+    silhouette(const MappedObject& object, const DepthView& view, int min_size_px) const;
+
     /// How a camera lifts its masks for this map: its voxels and depth limits.
     [[nodiscard]] LiftParams liftParams() const;
 
@@ -447,7 +478,8 @@ private:
     std::optional<double>          last_housekeeping_;    // When merging and pruning last ran, s.
     std::vector<SensorReliability> reliabilities_;        // By SourceId.
     std::function<int(const Eigen::Vector2d&)> room_of_;  // Room label at a point; 0 outside.
-    std::vector<Detection> detections_;  // Per observation, reused between batches.
+    std::vector<Detection> detections_;    // Per observation, reused between batches.
+    std::vector<float>     scan_nearest_;  // Per direction bin, reused between scans, m.
     double                 frame_yaw_ = 0.0;
 };
 

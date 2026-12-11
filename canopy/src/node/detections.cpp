@@ -229,13 +229,14 @@ void WorldModelNode::integrateMasks(
         batch_.add(*observation);
         lifted_from.push_back(slot);
     }
-    batch_.add(SourceView{ DepthView{ .source           = camera.source,
-                                      .stamp            = stamp,
-                                      .depth            = *view,
-                                      .intrinsics       = k,
-                                      .map_from_camera  = *pose,
-                                      .motion           = motion,
-                                      .credits_coverage = false } });
+    const DepthView seen{ .source           = camera.source,
+                          .stamp            = stamp,
+                          .depth            = *view,
+                          .intrinsics       = k,
+                          .map_from_camera  = *pose,
+                          .motion           = motion,
+                          .credits_coverage = false };
+    batch_.add(SourceView{ seen });
     const FusionOutcome fused = objects_.integrate(batch_, stamp);
     dirty_                    = true;
     publishEvents(fused.events);
@@ -255,7 +256,40 @@ void WorldModelNode::integrateMasks(
             }
         }
     }
+    // An object no mask has outlined, from a LiDAR or a 3D detector, takes its crop from the first
+    // still frame that shows it whole; the describer then names it as any other.
+    if (motion == FrameMotion::kStill && color != nullptr)
+    {
+        cropUnseen(seen, *color);
+    }
     coverage_.setSurfaces(objects_.surfaces());
+}
+
+void WorldModelNode::cropUnseen(const DepthView& view, const sensor_msgs::msg::Image& color)
+{
+    int taken = 0;
+    for (const MappedObject& object : std::as_const(objects_).objects())
+    {
+        if (taken >= kCropsPerFrame || object.state != ObjectState::kActive ||
+            !objects_.confirmed(object) || crops_.contains(object.id))
+        {
+            continue;
+        }
+        const auto shown = objects_.silhouette(object, view, describe_min_crop_);
+        if (!shown)
+        {
+            continue;
+        }
+        MaskInput input;
+        input.label  = object.label();
+        input.x      = shown->x;
+        input.y      = shown->y;
+        input.width  = shown->width;
+        input.height = shown->height;
+        input.mask   = shown->mask.data();
+        storeCrop(object, color, input);
+        ++taken;
+    }
 }
 
 void WorldModelNode::storeCrop(

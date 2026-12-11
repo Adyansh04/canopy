@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <numbers>
 #include <utility>
 
 #include "canopy/objects/object_map.hpp"
@@ -142,6 +144,90 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
             refreshShape(object);
         }
     }
+}
+
+void ObjectMap::clearScan(const ScanView& scan)
+{
+    if (scan.points.empty())
+    {
+        return;
+    }
+    const double bin     = std::max(params_.scan_bin_rad, 1e-3);
+    const int    columns = static_cast<int>(std::ceil(2.0 * std::numbers::pi / bin));
+    const int    rows    = static_cast<int>(std::ceil(std::numbers::pi / bin));
+    const auto   bin_of  = [&](const Eigen::Vector3d& offset, double range) {
+        const double azimuth = std::atan2(offset.y(), offset.x()) + std::numbers::pi;
+        const double elevation =
+            std::asin(std::clamp(offset.z() / range, -1.0, 1.0)) + (0.5 * std::numbers::pi);
+        const int column = std::min(columns - 1, static_cast<int>(azimuth / bin));
+        const int row    = std::min(rows - 1, static_cast<int>(elevation / bin));
+        return (static_cast<std::size_t>(row) * static_cast<std::size_t>(columns)) +
+               static_cast<std::size_t>(column);
+    };
+    // The nearest return in each direction: a voxel is gone only where every ray past it went on.
+    scan_nearest_.assign(
+        static_cast<std::size_t>(columns) * static_cast<std::size_t>(rows),
+        std::numeric_limits<float>::infinity());
+    const Eigen::Vector3d origin = scan.origin.cast<double>();
+    for (const Eigen::Vector3f& point : scan.points)
+    {
+        const Eigen::Vector3d offset = point.cast<double>() - origin;
+        const double          range  = offset.norm();
+        if (range >= params_.min_depth)
+        {
+            float& nearest = scan_nearest_[bin_of(offset, range)];
+            nearest        = std::min(nearest, static_cast<float>(range));
+        }
+    }
+    bool changed = false;
+    for (MappedObject& object : objects_)
+    {
+        if (object.state == ObjectState::kRemoved || !confirmed(object) ||
+            (object.centroid - origin).norm() > params_.miss_range ||
+            scan.stamp - object.existence.lastAbsent() < params_.scan_absence_gap_s)
+        {
+            continue;
+        }
+        const double extent =
+            std::max({ object.box_size.x(), object.box_size.y(), object.height() });
+        const double margin = std::clamp(0.25 * extent, 0.75 * params_.voxel, params_.miss_margin);
+        const double bottom = object.z_min + params_.voxel;
+        const auto   above =
+            static_cast<int>(std::ranges::count_if(object.voxels, [&](std::uint64_t key) {
+                return centreOf(key).z() > bottom;
+            }));
+        int through = 0;
+        int present = 0;
+        for (const std::uint64_t key : object.voxels)
+        {
+            const Eigen::Vector3d voxel = centreOf(key);
+            if (above > 0 && voxel.z() <= bottom)
+            {
+                continue;  // What it stood on is still there.
+            }
+            const Eigen::Vector3d offset  = voxel - origin;
+            const double          range   = offset.norm();
+            const float           nearest = range >= params_.min_depth ?
+                                                scan_nearest_[bin_of(offset, range)] :
+                                                std::numeric_limits<float>::infinity();
+            if (!std::isfinite(nearest))
+            {
+                continue;  // No ray that way.
+            }
+            through += nearest > range + margin ? 1 : 0;
+            present += nearest <= range + margin && nearest > range - margin ? 1 : 0;
+        }
+        const int evidence = through + present;
+        const int counted  = above > 0 ? above : static_cast<int>(object.voxels.size());
+        const int needed   = std::min(6, std::max(3, std::min(counted, 24) / 2));
+        if (evidence >= needed && through >= (7 * evidence) / 10)
+        {
+            object.existence.observe(scan.stamp, false, reliabilityOf(scan.source));
+            settle(object, scan.stamp);
+            changed = true;
+        }
+    }
+    version_ += changed ? 1 : 0;
 }
 
 }  // namespace canopy

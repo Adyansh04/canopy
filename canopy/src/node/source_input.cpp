@@ -143,10 +143,17 @@ void WorldModelNode::drainSources()
             cloud_timing_.record(std::chrono::steady_clock::now() - started);
         }
     }
-    if (batch_.observations().empty())
+    // Scans alone show only what is gone, which needs no more than one look a gap.
+    const bool scans_due =
+        std::ranges::any_of(
+            batch_.views(),
+            [](const SourceView& view) { return std::holds_alternative<ScanView>(view); }) &&
+        horizon - last_scan_fusion_ >= objects_.params().scan_absence_gap_s;
+    if (batch_.observations().empty() && !scans_due)
     {
         return;
     }
+    last_scan_fusion_           = scans_due ? horizon : last_scan_fusion_;
     const auto          started = std::chrono::steady_clock::now();
     const FusionOutcome fused   = objects_.integrate(batch_, horizon);
     observation_timing_.record(std::chrono::steady_clock::now() - started);
