@@ -162,6 +162,7 @@ void ObjectMap::absorb(
 std::vector<MaskOutcome>
 ObjectMap::integrate(const std::vector<MaskInput>& masks, const FrameInput& frame)
 {
+    ++version_;
     ++frames_;
     std::vector<std::optional<Lifted>> lifted;
     lifted.reserve(masks.size());

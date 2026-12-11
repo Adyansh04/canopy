@@ -7,7 +7,6 @@ deletes another and retypes a room on disk: the node must refuse to save over th
 """
 
 import os
-import pathlib
 import shutil
 import sys
 import tempfile
@@ -19,7 +18,7 @@ import pytest
 import rclpy
 import yaml
 from launch import LaunchDescription
-from launch_ros.actions import Node
+from launch_ros.actions import LifecycleNode
 from nav_msgs.msg import OccupancyGrid
 from rclpy.node import Node as RclpyNode
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
@@ -34,7 +33,9 @@ EXAMPLE = os.path.join(PACKAGE, "doc", "apartment")
 # The path edit comes first so the editor module imports; hence E402 below.
 sys.path.insert(0, os.path.join(os.path.dirname(PACKAGE), "editor"))
 import world_edits as edits  # noqa: E402
-import world_files as files  # noqa: E402
+
+sys.path.insert(0, HERE)
+from saved_map import occupancy_grid  # noqa: E402
 
 WORLD_DIR = tempfile.mkdtemp(prefix="canopy_world_edit_")
 for name in ("world.yaml", "objects.bin", "coverage.bin", "map.pgm", "map.yaml"):
@@ -46,10 +47,12 @@ LATCHED = QoSProfile(
 
 @pytest.mark.launch_test
 def generate_test_description():
-    world_model = Node(
+    world_model = LifecycleNode(
         package="canopy",
         executable="world_model",
         name="canopy",
+        namespace="",
+        autostart=True,
         output="screen",
         parameters=[
             os.path.join(PACKAGE, "config", "canopy.yaml"),
@@ -58,29 +61,6 @@ def generate_test_description():
         ],
     )
     return LaunchDescription([world_model, launch_testing.actions.ReadyToTest()])
-
-
-def occupancy_grid(directory):
-    """The saved map as map_server would serve it: PGM rows run from the top, the grid's from the
-    bottom, and map_saver's greys mean free, occupied and unknown."""
-    world = files.read_map(pathlib.Path(directory))
-    with open(os.path.join(directory, "map.pgm"), "rb") as stream:
-        raw = stream.read()
-    pixels = raw[len(raw) - world["width"] * world["height"] :]
-    grid = OccupancyGrid()
-    grid.header.frame_id = "map"
-    grid.info.resolution = world["resolution"]
-    grid.info.width = world["width"]
-    grid.info.height = world["height"]
-    grid.info.origin.position.x, grid.info.origin.position.y = world["origin"]
-    grid.info.origin.orientation.w = 1.0
-    value = {0: 100, 254: 0}
-    data = []
-    for row in range(world["height"] - 1, -1, -1):
-        start = row * world["width"]
-        data.extend(value.get(p, -1) for p in pixels[start : start + world["width"]])
-    grid.data = data
-    return grid
 
 
 class WorldEditTest(unittest.TestCase):

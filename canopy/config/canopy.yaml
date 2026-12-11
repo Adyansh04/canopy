@@ -7,6 +7,9 @@
 # dwell_time) belong in a params file of the robot's, passed as params_file.
 /**:
   ros__parameters:
+    # Configure and activate on starting, alone or in a component container; false waits for a
+    # lifecycle manager or `ros2 lifecycle set`. world_model.launch.py sets it from autostart:=.
+    autostart: false
     map_frame: "map"
     base_frame: "base_footprint"
 
@@ -19,6 +22,8 @@
     integrate_period_s: 0.05
     publish_period_s: 1.0
     describe_period_s: 2.0
+    # How often ~/timing publishes each timed path's percentiles, s; 0 turns it off.
+    timing_period_s: 10.0
 
     # Frames count only after the base has been still for settle_s: mid-turn, a frame whose stamp
     # trails its capture, as a driver stamping arrival leaves it, lands degrees off. Judged over the

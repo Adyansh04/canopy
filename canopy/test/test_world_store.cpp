@@ -24,7 +24,7 @@ std::filesystem::path savedWorld(const char* name)
 {
     const std::filesystem::path directory = std::filesystem::temp_directory_path() / name;
     std::filesystem::remove_all(directory);
-    WorldSnapshot snapshot;
+    SavedWorld snapshot;
     snapshot.geometry        = { 0.05, 0.0, 0.0, 1, 1 };
     snapshot.cells           = { kFree };
     snapshot.plan            = { kFree };
@@ -52,7 +52,7 @@ void patch(const std::filesystem::path& file, std::streamoff offset, std::uint32
 
 TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
 {
-    WorldSnapshot snapshot;
+    SavedWorld snapshot;
     snapshot.geometry  = { 0.05, -2.0, 1.5, 3, 1 };
     snapshot.cells     = { kFree, kOccupied, kUnknown };
     snapshot.next_room = 4;
@@ -176,7 +176,7 @@ TEST(WorldStore, StampsTheWorldsLastWrite)
         (std::filesystem::temp_directory_path() / "canopy_world_stamp_test").string();
     std::filesystem::remove_all(directory);
     EXPECT_FALSE(worldStamp(directory).has_value());
-    WorldSnapshot snapshot;
+    SavedWorld snapshot;
     snapshot.geometry        = { 0.05, 0.0, 0.0, 1, 1 };
     snapshot.cells           = { kFree };
     snapshot.plan            = { kFree };
@@ -236,6 +236,17 @@ TEST(WorldStore, RefusesACountLargerThanTheFile)
     std::string error;
     EXPECT_FALSE(loadWorld(directory.string(), error).has_value());
     EXPECT_THAT(error, testing::HasSubstr("objects.bin is truncated"));
+    std::filesystem::remove_all(directory);
+}
+
+TEST(WorldStore, RefusesTheRetiredFormatAndNamesTheUpgrade)
+{
+    const std::filesystem::path directory = savedWorld("canopy_world_retired_test");
+    patch(directory / "objects.bin", 0, 0x4D573147U);  // "G1WM"
+
+    std::string error;
+    EXPECT_FALSE(loadWorld(directory.string(), error).has_value());
+    EXPECT_THAT(error, testing::HasSubstr("upgrade_world.py"));
     std::filesystem::remove_all(directory);
 }
 

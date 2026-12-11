@@ -18,7 +18,7 @@ namespace
 
 /// Declares @p name with @p value as its default and leaves the parameter's value in @p value.
 template <typename T>
-void declareInto(rclcpp::Node& node, const std::string& name, T& value)
+void declareInto(rclcpp_lifecycle::LifecycleNode& node, const std::string& name, T& value)
 {
     if constexpr (std::is_same_v<T, int>)
     {
@@ -31,7 +31,7 @@ void declareInto(rclcpp::Node& node, const std::string& name, T& value)
 }
 
 /// The coverage.* parameters: what counts as a good view of the floor, faces and surfaces.
-CoverageParams coverageParams(rclcpp::Node& node)
+CoverageParams coverageParams(rclcpp_lifecycle::LifecycleNode& node)
 {
     CoverageParams coverage;
     declareInto(node, "coverage.min_range", coverage.min_range);
@@ -47,7 +47,7 @@ CoverageParams coverageParams(rclcpp::Node& node)
 }
 
 /// The planner.* parameters: the robot's size and speed, and how viewpoints are chosen.
-PlannerParams plannerParams(rclcpp::Node& node)
+PlannerParams plannerParams(rclcpp_lifecycle::LifecycleNode& node)
 {
     PlannerParams planner;
     declareInto(node, "planner.robot_radius", planner.robot_radius);
@@ -96,7 +96,7 @@ PlannerParams plannerParams(rclcpp::Node& node)
  * @brief The objects.* parameters that shape the object map.
  * @throws std::invalid_argument When objects.self_box_m does not hold six values.
  */
-ObjectMapParams objectMapParams(rclcpp::Node& node)
+ObjectMapParams objectMapParams(rclcpp_lifecycle::LifecycleNode& node)
 {
     ObjectMapParams objects;
     declareInto(node, "objects.voxel", objects.voxel);
@@ -152,6 +152,12 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "tf_wait_s", tf_wait_s_);
     declareInto(*this, "resegment_period_s", resegment_period_s_);
     declareInto(*this, "autosave_period_s", autosave_period_s_);
+    declareInto(*this, "timing_period_s", timing_period_s_);
+    if (!(timing_period_s_ >= 0.0))
+    {
+        throw std::invalid_argument(
+            "timing_period_s must be 0 or more, got " + std::to_string(timing_period_s_));
+    }
     for (const auto& [name, period] : { std::pair{ "integrate_period_s", &integrate_period_s_ },
                                         std::pair{ "publish_period_s", &publish_period_s_ },
                                         std::pair{ "describe_period_s", &describe_period_s_ } })
@@ -194,8 +200,9 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "structure.min_clear", walls.min_clear);
     walls_ = WallLayers(walls);
 
-    coverage_ = CoverageMap(coverageParams(*this));
-    planner_  = ViewpointPlanner(plannerParams(*this));
+    coverage_       = CoverageMap(coverageParams(*this));
+    planner_        = ViewpointPlanner(plannerParams(*this));
+    planner_params_ = planner_.params();
     declareInto(*this, "floor_plan.max_wall_gap", max_wall_gap_);
     declareInto(*this, "floor_plan.max_furniture_depth", max_furniture_depth_);
     declareInto(*this, "floor_plan.min_wall_run", min_wall_run_);
@@ -227,7 +234,7 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "rooms.min_room_area", segmentation_params_.min_room_area);
     declareInto(*this, "rooms.split", segmentation_params_.split);
 
-    approach_params_.robot_radius = planner_.params().robot_radius;
+    approach_params_.robot_radius = planner_params_.robot_radius;
     declareInto(*this, "approach.standoff", approach_params_.standoff);
     declareInto(*this, "approach.max_standoff", approach_params_.max_standoff);
     declareInto(*this, "approach.margin", approach_params_.margin);
@@ -258,6 +265,20 @@ void WorldModelNode::declareParameters()
         1,
         declare_parameter<int>("keyframe.max", static_cast<int>(keyframe_max_))));
     declareInto(*this, "keyframe.max_age_s", keyframe_max_age_s_);
+
+    // A site's boundary and keep-out zones as Nav2's keepout filter reads them: exploration and
+    // the camera pass then plan only where the robot may go. Empty: off.
+    declareInto(*this, "planning.keepout_mask_topic", keepout_topic_);
+    for (std::string& name : declare_parameter<std::vector<std::string>>(
+             "cameras",
+             std::vector<std::string>{ "camera" }))
+    {
+        CameraSpec spec;
+        spec.prefix   = declare_parameter<std::string>("camera." + name + ".prefix", name + "/");
+        spec.coverage = declare_parameter<bool>("camera." + name + ".coverage", true);
+        spec.name     = std::move(name);
+        camera_specs_.push_back(std::move(spec));
+    }
 }
 
 }  // namespace canopy

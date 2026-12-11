@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "canopy/node/detail/node_support.hpp"
+#include "canopy/node/detail/tracing.hpp"
 #include "canopy/node/world_model_node.hpp"
 
 namespace canopy
@@ -255,7 +256,9 @@ void WorldModelNode::updateCameraModel(
                 models.push_back(*known.model);
             }
         }
-        planner_.setCameras(std::move(models));
+        onPlanner([this, models = std::move(models)]() mutable {
+            planner_.setCameras(std::move(models));
+        });
         RCLCPP_INFO(
             get_logger(),
             "camera '%s': %.2f m up, pitched %.1f deg down, %.0f deg off the base's heading, "
@@ -287,7 +290,7 @@ void WorldModelNode::integratePending()
         const auto cloud   = std::exchange(pending_cloud_, nullptr);
         const auto started = std::chrono::steady_clock::now();
         integrateCloud(*cloud);
-        cloud_timing_.add(std::chrono::steady_clock::now() - started);
+        cloud_timing_.record(std::chrono::steady_clock::now() - started);
     }
     for (CameraFeed& camera : cameras_)
     {
@@ -324,7 +327,7 @@ void WorldModelNode::integratePending()
                 dirty_ = true;
             }
             ++depth_tally_.used;
-            depth_timing_.add(std::chrono::steady_clock::now() - started);
+            depth_timing_.record(std::chrono::steady_clock::now() - started);
         }
         takeKeyframes(camera, horizon);
         while (!camera.pending_masks.empty() &&
@@ -334,7 +337,12 @@ void WorldModelNode::integratePending()
             camera.pending_masks.pop_front();
             const auto started = std::chrono::steady_clock::now();
             integrateMasks(camera, *masks);
-            mask_timing_.add(std::chrono::steady_clock::now() - started);
+            mask_timing_.record(std::chrono::steady_clock::now() - started);
+            trace::batchFused(
+                camera.name.c_str(),
+                seconds(masks->header.stamp),
+                static_cast<std::uint32_t>(masks->instances.size()),
+                static_cast<std::uint32_t>(objects_.objects().size()));
         }
     }
 }

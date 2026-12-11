@@ -25,6 +25,7 @@ CoverageMap::CoverageMap(CoverageParams params)
 
 void CoverageMap::setMap(const cv::Mat& cells, const GridGeometry& geometry)
 {
+    ++version_;
     const bool        same_grid = geometry == geometry_ && !cells_.empty();
     const std::size_t count     = geometry.cellCount();
     // The faces before this map, on its grid, for a redrawn wall to take its credit from.
@@ -32,6 +33,7 @@ void CoverageMap::setMap(const cv::Mat& cells, const GridGeometry& geometry)
     std::vector<cv::Vec2f>    old_normal = normal_;
     if (!same_grid)
     {
+        ++revision_;
         // SLAM grows and shifts its map every few seconds: what was seen stays seen.
         const GridGeometry from = cells_.empty() ? GridGeometry{} : geometry_;
         old_kind                = remapLayer<std::uint8_t>(kind_, from, geometry, 0);
@@ -142,6 +144,7 @@ void CoverageMap::setMap(const cv::Mat& cells, const GridGeometry& geometry)
 
 void CoverageMap::setSurfaces(const std::vector<Surface>& surfaces)
 {
+    ++version_;
     std::fill(surface_at_.begin(), surface_at_.end(), -1);
     surface_height_.clear();
     if (cells_.empty())
@@ -255,6 +258,37 @@ void CoverageMap::rebuildNearestFaces()
     }
 }
 
+bool CoverageMap::replay(const CoverageJournal& journal)
+{
+    if (journal.revision != revision_)
+    {
+        return false;
+    }
+    for (const auto& [mark, index] : journal.marks)
+    {
+        switch (mark)
+        {
+            case CoverageJournal::Mark::kUnobservable:
+                markUnobservable(index);
+                break;
+            case CoverageJournal::Mark::kSurfaceUnobservable:
+                markSurfaceUnobservable(index);
+                break;
+            case CoverageJournal::Mark::kAttempt:
+                countAttempt(index);
+                break;
+            case CoverageJournal::Mark::kSurfaceAttempt:
+                countSurfaceAttempt(index);
+                break;
+        }
+    }
+    if (journal.planned)
+    {
+        setPlanned(*journal.planned);
+    }
+    return true;
+}
+
 int CoverageMap::bumpAttempts(int index, int shift)
 {
     auto&          flags    = flags_[static_cast<std::size_t>(index)];
@@ -356,6 +390,7 @@ bool CoverageMap::restoreLayers(
     const std::vector<std::uint8_t>& quality, const std::vector<std::uint8_t>& surface_quality,
     const std::vector<std::uint8_t>& flags)
 {
+    ++version_;
     const std::size_t count = geometry_.cellCount();
     if (quality.size() != count || surface_quality.size() != count || flags.size() != count)
     {

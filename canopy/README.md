@@ -87,7 +87,28 @@ Along the way:
 - A query embedding scores by cosine (`search.embedding_*`); the better of the two counts.
 - A stale object scores half. A query of only words such as "all the objects" lists everything.
 
-## Node: `canopy` (executable `world_model`)
+## Node: `canopy` (executable `world_model`, component `canopy::WorldModelNode`)
+
+A lifecycle node. Configure resumes the world saved in `world_dir` and creates the publishers
+and services; activate subscribes and starts fusing, publishing and saving; deactivate stops
+that again, and the services then answer that canopy is not active; cleanup saves and lets go
+of the topics, keeping the world in memory for the next configure. With its `autostart`
+parameter true it configures and activates itself once spinning, in a process of its own or in
+a component container; the launch file sets it from `autostart:=`, true by default.
+
+One thread fuses what the sensors send and, after each change, publishes a snapshot of the
+world: an immutable copy that shares every object and layer that did not change. Three other
+threads read snapshots only, so fusing never waits for them:
+
+| Thread | Runs |
+|---|---|
+| Queries | `find_objects`, `object_history` and `get_approach_pose`, in a callback group of their own |
+| Planner | Every plan: `next_viewpoint` answers once its plan is done |
+| Saver | `save` and autosaves, which answer once the world is written, and JPEG encoding of crops and room views |
+
+`world_model` spins two executor threads, one for fusion and one for the queries. In a component
+container (`container:=`), use a multi-threaded one, such as `component_container_mt`, or the
+queries wait for fusion.
 
 | | Name | Type |
 |---|---|---|
@@ -105,6 +126,7 @@ Along the way:
 | Pub | `~/trail` | `nav_msgs/Path` (latched): where the robot has walked |
 | Pub | `~/markers` | `visualization_msgs/MarkerArray` for RViz: rooms, doorways, objects, viewpoints, the cameras' view on the floor |
 | Pub | `~/describe_requests` | `canopy_msgs/DescribeRequest`, with `describe:=true` |
+| Pub | `~/timing` | `diagnostic_msgs/DiagnosticArray` every `timing_period_s` (10 s): count, mean, p50, p90, p99 and maximum of the depth, mask, cloud, state and plan work since the last |
 | Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: that camera's keyframes, one per view from a still base and camera (`keyframe.*`), while a detector with `still_frames` reads them; each is kept with its depth and poses until its masks come back, so a slow detector's masks still land |
 | Srv | `~/next_viewpoint`, `~/report_viewpoint` | the exploration loop |
 | Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them |
@@ -136,6 +158,10 @@ A later run with the same `world_dir` on the same map picks all of it up and car
 operator fixed with the [map editor](../editor) stays fixed: their labels, boxes and room types
 win over later votes, the room typer and the describer.
 
+`objects.bin` and `coverage.bin` start with the magic `CNPY`. A world saved in the retired
+`G1WM` format is refused with a message; `scripts/upgrade_world.py <world_dir>` rewrites it
+once (`--check` only reports).
+
 ## Running it
 
 ```bash
@@ -151,8 +177,12 @@ ros2 launch canopy world_model.launch.py world_dir:=/data/worlds/home rviz:=true
   the camera.
 - `detector:=true` starts canopy_perception's detector per camera, against the host model server
   in `servers/` (start that first). In a simulator, `mock_detector` can publish the same masks.
+- `container:=<name>` loads canopy into that running component container, with intra-process
+  communication, so sources composed beside it hand over their messages without serialization.
+  `autostart:=false` leaves it unconfigured for a lifecycle manager.
 - `params_file`: the robot's own values over `config/canopy.yaml`, such as its footprint radius,
-  walking and turning speeds, and how long to wait for the detector.
+  walking and turning speeds, and how long to wait for the detector. `config/example_robot.yaml`
+  lists them with what each means: copy it and set it from the robot.
 - The robot needs a latched `/map`, TF from `map` to its base and cameras, and something to walk
   it through the loop below.
 
@@ -216,12 +246,15 @@ No simulator. One gtest file per part of `canopy_core`, named after it (`test_fr
 - `test_world_edit`: the node resumes the example world, and the map editor changes it on disk.
   The node must refuse to save over that, take it with `~/reload`, and keep it.
 
-Timings and sanitizers, outside the normal build (`cmake/canopy_common.cmake`):
+Timings and sanitizers, outside the normal build (`cmake/canopy_common.cmake`). The benchmarks
+in `bench/bench_fusion.cpp` time per-frame work (coverage credit, mask fusion into an empty and
+a known map, absence checks, search over 1,000 and 10,000 objects), those in
+`bench/bench_planning.cpp` the map work and plans:
 
 ```bash
 colcon build --packages-select canopy --build-base build_bench --install-base install_bench \
-  --cmake-args -DCANOPY_BENCHMARKS=ON
-build_bench/canopy/bench_canopy
+  --cmake-args -DCMAKE_BUILD_TYPE=Release -DCANOPY_BENCHMARKS=ON
+build_bench/canopy/bench_canopy --benchmark_repetitions=5 --benchmark_report_aggregates_only=true
 colcon build --packages-select canopy_perception canopy --build-base build_asan \
   --install-base install_asan --cmake-args -DCANOPY_SANITIZE=address,undefined
 ```

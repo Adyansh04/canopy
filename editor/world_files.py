@@ -23,7 +23,7 @@ VOCABULARY = HERE.parent / "canopy_perception" / "config" / "detector.yaml"
 
 
 # objects.bin's header, as canopy writes it (store/detail/world_format.hpp).
-MAGIC = 0x4D573147
+MAGIC = 0x59504E43  # ASCII "CNPY"
 BIN_VERSION = 1
 
 

@@ -148,6 +148,8 @@ struct ObjectEvent
     Eigen::Vector2d at    = Eigen::Vector2d::Zero();  ///< Its footprint's centre then, map frame.
     int             other = 0;
     std::string     detail;
+
+    friend bool operator==(const ObjectEvent&, const ObjectEvent&) = default;
 };
 
 /// "appeared", "moved", "missing", "seen_again", "removed", "merged".
@@ -231,6 +233,8 @@ struct MappedObject
     [[nodiscard]] double height() const { return z_max - z_min; }
 
     [[nodiscard]] Footprint box() const { return { box_centre, box_size, box_yaw }; }
+
+    friend bool operator==(const MappedObject&, const MappedObject&) = default;
 };
 
 /// What happened to one mask of a frame.
@@ -339,6 +343,10 @@ public:
 
     [[nodiscard]] const ObjectMapParams& params() const { return params_; }
 
+    /// @return Moves with every call that may change an object or the history, the non-const
+    ///         find() included, so a reader that keeps a copy knows when the copy may be behind.
+    [[nodiscard]] std::uint64_t version() const { return version_; }
+
     /// Voxel key of a point, and the centre of a key; exposed for persistence and tests.
     [[nodiscard]] std::uint64_t   keyOf(const Eigen::Vector3d& point) const;
     [[nodiscard]] Eigen::Vector3d centreOf(std::uint64_t key) const;
@@ -382,6 +390,7 @@ private:
     std::vector<std::string>  dropped_;
     std::map<int, Noted>      noted_;
     std::deque<ObjectEvent>   events_;
+    std::uint64_t             version_   = 0;
     int                       next_id_   = 1;
     int                       frames_    = 0;
     double                    frame_yaw_ = 0.0;
@@ -430,6 +439,25 @@ struct MapFitParams
 void settleSides(
     std::map<int, Footprint>& fitted, const cv::Mat& plan, const cv::Mat& walls,
     const GridGeometry& geometry, const MapFitParams& params = {});
+
+/**
+ * @brief What happened to the objects @p query names, oldest first, newer than @p since.
+ * @details ObjectMap::history() over a history and objects held elsewhere, such as a snapshot's.
+ *
+ * @param query An id ("O12") or words of a label or name; empty names every object.
+ * @param events The history, oldest first.
+ * @param objects The objects whose names @p query may match.
+ * @param since The oldest stamp kept, s.
+ * @param max The most events returned, the newest.
+ * @return The events, oldest first.
+ */
+[[nodiscard]] std::vector<ObjectEvent> historyOf(
+    std::string_view query, const std::deque<ObjectEvent>& events,
+    std::span<const MappedObject* const> objects, double since, std::size_t max);
+
+/// historyOf() for objects already picked out by id, such as by a search.
+[[nodiscard]] std::vector<ObjectEvent>
+historyOf(std::set<int> ids, const std::deque<ObjectEvent>& events, double since, std::size_t max);
 
 }  // namespace canopy
 
