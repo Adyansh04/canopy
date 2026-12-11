@@ -15,9 +15,6 @@
  * plan is the heaviest call.
  */
 
-#include <tf2_ros/buffer.h>
-#include <tf2_ros/transform_listener.h>
-
 #include <algorithm>
 #include <canopy_msgs/msg/describe_request.hpp>
 #include <canopy_msgs/msg/description.hpp>
@@ -45,6 +42,8 @@
 #include <std_srvs/srv/trigger.hpp>
 #include <string>
 #include <string_view>
+#include <tf2_ros/buffer.hpp>
+#include <tf2_ros/transform_listener.hpp>
 #include <vector>
 #include <visualization_msgs/msg/marker_array.hpp>
 

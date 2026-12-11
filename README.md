@@ -31,7 +31,7 @@ flowchart LR
 | [`servers`](servers) | The models, on the host GPU: YOLOE-26 detection (SAM 3.1 runs in TensorRT in sam3_inference), SigLIP 2 embeddings, and Gemini or a local Qwen VLM for names and room types. Not a ROS package. |
 | [`editor`](editor) | A web page for checking a saved world by hand after a run: relabel, rename, delete, merge, split, move or add objects, and retype rooms. Not a ROS package. How to use it: [editor/doc/guide.md](editor/doc/guide.md). |
 
-Built for ROS 2 Jazzy (Ubuntu 24.04), C++20.
+Built for ROS 2 Lyrical (Ubuntu 26.04), C++20.
 
 ## In pictures
 

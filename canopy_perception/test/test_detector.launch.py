@@ -162,7 +162,7 @@ class TestDetector(unittest.TestCase):
         self.assertEqual(masks.instances[0].label, "blue sphere")
 
     def test_05_a_detector_started_with_no_phrases_still_takes_them(self):
-        # rclpy reads a bare [] as BYTE_ARRAY and Jazzy then refuses a STRING_ARRAY onto it,
+        # rclpy reads a bare [] as BYTE_ARRAY, and the node then refuses a STRING_ARRAY onto it,
         # which from outside looks exactly like an idle detector.
         client = self.node.create_client(SetParameters, f"/{UNDIRECTED_NAME}/set_parameters")
         self.assertTrue(client.wait_for_service(timeout_sec=20.0))

@@ -20,8 +20,6 @@ let drawn = null; // A rectangle drawn for "add" or "split": { yaw, corners }.
 const HANDLE_PX = 7;
 const ROTATE_PX = 26;
 
-// --- the API --------------------------------------------------------------------------------
-
 async function call(path, body) {
   const response = await fetch(path, {
     method: body === undefined ? "GET" : "POST",
@@ -77,8 +75,6 @@ function say(text, isError = false) {
   statusBar.textContent = text;
   statusBar.classList.toggle("error", isError);
 }
-
-// --- geometry -------------------------------------------------------------------------------
 
 function toPixel(x, y) {
   const m = world.map;
@@ -163,8 +159,6 @@ function roomCentre(room) {
   return [room.x, room.y];
 }
 
-// --- what is where --------------------------------------------------------------------------
-
 function objectById(id) {
   return world.objects.find((object) => object.id === id);
 }
@@ -235,8 +229,6 @@ function rotateKnob(box) {
   const length = Math.hypot(ex - cx, ey - cy) || 1;
   return [ex + ((ex - cx) / length) * ROTATE_PX, ey + ((ey - cy) / length) * ROTATE_PX];
 }
-
-// --- drawing --------------------------------------------------------------------------------
 
 function draw() {
   const ratio = window.devicePixelRatio || 1;
@@ -364,8 +356,6 @@ function centreOn(x, y) {
   view.x += canvas.clientWidth / 2 - sx;
   view.y += canvas.clientHeight / 2 - sy;
 }
-
-// --- the side panel -------------------------------------------------------------------------
 
 // Builds an element; text is always set as text, never parsed: names come from a model.
 function el(tag, attributes = {}, ...children) {
@@ -613,8 +603,6 @@ function select(next) {
 function clearSelection() {
   select(null);
 }
-
-// --- modes and gestures ---------------------------------------------------------------------
 
 function startMode(next) {
   if ((next === "merge" || next === "split") && (!selected || selected.kind !== "object")) {

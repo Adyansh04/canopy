@@ -35,19 +35,6 @@ if TYPE_CHECKING:
 from world_edits import Conflict, EditError, World
 from world_files import CONFIG, HERE
 
-#!/usr/bin/env python3
-"""A map editor for a saved canopy world: fix what the models got wrong, after the run.
-
-    python3 editor/canopy_editor.py WORLD_DIR [--port 8765] [--host 127.0.0.1]
-
-Serves one page at http://HOST:PORT/ and a JSON API under /api/ that the page, or any other
-client, drives. Edits change the world in memory, with undo, until /api/save writes world.yaml
-and objects.bin back. A running canopy takes them with its ~/reload service; until then it
-refuses to save over them. Python, not C++: a human-paced tool whose work is file edits and a web
-page, run beside the robot rather than on it.
-"""
-
-
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),

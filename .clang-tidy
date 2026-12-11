@@ -71,7 +71,7 @@ CheckOptions:
     value:  camelBack
   - key:    readability-identifier-naming.MethodCase
     value:  camelBack
-  # Data is lower_case here (rclcpp's own convention), not libfranka's camelBack.
+  # Data is lower_case, as in rclcpp.
   - key:    readability-identifier-naming.ParameterCase
     value:  lower_case
   - key:    readability-identifier-naming.VariableCase
@@ -90,7 +90,7 @@ CheckOptions:
     value:  '_'
   - key:    readability-identifier-naming.LocalVariableCase
     value:  lower_case
-  # Constants are k-prefixed CamelCase (kNumArmJoints, kWeightMotorIndex).
+  # Constants are k-prefixed CamelCase (kMagic, kUnobservableFlag).
   - key:    readability-identifier-naming.ConstantCase
     value:  CamelCase
   - key:    readability-identifier-naming.ConstantPrefix

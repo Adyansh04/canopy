@@ -1,5 +1,5 @@
 line-length = 100
-# ROS 2 Jazzy and the servers' venv (servers/setup.sh) both run Python 3.12.
+# ROS 2 Lyrical runs Python 3.14 and the servers' venv (servers/setup.sh) 3.12; ruff targets 3.12.
 target-version = "py312"
 src = ["."]
 

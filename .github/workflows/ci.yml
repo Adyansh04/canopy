@@ -1,4 +1,4 @@
-# Builds canopy's packages on stock ROS 2 Jazzy and runs every test that needs no simulator, GPU
+# Builds canopy's packages on stock ROS 2 Lyrical and runs every test that needs no simulator, GPU
 # or model: the unit and launch tests, the lint tests, and the host servers' and editor's tests.
 name: ci
 
@@ -23,7 +23,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    container: ros:jazzy-ros-base
+    container: ros:lyrical-ros-base
     defaults:
       run:
         shell: bash
@@ -43,12 +43,12 @@ jobs:
           done
           # msgpack-numpy has no rosdep key.
           python3 -m pip install --break-system-packages "ruff==${RUFF_VERSION}" msgpack-numpy==0.4.8
-          rosdep update --rosdistro jazzy
-          rosdep install --from-paths src --ignore-src --rosdistro jazzy -y
+          rosdep update --rosdistro lyrical
+          rosdep install --from-paths src --ignore-src --rosdistro lyrical -y
 
       - name: Build
         run: |
-          source /opt/ros/jazzy/setup.bash
+          source /opt/ros/lyrical/setup.bash
           colcon build --cmake-args -DCMAKE_BUILD_TYPE=RelWithDebInfo
 
       - name: Test
