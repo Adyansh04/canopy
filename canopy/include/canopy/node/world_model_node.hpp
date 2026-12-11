@@ -11,8 +11,9 @@
  * segmented on the walls alone: LiDAR returns in a band above tables, sofas and beds mark what is
  * structure, and furniture that never reaches it stops cutting rooms into pieces. Outputs
  * are latched room and object arrays, a coverage grid, RViz markers, and the services the
- * exploration tree and the mission trees call. Everything runs on one callback group; a coverage
- * plan is the heaviest call.
+ * exploration tree and the mission trees call. Fusion runs on the node's default callback group
+ * and the queries on a group of their own, answered from snapshots; plans and saves run on worker
+ * threads.
  */
 
 #include <algorithm>
@@ -181,8 +182,8 @@ private:
         std::optional<Eigen::Isometry3d> map_from_base;  ///< The base's, for the self filter.
     };
 
-    /// A camera read from its own topics: <prefix>depth/image_raw, <prefix>depth/camera_info,
-    /// <prefix>color/image_raw and <prefix>instance_masks, prefix from camera.<name>.prefix.
+    /// A camera_masks source as it runs: its depth, camera info, colour and instance-mask topics,
+    /// from source.<name>.*.
     struct CameraFeed
     {
         CameraFeed(std::string feed_name, bool credits_coverage, double history_s);
@@ -484,7 +485,6 @@ private:
     double       publish_period_s_   = 1.0;
     double       describe_period_s_  = 2.0;
     double       timing_period_s_    = 10.0;  ///< 0: ~/timing is not published.
-    /// One camera as the parameters name it: camera.<name>.prefix and camera.<name>.coverage.
     /// A camera_masks source: an RGB-D camera whose instance masks are lifted through its depth.
     struct CameraSpec
     {

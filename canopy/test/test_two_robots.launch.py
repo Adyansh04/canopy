@@ -35,7 +35,7 @@ ROBOTS = {"a": (2.0, 1.0), "b": (12.0, 1.0)}
 
 
 def mock_source(robot: str) -> Node:
-    """A mock 3D detector on robot @p robot's base that sees 3 m around it."""
+    """A mock 3D detector on the base of robot ``robot`` that sees 3 m around it."""
     return Node(
         package="canopy_perception",
         executable="mock_observation_source",

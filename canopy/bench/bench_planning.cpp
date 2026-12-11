@@ -1,7 +1,8 @@
 /**
  * @file bench_planning.cpp
  * @brief Timings of canopy's map work and planning on the example apartment: room segmentation,
- * floor-plan completion, frontiers, coverage plans, and five plans of each built-in strategy.
+ * floor-plan completion, frontiers, coverage plans, and five viewpoints from each of four
+ * built-in strategies.
  *
  * Built with `-DCANOPY_BENCHMARKS=ON`, run as `build/canopy/bench_canopy`; not a test.
  */

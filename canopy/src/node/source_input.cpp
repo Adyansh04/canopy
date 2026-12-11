@@ -94,7 +94,7 @@ void WorldModelNode::createSources()
         reliabilities.push_back(reliability);
         if (type == "camera_masks")
         {
-            // RealSense's topic names under the source's name unless set; remapped by a launch.
+            // RealSense's topic names under the source's name unless set; set by a launch.
             camera_specs_.push_back(CameraSpec{
                 .name        = name,
                 .source      = source,

@@ -1,7 +1,8 @@
 /**
  * @file bench_fusion.cpp
- * @brief Timings of canopy's per-frame work: coverage credit, mask fusion, absence checks and
- * object search, on an 848 x 480 depth frame from the example apartment.
+ * @brief Timings of canopy's per-frame work: coverage credit, mask fusion, absence checks, belief
+ * updates, object search, 3D observations and snapshots, on an 848 x 480 depth frame from the
+ * example apartment.
  *
  * Built with `-DCANOPY_BENCHMARKS=ON`, run as `build/canopy/bench_canopy`; not a test.
  */
@@ -255,7 +256,7 @@ void fuseA3dObservation(benchmark::State& state)
     std::uniform_real_distribution<float> along(0.0F, 1.0F);
     for (std::size_t i = 0; i < count; ++i)
     {
-        // Half on the front face, half on the top: a 0.6 x 0.4 x 0.8 m cabinet at (3, 1).
+        // Half on the front face, half on the top: a 0.6 x 0.4 x 0.8 m cabinet from (2.8, 0.8).
         const float u = along(random);
         const float v = along(random);
         returns.emplace_back(

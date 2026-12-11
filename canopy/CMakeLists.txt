@@ -313,7 +313,7 @@ if(BUILD_TESTING)
   target_compile_definitions(test_room_by_room PRIVATE
     CANOPY_TEST_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/test/maps")
 
-  # Today's coverage plans, recorded in test/golden/: refactors of the planner must match them.
+  # The coverage plans recorded in test/golden/: the planner must keep producing them.
   ament_add_gmock(test_plan_golden test/test_plan_golden.cpp TIMEOUT 300)
   target_link_libraries(test_plan_golden canopy_core opencv_imgcodecs)
   target_compile_definitions(test_plan_golden PRIVATE

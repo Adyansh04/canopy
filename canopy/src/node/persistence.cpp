@@ -83,8 +83,8 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
     // coverage.bin's map they rebuild the floor plan offline.
     cv::flip(walls_.walls(0), job.wall_hits, 0);
     job.stamp = world_stamp_;
-    // The same world for tools outside ROS, as a scene graph beside it.
     publishSnapshot();
+    // The same world for tools outside ROS, as a scene graph beside it.
     job.scene_graph = sceneGraphJson(*this->world(), world.saved_stamp_s, map_frame_);
     return job;
 }

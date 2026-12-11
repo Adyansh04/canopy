@@ -169,7 +169,7 @@ TEST(TargetSearch, LooksAtAMatchUpCloseOnceASpotNearItIsKnown)
     ASSERT_EQ(before.plan.status, PlanStatus::kViewpoint) << before.plan.reason;
     EXPECT_NE(before.plan.viewpoint.kind, ViewpointKind::kVerify);  // The search goes on meanwhile.
 
-    run.snapshot.plan        = run.world.cells.clone();  // Mapped now.
+    run.snapshot.plan        = run.world.cells.clone();  // Mapped.
     const StrategyPlan after = run.next();
     ASSERT_EQ(after.plan.status, PlanStatus::kViewpoint) << after.plan.reason;
     EXPECT_EQ(after.plan.viewpoint.kind, ViewpointKind::kVerify);

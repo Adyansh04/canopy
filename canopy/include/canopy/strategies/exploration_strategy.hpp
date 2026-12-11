@@ -100,7 +100,9 @@ using StrategyRegistry = Registry<ExplorationStrategy>;
  * @brief Adds the built-in strategies: `frontier` (close the map under SLAM), `coverage` (make
  *        the cameras see what the map holds, with second looks and pockets), `two_pass`
  *        (frontiers until none is left, then coverage) and `room_by_room` (frontiers, then each
- *        room in turn: a look around, its camera viewpoints, on through the nearest doorway).
+ *        room in turn: a look around, its camera viewpoints, on through the nearest doorway),
+ *        `target_search` (look for one named thing, room by room) and `reverify` (a patrol that
+ *        looks again at doubtful objects and at rooms not seen for long).
  */
 void registerBuiltinStrategies(StrategyRegistry& registry);
 

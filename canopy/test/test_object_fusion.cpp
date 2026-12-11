@@ -390,7 +390,7 @@ TEST(ObjectMap, KeepsABookApartFromTheShelfItStandsIn)
     EXPECT_EQ(byLabel(map, "shelf")->votes.count("book"), 0U);
 }
 
-/// What a LiDAR returns from a 0.6 x 0.4 x 0.8 m cabinet at (3, 1): its front and its top.
+/// What a LiDAR returns from a 0.6 x 0.4 x 0.8 m cabinet from (2.8, 0.8): its front and its top.
 Observation lidarCabinet(ObservationBatch& batch, double stamp, bool top)
 {
     // Returns 2 cm apart: 21 across, 38 up the front and 31 deep over the top.

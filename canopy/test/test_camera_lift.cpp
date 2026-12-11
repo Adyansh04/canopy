@@ -27,8 +27,8 @@ struct Lifted
 };
 
 // clang-format off
-/// Phase 0's lifting (canopy 386ac11, ObjectMap::integrate of the masks) of the same views.
-const std::vector<Lifted> kPhase0{
+/// The expected lifting of the same views: voxel count, key fingerprint and height range.
+const std::vector<Lifted> kExpectedLift{
     { 0, "table", 1304, 8180213918003993749ULL, true, 0.000000, 0.760000 },
     { 0, "mug", 13, 14247602600322941956ULL, false, 0.720000, 0.840000 },
     { 1, "table", 930, 6571770220289628171ULL, true, 0.000000, 0.760000 },
@@ -47,7 +47,7 @@ std::uint64_t fingerprint(const std::vector<std::uint64_t>& voxels)
     return sum;
 }
 
-TEST(CameraLift, LiftsTheSceneAsPhase0Did)
+TEST(CameraLift, LiftsTheSceneAsRecorded)
 {
     const Camera           camera;
     const std::vector<Box> scene{ kTable, kMug, kWall };
@@ -73,17 +73,18 @@ TEST(CameraLift, LiftsTheSceneAsPhase0Did)
                                object.z_max });
         }
     }
-    ASSERT_EQ(lifted.size(), kPhase0.size());
+    ASSERT_EQ(lifted.size(), kExpectedLift.size());
     for (std::size_t i = 0; i < lifted.size(); ++i)
     {
-        SCOPED_TRACE("view " + std::to_string(kPhase0[i].view) + " " + kPhase0[i].label);
-        EXPECT_EQ(lifted[i].view, kPhase0[i].view);
-        EXPECT_EQ(lifted[i].label, kPhase0[i].label);
-        EXPECT_EQ(lifted[i].voxels, kPhase0[i].voxels);
-        EXPECT_EQ(lifted[i].fingerprint, kPhase0[i].fingerprint);
-        EXPECT_EQ(lifted[i].top_seen, kPhase0[i].top_seen);
-        EXPECT_NEAR(lifted[i].z_min, kPhase0[i].z_min, 1e-6);
-        EXPECT_NEAR(lifted[i].z_max, kPhase0[i].z_max, 1e-6);
+        const Lifted& expected = kExpectedLift[i];
+        SCOPED_TRACE("view " + std::to_string(expected.view) + " " + expected.label);
+        EXPECT_EQ(lifted[i].view, expected.view);
+        EXPECT_EQ(lifted[i].label, expected.label);
+        EXPECT_EQ(lifted[i].voxels, expected.voxels);
+        EXPECT_EQ(lifted[i].fingerprint, expected.fingerprint);
+        EXPECT_EQ(lifted[i].top_seen, expected.top_seen);
+        EXPECT_NEAR(lifted[i].z_min, expected.z_min, 1e-6);
+        EXPECT_NEAR(lifted[i].z_max, expected.z_max, 1e-6);
     }
 }
 

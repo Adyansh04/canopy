@@ -193,7 +193,7 @@ public:
      */
     void recordPose(const Pose2D& robot);
 
-    /// The map now holds all the LiDAR saw from the poses recorded so far.
+    /// Tells the planner the map holds all the LiDAR saw from the poses recorded so far.
     void mapUpdated();
 
     /**
@@ -218,7 +218,7 @@ public:
      *        is stood on.
      *
      * Unlike nextCoverage(), done here is the room's alone: the building's coverage, and its
-     * focus on rooms short of their share, are left as they were.
+     * focus on rooms short of their share, do not change.
      *
      * @param room The room's label in @p room_labels.
      * @return kDone once no viewpoint in the room adds min_viewpoint_gain.

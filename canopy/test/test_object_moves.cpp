@@ -82,7 +82,7 @@ TEST(ObjectMoves, ATableSeenAtItsNewPlaceFirstKeepsItsIdOnceTheOldIsSeenEmpty)
         fuse(map, render(camera, here, { kHere }, { kHere }, stamp));
     }
     const int id = byLabel(map, "table")->id;
-    // Found at its new place before the old place is looked at again: two tables for now.
+    // Found at its new place before the old place is looked at again: two tables until then.
     for (const double stamp : { 3.0, 4.0 })
     {
         fuse(map, render(camera, there, { kThere }, { kThere }, stamp));
