@@ -16,6 +16,11 @@ compressedDepth images instead of the raw ones and decodes them here under /deco
 for a link too slow for raw images, such as WiFi to a robot; camera_info still comes from the
 camera.
 
+observation_sources lists name=topic pairs of 3D detectors (canopy_msgs/Observation3DArray), each
+an observations_3d source fused beside the cameras: a LiDAR object detector, or canopy_perception's
+mock_observation_source in simulation. overrides_file loads a YAML over params_file, for one run's
+settings.
+
 canopy is a lifecycle node: autostart:=true (the default) has it configure and activate itself, and
 container:=<name> loads it into that component container instead of a process of its own, so
 sources composed there hand it their messages without serialization; a multi-threaded container
@@ -54,6 +59,18 @@ def cameras_of(context: LaunchContext) -> list[tuple[str, str]]:
         name, _, namespace = entry.strip().partition("=")
         if name:
             pairs.append((name, namespace or f"/{name}"))
+    return pairs
+
+
+def observation_sources_of(context: LaunchContext) -> list[tuple[str, str]]:
+    """(name, topic) per 3D observation source, from name=topic entries."""
+    pairs = []
+    for entry in LaunchConfiguration("observation_sources").perform(context).split(","):
+        name, _, topic = entry.strip().partition("=")
+        if name:
+            if not topic:
+                raise ValueError(f"observation_sources has {entry!r}; each entry is name=topic")
+            pairs.append((name, topic))
     return pairs
 
 
@@ -111,14 +128,19 @@ def nodes(context: LaunchContext) -> list[Node]:
                 ],
             )
         )
+    observation_sources = observation_sources_of(context)
+    for name, topic in observation_sources:
+        sources |= {f"source.{name}.type": "observations_3d", f"source.{name}.topic": topic}
     parameters = [
         os.path.join(SHARE, "config", "canopy.yaml"),
         {
             "world_dir": LaunchConfiguration("world_dir"),
             "describe": ParameterValue(LaunchConfiguration("describe"), value_type=bool),
             "room_types_file": os.path.join(SHARE, "config", "room_types.yaml"),
-            # A source per camera, and the LiDAR's, which builds the wall band.
-            "sources": [name for name, _ in cameras] + ["lidar"],
+            # A source per camera, the LiDAR's, which builds the wall band, and any 3D detectors.
+            "sources": [name for name, _ in cameras]
+            + ["lidar"]
+            + [name for name, _ in observation_sources],
             **sources,
             "source.lidar.type": "scan_view",
             "source.lidar.topic": LaunchConfiguration("cloud_topic"),
@@ -130,6 +152,9 @@ def nodes(context: LaunchContext) -> list[Node]:
     robot = LaunchConfiguration("params_file").perform(context)
     if robot:
         parameters.append(robot)
+    overrides = LaunchConfiguration("overrides_file").perform(context)
+    if overrides:
+        parameters.append(overrides)
     strategy = LaunchConfiguration("strategy").perform(context)
     if strategy:
         parameters.append({"default_strategy": strategy})
@@ -238,6 +263,18 @@ def generate_launch_description() -> LaunchDescription:
                 "params_file",
                 default_value="",
                 description="The robot's own values, loaded over config/canopy.yaml.",
+            ),
+            DeclareLaunchArgument(
+                "overrides_file",
+                default_value="",
+                description="A YAML loaded over params_file, for one run's settings; empty loads "
+                "none.",
+            ),
+            DeclareLaunchArgument(
+                "observation_sources",
+                default_value="",
+                description="3D detectors as name=topic pairs, comma-separated: each an "
+                "observations_3d source canopy fuses beside the cameras; empty adds none.",
             ),
             DeclareLaunchArgument(
                 "strategy",

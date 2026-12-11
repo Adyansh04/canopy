@@ -213,7 +213,11 @@ ros2 launch canopy world_model.launch.py world_dir:=/data/worlds/home rviz:=true
   `autostart:=false` leaves it unconfigured for a lifecycle manager.
 - `params_file`: the robot's own values over `config/canopy.yaml`, such as its footprint radius,
   walking and turning speeds, and how long to wait for the detector. `config/example_robot.yaml`
-  lists them with what each means: copy it and set it from the robot.
+  lists them with what each means: copy it and set it from the robot. `overrides_file` loads one
+  more YAML over it, for one run's settings.
+- `observation_sources:=lidar_objects=/lidar_objects/observations_3d` adds 3D detectors
+  (`canopy_msgs/Observation3DArray`) as `observations_3d` sources, fused beside the cameras: a
+  LiDAR object detector, or canopy_perception's `mock_observation_source` in a simulator.
 - The robot needs a latched `/map`, TF from `map` to its base and cameras, and something to walk
   it through the loop below.
 
