@@ -16,6 +16,7 @@ void registerBuiltinStrategies(StrategyRegistry& registry)
     registry.add("two_pass", detail::makeTwoPass);
     registry.add("room_by_room", detail::makeRoomByRoom);
     registry.add("target_search", detail::makeTargetSearch);
+    registry.add("reverify", detail::makeReverify);
 }
 
 }  // namespace canopy

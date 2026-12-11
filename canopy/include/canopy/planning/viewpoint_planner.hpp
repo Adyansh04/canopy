@@ -102,6 +102,7 @@ enum class ViewpointKind : std::uint8_t
     kCoverage,    ///< Lets the cameras see what the map holds.
     kLookAround,  ///< Turns round where the robot stands, on entering a room.
     kVerify,      ///< Looks again at an object or at glimpses, to confirm them.
+    kReverify,    ///< Looks again at what was seen long ago or is now in doubt.
 };
 
 struct Viewpoint

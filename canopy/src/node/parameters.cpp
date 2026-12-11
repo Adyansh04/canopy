@@ -325,7 +325,8 @@ void WorldModelNode::declareParameters()
                                   "two_pass",
                                   "frontier",
                                   "coverage",
-                                  "target_search" });
+                                  "target_search",
+                                  "reverify" });
     declareInto(*this, "default_strategy", default_strategy_);
 }
 

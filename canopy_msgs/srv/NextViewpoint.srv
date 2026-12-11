@@ -35,6 +35,7 @@ string KIND_FRONTIER=frontier
 string KIND_COVERAGE=coverage
 string KIND_LOOK_AROUND=look_around
 string KIND_VERIFY=verify
+string KIND_REVERIFY=reverify
 string kind
 
 # The object a verify viewpoint looks at, or the one a search found when it is done ("O12");

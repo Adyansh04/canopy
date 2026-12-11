@@ -20,6 +20,7 @@ namespace canopy::detail
 [[nodiscard]] std::unique_ptr<ExplorationStrategy> makeTwoPass(const Params& params);
 [[nodiscard]] std::unique_ptr<ExplorationStrategy> makeRoomByRoom(const Params& params);
 [[nodiscard]] std::unique_ptr<ExplorationStrategy> makeTargetSearch(const Params& params);
+[[nodiscard]] std::unique_ptr<ExplorationStrategy> makeReverify(const Params& params);
 
 }  // namespace canopy::detail
 

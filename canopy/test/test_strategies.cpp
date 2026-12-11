@@ -67,7 +67,13 @@ TEST(Strategies, AreMadeByNameAndAnUnknownOneNamesTheKnown)
     registerBuiltinStrategies(registry);
     EXPECT_THAT(
         registry.types(),
-        ::testing::ElementsAre("coverage", "frontier", "room_by_room", "target_search", "two_pass"));
+        ::testing::ElementsAre(
+            "coverage",
+            "frontier",
+            "reverify",
+            "room_by_room",
+            "target_search",
+            "two_pass"));
     EXPECT_TRUE(made("target_search")->needs().target);
     EXPECT_FALSE(made("frontier")->needs().cameras);
     EXPECT_TRUE(made("coverage")->needs().second_looks);
@@ -81,7 +87,7 @@ TEST(Strategies, AreMadeByNameAndAnUnknownOneNamesTheKnown)
         EXPECT_THAT(
             error.what(),
             ::testing::HasSubstr(
-                "known: coverage, frontier, room_by_room, target_search, two_pass"));
+                "known: coverage, frontier, reverify, room_by_room, target_search, two_pass"));
     }
 }
 

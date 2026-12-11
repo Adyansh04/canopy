@@ -9,12 +9,20 @@
 #include <cmath>
 #include <cstddef>
 #include <opencv2/core.hpp>
+#include <optional>
 #include <vector>
 
 #include "canopy/map/grid.hpp"
 
 namespace canopy
 {
+
+/// A cell to stand on and how far it is from anything occupied.
+struct OpenSpot
+{
+    CellIndex cell;
+    double    clearance_m = 0.0;
+};
 
 /**
  * @class TravelField
@@ -79,6 +87,14 @@ public:
     [[nodiscard]] int nearestStandable(
         const CellIndex& centre, int search_cells, int stand_back_cells,
         double min_clearance_m) const;
+
+    /**
+     * @brief The reachable cell of one room farthest from anything occupied.
+     * @param labels Room labels, CV_32S, on the field's grid.
+     * @param label  The room's label.
+     * @return The cell and its clearance; none when no cell of the room is reachable.
+     */
+    [[nodiscard]] std::optional<OpenSpot> mostOpenSpot(const cv::Mat& labels, int label) const;
 
 private:
     GridGeometry       geometry_;

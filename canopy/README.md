@@ -241,8 +241,13 @@ entering, and follows frontiers to rooms not mapped yet. It answers done with th
 `target_id` once a verify look leaves it believed above `found_belief` within
 `verify_max_range_m`, or with no `target_id` once every room is searched.
 
-Each viewpoint says what it is for in `kind`: `frontier`, `coverage`, `look_around` or `verify`
-(with the object in `target_id`).
+`reverify` patrols a long session: it looks again at each object believed below `verify_below`,
+nearest first, then looks around each room whose floor was seen within `coverage.max_age_s` on
+less than `fresh_floor_share` of it, from the room's most open spot. It answers done once nothing
+is left in doubt; the next request starts another patrol.
+
+Each viewpoint says what it is for in `kind`: `frontier`, `coverage`, `look_around`, `verify` or
+`reverify` (with the object in `target_id` when it is about one).
 
 `~/next_viewpoint` may also answer *unavailable* (no map or pose yet, or SLAM still catching up
 with the last viewpoint: ask again shortly) or *stuck* (the last few viewpoints all went unreached

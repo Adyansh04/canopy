@@ -182,4 +182,27 @@ int TravelField::nearestStandable(
     return goal;
 }
 
+std::optional<OpenSpot> TravelField::mostOpenSpot(const cv::Mat& labels, int label) const
+{
+    std::optional<OpenSpot> best;
+    if (clearance_.empty() || labels.rows != geometry_.height || labels.cols != geometry_.width)
+    {
+        return best;
+    }
+    for (int y = 0; y < geometry_.height; ++y)
+    {
+        const auto* row   = labels.ptr<int>(y);
+        const auto* clear = clearance_.ptr<float>(y);
+        for (int x = 0; x < geometry_.width; ++x)
+        {
+            if (row[x] == label && (!best || clear[x] > best->clearance_m) &&
+                reachable(geometry_.index(x, y)))
+            {
+                best = OpenSpot{ .cell = { x, y }, .clearance_m = clear[x] };
+            }
+        }
+    }
+    return best;
+}
+
 }  // namespace canopy

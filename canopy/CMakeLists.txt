@@ -76,6 +76,7 @@ add_library(canopy_core
   src/store/world_store.cpp
   src/store/world_times.cpp
   src/strategies/registry.cpp
+  src/strategies/reverify.cpp
   src/strategies/room_by_room.cpp
   src/strategies/target_search.cpp
   src/strategies/two_pass.cpp
@@ -287,6 +288,9 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_strategies test/test_strategies.cpp)
   target_link_libraries(test_strategies canopy_core)
+
+  ament_add_gmock(test_reverify test/test_reverify.cpp)
+  target_link_libraries(test_reverify canopy_core)
 
   ament_add_gmock(test_target_search test/test_target_search.cpp)
   target_link_libraries(test_target_search canopy_core)

@@ -39,6 +39,8 @@ std::string kindName(ViewpointKind kind)
             return Response::KIND_LOOK_AROUND;
         case ViewpointKind::kVerify:
             return Response::KIND_VERIFY;
+        case ViewpointKind::kReverify:
+            return Response::KIND_REVERIFY;
     }
     return Response::KIND_COVERAGE;
 }

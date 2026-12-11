@@ -96,7 +96,10 @@
     # looked at from verify_standoff_m, its glimpses looked at again, then the rooms it is likeliest
     # in by room_types.yaml, then frontiers; done when a verify look leaves a match believed above
     # found_belief within verify_max_range_m).
-    strategies: ["room_by_room", "two_pass", "frontier", "coverage", "target_search"]
+    # reverify patrols a long session: objects believed below verify_below looked at again, then
+    # rooms whose floor was seen within coverage.max_age_s on less than fresh_floor_share of it
+    # looked around with look_headings headings from their most open spot.
+    strategies: ["room_by_room", "two_pass", "frontier", "coverage", "target_search", "reverify"]
     default_strategy: "room_by_room"
     strategy:
       room_by_room:
@@ -111,6 +114,12 @@
         found_belief: 0.8
         entry_look_headings: 4
         reopen_area_share: 0.2
+      reverify:
+        # Between objects.existence's stale_below (0.3) and certain: a look settles it early.
+        verify_below: 0.5
+        verify_standoff_m: 0.8
+        fresh_floor_share: 0.5
+        look_headings: 4
     source:
       camera:
         type: "camera_masks"
