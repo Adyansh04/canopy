@@ -282,5 +282,47 @@ TEST(CoverageMap, CountsASurfacesAttemptsApartFromItsCells)
     EXPECT_EQ(coverage.countAttempt(cell), 2);
 }
 
+TEST(CoverageMap, ReplaysAPlannersWritesOnTheMapItCopied)
+{
+    const World world = twoRoomsAndACorridor();
+    CoverageMap coverage;
+    coverage.setMap(world.cells, world.geometry);
+    const int written_off = world.geometry.index(world.geometry.toCell(1.0, 0.9));
+    const int visited     = world.geometry.index(world.geometry.toCell(2.5, 4.4));
+
+    CoverageMap planners = coverage;
+    planners.startJournal();
+    planners.markUnobservable(written_off);
+    planners.countAttempt(visited);
+    planners.countAttempt(visited);
+    planners.setPlanned(std::vector<std::uint8_t>(world.geometry.cellCount(), 1));
+    const CoverageJournal journal = planners.takeJournal();
+    EXPECT_EQ(journal.marks.size(), 3U);
+
+    EXPECT_FALSE(coverage.unobservable(written_off));
+    ASSERT_TRUE(coverage.replay(journal));
+    EXPECT_TRUE(coverage.unobservable(written_off));
+    EXPECT_EQ(coverage.statusGrid(), planners.statusGrid());
+    // Two visits replayed, so the next is the third: counts are kept, not overwritten.
+    EXPECT_EQ(coverage.countAttempt(visited), 3);
+}
+
+TEST(CoverageMap, RefusesAJournalFromBeforeTheGridMoved)
+{
+    const World world = twoRoomsAndACorridor();
+    CoverageMap coverage;
+    coverage.setMap(world.cells, world.geometry);
+    CoverageMap planners = coverage;
+    planners.startJournal();
+    planners.markUnobservable(world.geometry.index(world.geometry.toCell(1.0, 0.9)));
+
+    // The grid grows a metre on every side, so every index now names another cell.
+    cv::Mat grown(world.cells.rows + 40, world.cells.cols + 40, CV_8UC1, cv::Scalar(kUnknown));
+    world.cells.copyTo(grown(cv::Rect(20, 20, world.cells.cols, world.cells.rows)));
+    coverage.setMap(grown, GridGeometry{ kResolution, -1.0, -1.0, grown.cols, grown.rows });
+
+    EXPECT_FALSE(coverage.replay(planners.takeJournal()));
+}
+
 }  // namespace
 }  // namespace canopy

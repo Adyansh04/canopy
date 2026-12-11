@@ -83,6 +83,7 @@ add_library(canopy_node
   src/node/structure.cpp
   src/node/viewpoints.cpp
   src/node/world_model_node.cpp
+  src/node/worker.cpp
 )
 canopy_target_defaults(canopy_node)
 target_link_libraries(canopy_node PUBLIC
@@ -195,6 +196,9 @@ if(BUILD_TESTING)
   ament_add_gmock(test_latency_histogram test/test_latency_histogram.cpp)
   target_link_libraries(test_latency_histogram canopy_core)
 
+  ament_add_gmock(test_worker test/test_worker.cpp)
+  target_link_libraries(test_worker canopy_node)
+
   ament_add_gmock(test_second_look test/test_second_look.cpp)
   target_link_libraries(test_second_look canopy_core)
 
@@ -238,6 +242,8 @@ if(BUILD_TESTING)
   add_launch_test(test/test_world_edit.launch.py TARGET test_world_edit TIMEOUT 120)
   # Configure, activate, deactivate and cleanup through the lifecycle services; no simulator.
   add_launch_test(test/test_lifecycle.launch.py TARGET test_lifecycle TIMEOUT 120)
+  # Plans answered from the planner's thread, the reply deferred; no simulator.
+  add_launch_test(test/test_deferred_plan.launch.py TARGET test_deferred_plan TIMEOUT 120)
 
   canopy_add_lint_tests()
 endif()

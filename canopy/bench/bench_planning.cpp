@@ -93,6 +93,24 @@ void replanTheApartmentsCoverage(benchmark::State& state)
 }
 BENCHMARK(replanTheApartmentsCoverage)->Unit(benchmark::kMillisecond);
 
+/// The copy of the coverage map a camera-pass plan takes on the fusion thread before handing the
+/// plan to the planner's thread, after the camera has credited a frame (so its rays exist).
+void copyTheApartmentsCoverage(benchmark::State& state)
+{
+    const cv::Mat      cells    = apartment();
+    const GridGeometry geometry = geometryOf(cells);
+    const FloorView    view(openestSpot(cells, geometry));
+    CoverageMap        coverage;
+    coverage.setMap(cells, geometry);
+    coverage.integrate(view.image(), view.intrinsics, view.pose);
+    for (auto _ : state)
+    {
+        CoverageMap copy = coverage;
+        benchmark::DoNotOptimize(copy);
+    }
+}
+BENCHMARK(copyTheApartmentsCoverage)->Unit(benchmark::kMillisecond);
+
 /// The next frontier with the apartment's east half still unknown.
 void findAFrontier(benchmark::State& state)
 {

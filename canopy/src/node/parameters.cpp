@@ -200,8 +200,9 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "structure.min_clear", walls.min_clear);
     walls_ = WallLayers(walls);
 
-    coverage_ = CoverageMap(coverageParams(*this));
-    planner_  = ViewpointPlanner(plannerParams(*this));
+    coverage_       = CoverageMap(coverageParams(*this));
+    planner_        = ViewpointPlanner(plannerParams(*this));
+    planner_params_ = planner_.params();
     declareInto(*this, "floor_plan.max_wall_gap", max_wall_gap_);
     declareInto(*this, "floor_plan.max_furniture_depth", max_furniture_depth_);
     declareInto(*this, "floor_plan.min_wall_run", min_wall_run_);
@@ -233,7 +234,7 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "rooms.min_room_area", segmentation_params_.min_room_area);
     declareInto(*this, "rooms.split", segmentation_params_.split);
 
-    approach_params_.robot_radius = planner_.params().robot_radius;
+    approach_params_.robot_radius = planner_params_.robot_radius;
     declareInto(*this, "approach.standoff", approach_params_.standoff);
     declareInto(*this, "approach.max_standoff", approach_params_.max_standoff);
     declareInto(*this, "approach.margin", approach_params_.margin);

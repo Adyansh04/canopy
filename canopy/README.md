@@ -95,6 +95,9 @@ that again, and the services then answer that canopy is not active; cleanup save
 of the topics, keeping the world in memory for the next configure. The launch file configures
 and activates it unless `autostart:=false`.
 
+Plans run on a thread of their own, against copies of the maps: `next_viewpoint` answers once
+its plan is done, and fusing what the cameras see never waits for one.
+
 | | Name | Type |
 |---|---|---|
 | Sub | `map` | `nav_msgs/OccupancyGrid` (latched) |

@@ -22,6 +22,8 @@
 #include <cstdint>
 #include <map>
 #include <opencv2/core.hpp>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "canopy/map/grid.hpp"
@@ -105,6 +107,28 @@ struct CoverageTally
  * Targets are indexed by cell, row major on the grid's geometry. A surface's cells keep a quality
  * of their own, besides the quality of the floor or face in the same cell.
  */
+/**
+ * @brief What a planner wrote on a coverage map: targets written off, visits counted, and the
+ *        last plan's predicted cells.
+ * @details A planner on another thread works on a copy of the map that records these; the map it
+ * was copied from replays them, so both agree without the map being shared across threads.
+ */
+struct CoverageJournal
+{
+    /// One write, by the method that made it.
+    enum class Mark : std::uint8_t
+    {
+        kUnobservable,
+        kSurfaceUnobservable,
+        kAttempt,
+        kSurfaceAttempt,
+    };
+
+    std::uint64_t                            revision = 0;  ///< The grid the indices refer to.
+    std::vector<std::pair<Mark, int>>        marks;         ///< In the order they were made.
+    std::optional<std::vector<std::uint8_t>> planned;       ///< The last setPlanned(), if any.
+};
+
 class CoverageMap
 {
 public:
@@ -202,14 +226,23 @@ public:
     /// Marks a target no reachable standing pose can see, so the planner stops trying.
     void markUnobservable(int index)
     {
+        note(CoverageJournal::Mark::kUnobservable, index);
         flags_[static_cast<std::size_t>(index)] |= kUnobservableFlag;
     }
 
     /// Counts a visit that was predicted to cover the target; returns the new count.
-    int countAttempt(int index) { return bumpAttempts(index, kAttemptShift); }
+    int countAttempt(int index)
+    {
+        note(CoverageJournal::Mark::kAttempt, index);
+        return bumpAttempts(index, kAttemptShift);
+    }
 
     /// The same for the surface over cell @p index, which keeps a count of its own.
-    int countSurfaceAttempt(int index) { return bumpAttempts(index, kSurfaceAttemptShift); }
+    int countSurfaceAttempt(int index)
+    {
+        note(CoverageJournal::Mark::kSurfaceAttempt, index);
+        return bumpAttempts(index, kSurfaceAttemptShift);
+    }
 
     /// Whether a target still needs a view: exists, not seen well enough, not written off.
     [[nodiscard]] bool pending(int index) const
@@ -225,6 +258,7 @@ public:
 
     void markSurfaceUnobservable(int index)
     {
+        note(CoverageJournal::Mark::kSurfaceUnobservable, index);
         flags_[static_cast<std::size_t>(index)] |= kSurfaceUnobservableFlag;
     }
 
@@ -253,7 +287,40 @@ public:
 
     /// Marks, for statusGrid() alone, which targets the last plan could see: @p predicted holds
     /// one flag per cell, then one per surface cell, as the planner counts them.
-    void setPlanned(const std::vector<std::uint8_t>& predicted) { planned_ = predicted; }
+    void setPlanned(const std::vector<std::uint8_t>& predicted)
+    {
+        if (journal_)
+        {
+            journal_->planned = predicted;
+        }
+        planned_ = predicted;
+    }
+
+    /// Starts recording the planner's writes on this map, a copy the planner owns.
+    void startJournal()
+    {
+        journal_ = CoverageJournal{ .revision = revision_, .marks = {}, .planned = {} };
+    }
+
+    /// @return What was recorded since startJournal(); recording stops.
+    [[nodiscard]] CoverageJournal takeJournal()
+    {
+        CoverageJournal journal =
+            journal_.value_or(CoverageJournal{ .revision = revision_, .marks = {}, .planned = {} });
+        journal_.reset();
+        return journal;
+    }
+
+    /**
+     * @brief Makes the writes recorded on a copy of this map.
+     * @param journal What the copy recorded.
+     * @return False, with nothing written, when this map's grid changed since the copy: its
+     *         indices then point at other cells.
+     */
+    bool replay(const CoverageJournal& journal);
+
+    /// @return Counts the grid changes that move cell indices, so a journal knows its grid.
+    [[nodiscard]] std::uint64_t revision() const { return revision_; }
 
     [[nodiscard]] const GridGeometry&   geometry() const { return geometry_; }
     [[nodiscard]] const cv::Mat&        cells() const { return cells_; }
@@ -276,7 +343,14 @@ private:
     static constexpr std::uint8_t kSurfaceUnobservableFlag = 0x10U;
     static constexpr int          kSurfaceAttemptShift     = 5;  ///< 3 bits: 0xE0.
 
-    int bumpAttempts(int index, int shift);
+    int  bumpAttempts(int index, int shift);
+    void note(CoverageJournal::Mark mark, int index)
+    {
+        if (journal_)
+        {
+            journal_->marks.emplace_back(mark, index);
+        }
+    }
 
     struct PixelRay
     {
@@ -299,16 +373,18 @@ private:
     GridGeometry   geometry_;
     cv::Mat        cells_;
 
-    std::vector<std::uint8_t> kind_;
-    std::vector<std::uint8_t> quality_;
-    std::vector<std::uint8_t> surface_quality_;
-    std::vector<std::uint8_t> flags_;
-    std::vector<std::uint8_t> planned_;  // From the last plan, for display; empty before one.
-    std::vector<cv::Vec2f>    normal_;
-    std::vector<int>          nearest_face_;  // Per cell, the face within face_reach, or -1.
-    std::vector<int>          surface_at_;
-    std::vector<double>       surface_height_;
-    std::map<int, double>     surface_top_;  // Per owner, the height its top was credited at.
+    std::vector<std::uint8_t>      kind_;
+    std::vector<std::uint8_t>      quality_;
+    std::vector<std::uint8_t>      surface_quality_;
+    std::vector<std::uint8_t>      flags_;
+    std::vector<std::uint8_t>      planned_;  // From the last plan, for display; empty before one.
+    std::uint64_t                  revision_ = 0;
+    std::optional<CoverageJournal> journal_;  // Recording, on a planner's copy only.
+    std::vector<cv::Vec2f>         normal_;
+    std::vector<int>               nearest_face_;  // Per cell, the face within face_reach, or -1.
+    std::vector<int>               surface_at_;
+    std::vector<double>            surface_height_;
+    std::map<int, double>          surface_top_;  // Per owner, the height its top was credited at.
 
     Intrinsics            rays_for_;
     int                   rays_stride_ = 0;

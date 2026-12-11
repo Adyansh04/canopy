@@ -29,8 +29,10 @@
 #include <chrono>
 #include <deque>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
+#include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
@@ -56,6 +58,7 @@
 #include "canopy/map/coverage_map.hpp"
 #include "canopy/map/wall_layers.hpp"
 #include "canopy/metrics/latency_histogram.hpp"
+#include "canopy/node/detail/worker.hpp"
 #include "canopy/objects/object_map.hpp"
 #include "canopy/objects/object_search.hpp"
 #include "canopy/planning/approach_pose.hpp"
@@ -189,9 +192,10 @@ private:
     void integrateCloud(const sensor_msgs::msg::PointCloud2& cloud);
     void onDescription(const canopy_msgs::msg::Description::ConstSharedPtr& description);
 
+    /// Hands the plan to the planner's thread; the reply goes out once the plan is back.
     void onNextViewpoint(
-        const canopy_msgs::srv::NextViewpoint::Request::SharedPtr&  request,
-        const canopy_msgs::srv::NextViewpoint::Response::SharedPtr& response);
+        const std::shared_ptr<rmw_request_id_t>&                   header,
+        const canopy_msgs::srv::NextViewpoint::Request::SharedPtr& request);
     void onReportViewpoint(
         const canopy_msgs::srv::ReportViewpoint::Request::SharedPtr&  request,
         const canopy_msgs::srv::ReportViewpoint::Response::SharedPtr& response);
@@ -303,10 +307,58 @@ private:
         const MappedObject& object, const sensor_msgs::msg::Image& color, const MaskInput& mask);
     /// Keeps the newest colour frame as a view of the room the robot stands in.
     void storeRoomView();
+    /// A second look chosen on the fusion thread: where to stand, and which glimpses to face.
+    struct SecondLook
+    {
+        Eigen::Vector2d spot = Eigen::Vector2d::Zero();
+        GlimpseGroup    group;
+    };
     /// Back to where the base stood when the nearest glimpse was seen, while a sighting still
     /// confirms it and the spot is standable and reachable, facing it and every other glimpse seen
     /// from about there.
-    [[nodiscard]] std::optional<Viewpoint> secondLook(const Pose2D& robot);
+    [[nodiscard]] std::optional<SecondLook> secondLookSpot(const Pose2D& robot);
+
+    /// What one plan needs, copied on the fusion thread so the planner's thread owns it.
+    struct PlanJob
+    {
+        bool                                  frontier = false;
+        Pose2D                                robot;
+        cv::Mat                               plan_cells;
+        GridGeometry                          geometry;
+        std::optional<SecondLook>             second_look;
+        std::optional<CoverageMap>            coverage;  // The camera pass's; none for frontiers.
+        cv::Mat                               room_labels;
+        cv::Mat                               floor_known;
+        std::uint64_t                         journals_applied = 0;
+        std::chrono::steady_clock::time_point started;
+    };
+    /// A plan back from the planner's thread, with what it wrote on its copy of the coverage map.
+    struct PlanOutcome
+    {
+        Plan                                  plan;
+        bool                                  frontier = false;
+        std::optional<SecondLook>             second_look;
+        CoverageJournal                       journal;
+        std::uint64_t                         journal_seq = 0;
+        std::chrono::steady_clock::time_point started;
+    };
+    /// On the planner's thread: the planner's calls for one request.
+    [[nodiscard]] PlanOutcome runPlan(PlanJob job);
+    /// On the fusion thread: the coverage map takes the planner's writes, and the reply goes out.
+    void finishPlan(const std::shared_ptr<rmw_request_id_t>& header, PlanOutcome outcome);
+    /// On the planner's thread: applies to @p copy the journals the fusion thread has not
+    /// replayed yet, then records on it.
+    void catchUp(CoverageMap& copy, std::uint64_t journals_applied);
+    /// On the planner's thread: what was recorded on @p copy, numbered in the order made.
+    [[nodiscard]] std::pair<CoverageJournal, std::uint64_t> keepJournal(CoverageMap& copy);
+    /// On the fusion thread: replays a journal the planner made; they arrive in order.
+    void applyJournal(const CoverageJournal& journal, std::uint64_t seq);
+    /// Queues a call on the planner, which only the planner's thread touches once configured.
+    void onPlanner(std::function<void()> work);
+    /// Queues work for the fusion thread, from another thread.
+    void postCompletion(std::function<void()> work);
+    /// Runs what other threads queued for the fusion thread.
+    void drainCompletions();
 
     // Parameters.
     std::string  map_frame_  = "map";
@@ -347,9 +399,12 @@ private:
     SearchParams search_;  // How find_objects, object_history and get_approach_pose score a query.
 
     // The model.
-    CoverageMap            coverage_;
-    ObjectMap              objects_;
+    CoverageMap coverage_;
+    ObjectMap   objects_;
+    // planner_ is touched only on the planner's thread once configured (onPlanner, runPlan);
+    // planner_params_ is its parameters for the fusion thread to read.
     ViewpointPlanner       planner_;
+    PlannerParams          planner_params_;
     TravelField            reach_;  // From the robot, for approach poses and second looks.
     RoomSegmentationParams segmentation_params_;
     ApproachParams         approach_params_;
@@ -472,6 +527,15 @@ private:
     rclcpp::TimerBase::SharedPtr describe_timer_;
     rclcpp::TimerBase::SharedPtr autosave_timer_;
     rclcpp::TimerBase::SharedPtr timing_timer_;
+
+    // The planner's thread, from configure to cleanup, and what it hands back.
+    std::unique_ptr<detail::Worker>   planner_worker_;
+    std::mutex                        completions_mutex_;  // Guards completions_.
+    std::deque<std::function<void()>> completions_;
+    std::uint64_t                     journals_applied_ = 0;  // The last journal replayed here.
+    // The planner's thread only: journals made and not yet known to be replayed here.
+    std::deque<std::pair<std::uint64_t, CoverageJournal>> unconfirmed_journals_;
+    std::uint64_t                                         journals_made_ = 0;
     /// Paces repeated callback errors; steady, so a paused simulation clock cannot hold them back.
     rclcpp::Clock log_clock_{ RCL_STEADY_TIME };
 };

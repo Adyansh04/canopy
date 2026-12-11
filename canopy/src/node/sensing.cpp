@@ -256,7 +256,9 @@ void WorldModelNode::updateCameraModel(
                 models.push_back(*known.model);
             }
         }
-        planner_.setCameras(std::move(models));
+        onPlanner([this, models = std::move(models)]() mutable {
+            planner_.setCameras(std::move(models));
+        });
         RCLCPP_INFO(
             get_logger(),
             "camera '%s': %.2f m up, pitched %.1f deg down, %.0f deg off the base's heading, "

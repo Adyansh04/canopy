@@ -28,6 +28,9 @@ rclcpp::QoS sensorQos()
 /// Latched: a subscriber that starts late still gets the current rooms and objects.
 rclcpp::QoS latchedQos() { return rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local(); }
 
+/// Plans and planner updates that may wait for the planner's thread; more is refused.
+constexpr std::size_t kPlannerQueue = 64;
+
 }  // namespace
 
 template <typename Response, typename Work>
@@ -94,6 +97,7 @@ WorldModelNode::on_configure(const rclcpp_lifecycle::State& /*previous*/)
             resumeSavedWorld();
             resumed_ = true;
         }
+        planner_worker_ = std::make_unique<detail::Worker>("canopy_planner", kPlannerQueue);
         createCameraFeeds();
         advertise();
     }
@@ -119,6 +123,12 @@ WorldModelNode::CallbackReturn WorldModelNode::on_deactivate(const rclcpp_lifecy
 {
     stopTimers();
     unsubscribe();
+    // Plans already asked for are answered before the node stops.
+    if (planner_worker_)
+    {
+        planner_worker_->flush();
+    }
+    drainCompletions();
     LifecycleNode::on_deactivate(previous);
     return CallbackReturn::SUCCESS;
 }
@@ -253,14 +263,13 @@ void WorldModelNode::advertise()
     using FindObjectsSrv     = canopy_msgs::srv::FindObjects;
     using ApproachSrv        = canopy_msgs::srv::GetApproachPose;
     using TriggerSrv         = std_srvs::srv::Trigger;
-    next_viewpoint_srv_      = create_service<NextViewpointSrv>(
+    // Answered later: the plan runs on the planner's thread, and the reply goes out when it is back.
+    next_viewpoint_srv_ = create_service<NextViewpointSrv>(
         "~/next_viewpoint",
         [this](
-            const NextViewpointSrv::Request::SharedPtr&  request,
-            const NextViewpointSrv::Response::SharedPtr& response) {
-            trace::planRequested(request->mode.c_str());
-            serve("next_viewpoint", *response, [&] { onNextViewpoint(request, response); });
-            trace::planReplied(response->viewpoint_id, response->status);
+            const std::shared_ptr<rmw_request_id_t>&    header,
+            const NextViewpointSrv::Request::SharedPtr& request) {
+            guard("next_viewpoint", [&] { onNextViewpoint(header, request); });
         });
     report_viewpoint_srv_ = create_service<ReportViewpointSrv>(
         "~/report_viewpoint",
@@ -317,7 +326,10 @@ void WorldModelNode::startTimers()
 {
     integrate_timer_ =
         create_wall_timer(std::chrono::duration<double>(integrate_period_s_), [this] {
-            guard("integrate", [this] { integratePending(); });
+            guard("integrate", [this] {
+                drainCompletions();
+                integratePending();
+            });
         });
     publish_timer_  = create_wall_timer(std::chrono::duration<double>(publish_period_s_), [this] {
         guard("publish", [this] {
@@ -383,6 +395,9 @@ void WorldModelNode::release()
 {
     stopTimers();
     unsubscribe();
+    // Runs what the planner had queued, then joins its thread; what came back is applied.
+    planner_worker_.reset();
+    drainCompletions();
     cameras_.clear();
     rooms_pub_.reset();
     objects_pub_.reset();
@@ -418,6 +433,39 @@ void WorldModelNode::saveIfDirty()
 
 WorldModelNode::~WorldModelNode() { saveIfDirty(); }
 
+void WorldModelNode::onPlanner(std::function<void()> work)
+{
+    // Before configure there is no thread yet and nothing else touches the planner.
+    if (!planner_worker_)
+    {
+        work();
+        return;
+    }
+    if (!planner_worker_->post(std::move(work)))
+    {
+        RCLCPP_ERROR(get_logger(), "the planner's queue is full; a planner update was dropped");
+    }
+}
+
+void WorldModelNode::postCompletion(std::function<void()> work)
+{
+    const std::lock_guard lock(completions_mutex_);
+    completions_.push_back(std::move(work));
+}
+
+void WorldModelNode::drainCompletions()
+{
+    std::deque<std::function<void()>> ready;
+    {
+        const std::lock_guard lock(completions_mutex_);
+        ready.swap(completions_);
+    }
+    for (auto& work : ready)
+    {
+        work();
+    }
+}
+
 void WorldModelNode::onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& map)
 {
     const GridGeometry geometry{ map->info.resolution,
@@ -430,7 +478,7 @@ void WorldModelNode::onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& m
         RCLCPP_WARN(get_logger(), "map data does not match its size; ignored");
         return;
     }
-    planner_.mapUpdated();
+    onPlanner([this] { planner_.mapUpdated(); });
     cv::Mat cells = classifyOccupancy(map->data.data(), geometry);
     if (!cells_.empty() && geometry == geometry_ && cv::countNonZero(cells != cells_) == 0)
     {

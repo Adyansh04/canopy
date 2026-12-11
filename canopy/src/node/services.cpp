@@ -179,7 +179,7 @@ void WorldModelNode::onGetApproachPose(
         response->message = cells_.empty() ? "no map yet" : "no robot pose on TF yet";
         return;
     }
-    reach_.compute(plan_cells_, geometry_, planner_.params().walkClearance(), robot->x, robot->y);
+    reach_.compute(plan_cells_, geometry_, planner_params_.walkClearance(), robot->x, robot->y);
 
     Footprint   footprint;
     std::string target_id;
