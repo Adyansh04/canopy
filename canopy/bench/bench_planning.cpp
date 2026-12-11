@@ -1,7 +1,7 @@
 /**
  * @file bench_planning.cpp
  * @brief Timings of canopy's map work and planning on the example apartment: room segmentation,
- * floor-plan completion, frontiers, and coverage plans.
+ * floor-plan completion, frontiers, coverage plans, and five plans of each built-in strategy.
  *
  * Built with `-DCANOPY_BENCHMARKS=ON`, run as `build/canopy/bench_canopy`; not a test.
  */
@@ -9,12 +9,17 @@
 #include <benchmark/benchmark.h>
 
 #include <Eigen/Geometry>
+#include <memory>
+#include <string>
 
 #include "bench_fixtures.hpp"
 #include "canopy/map/coverage_map.hpp"
 #include "canopy/map/grid.hpp"
 #include "canopy/planning/viewpoint_planner.hpp"
+#include "canopy/registry/params.hpp"
+#include "canopy/rooms/room_model.hpp"
 #include "canopy/rooms/room_segmentation.hpp"
+#include "canopy/strategies/exploration_strategy.hpp"
 
 namespace canopy::bench
 {
@@ -128,6 +133,69 @@ void findAFrontier(benchmark::State& state)
     }
 }
 BENCHMARK(findAFrontier)->Unit(benchmark::kMillisecond);
+
+/// Five viewpoints in a row from one built-in strategy on the unseen apartment, each reported
+/// reached where it stood: the planner's work as each strategy asks for it.
+void planFiveViewpoints(benchmark::State& state, const std::string& type)
+{
+    const cv::Mat         cells    = apartment();
+    const GridGeometry    geometry = geometryOf(cells);
+    const Eigen::Vector2d spot     = openestSpot(cells, geometry);
+    auto                  rooms    = std::make_shared<RoomModel>();
+    rooms->resegment(cells, geometry, {});
+    WorldSnapshot snapshot;
+    snapshot.geometry                = geometry;
+    snapshot.cells                   = cells;
+    snapshot.plan                    = cells;
+    snapshot.rooms                   = rooms;
+    const cv::Mat        floor_known = cells == kFree;
+    const RoomTypeTable  types;
+    const SearchParams   search;
+    const ApproachParams approach;
+    StrategyRegistry     registry;
+    registerBuiltinStrategies(registry);
+    for (auto _ : state)
+    {
+        state.PauseTiming();
+        CoverageMap coverage;
+        coverage.setMap(cells, geometry);
+        ViewpointPlanner planner({}, CameraModel{});
+        const auto       strategy = registry.make(type, Params("strategy." + type, {}));
+        Pose2D           robot{ spot.x(), spot.y(), 0.0 };
+        state.ResumeTiming();
+        for (int step = 0; step < 5; ++step)
+        {
+            PlanningContext    context{ .world       = &snapshot,
+                                        .robot       = robot,
+                                        .planner     = &planner,
+                                        .coverage    = &coverage,
+                                        .second_look = std::nullopt,
+                                        .floor_known = floor_known,
+                                        .target      = "mug",
+                                        .room_id     = {},
+                                        .now_s       = 0.0,
+                                        .room_types  = &types,
+                                        .search      = &search,
+                                        .approach    = &approach };
+            const StrategyPlan planned = strategy->next(context);
+            if (planned.plan.status != PlanStatus::kViewpoint)
+            {
+                break;
+            }
+            const Viewpoint& view = planned.plan.viewpoint;
+            planner.report(coverage, view.id, true);
+            robot = { view.x, view.y, view.headings.back() };
+        }
+    }
+}
+BENCHMARK_CAPTURE(planFiveViewpoints, room_by_room, std::string("room_by_room"))
+    ->Unit(benchmark::kMillisecond);
+BENCHMARK_CAPTURE(planFiveViewpoints, two_pass, std::string("two_pass"))
+    ->Unit(benchmark::kMillisecond);
+BENCHMARK_CAPTURE(planFiveViewpoints, coverage, std::string("coverage"))
+    ->Unit(benchmark::kMillisecond);
+BENCHMARK_CAPTURE(planFiveViewpoints, target_search, std::string("target_search"))
+    ->Unit(benchmark::kMillisecond);
 
 }  // namespace
 }  // namespace canopy::bench
