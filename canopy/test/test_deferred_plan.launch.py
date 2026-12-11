@@ -118,12 +118,12 @@ class TestDeferredPlan(unittest.TestCase):
         self.assertTrue(future.done(), f"{client.srv_name} did not answer")
         return future.result()
 
-    def plan(self, mode: str) -> NextViewpoint.Response:
+    def plan(self, strategy: str) -> NextViewpoint.Response:
         # The map, the robot and the camera reach the node a moment after it starts: until
         # then it says so.
         deadline = time.monotonic() + TIMEOUT_S
         while True:
-            reply = self.call(self.next, NextViewpoint.Request(mode=mode))
+            reply = self.call(self.next, NextViewpoint.Request(strategy=strategy))
             waiting = reply.status == NextViewpoint.Response.STATUS_UNAVAILABLE and (
                 reply.message in ("no map yet", "no robot pose on TF yet")
                 or "camera mount" in reply.message
@@ -139,17 +139,15 @@ class TestDeferredPlan(unittest.TestCase):
             NextViewpoint.Response.STATUS_DONE,
             NextViewpoint.Response.STATUS_STUCK,
         )
-        frontier = self.plan(NextViewpoint.Request.MODE_FRONTIER)
+        frontier = self.plan("frontier")
         self.assertIn(frontier.status, answered, frontier.message)
         # Waits for the camera mount, and makes sure the camera pass has targets to plan for.
-        first = self.plan(NextViewpoint.Request.MODE_COVERAGE)
+        first = self.plan("coverage")
         self.assertIn(first.status, answered, first.message)
 
         # Asked together: the fusing thread's and the snapshot's answers come back first.
         pending: dict[str, Future] = {
-            "plan": self.next.call_async(
-                NextViewpoint.Request(mode=NextViewpoint.Request.MODE_COVERAGE)
-            ),
+            "plan": self.next.call_async(NextViewpoint.Request(strategy="coverage")),
             "report": self.report.call_async(
                 ReportViewpoint.Request(viewpoint_id=first.viewpoint_id, reached=False)
             ),

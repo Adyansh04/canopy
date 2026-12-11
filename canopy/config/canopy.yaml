@@ -87,6 +87,19 @@
     # absences in the objects' beliefs. A key a source's type does not read fails configure.
     # world_model.launch.py fills these in from its cameras:= and cloud_topic:= arguments.
     sources: ["camera", "lidar"]
+    # How next_viewpoint plans: each name here is made from strategy.<name>.type (the name itself
+    # when unset) and its strategy.<name>.* values; a request names one or gets default_strategy.
+    # Built in: frontier, coverage, two_pass (frontiers until none is left, then coverage) and
+    # room_by_room (frontiers, then each room in turn: a look around with entry_look_headings
+    # headings, its camera viewpoints, on through the nearest doorway; a finished room opens again
+    # when SLAM grows it by reopen_area_share).
+    strategies: ["room_by_room", "two_pass", "frontier", "coverage"]
+    default_strategy: "room_by_room"
+    strategy:
+      room_by_room:
+        entry_look_headings: 4
+        next_room: "nearest_doorway"
+        reopen_area_share: 0.2
     source:
       camera:
         type: "camera_masks"

@@ -1,9 +1,19 @@
-# Where to stand and which way to look next. Called in a loop by the exploration tree.
+# Where to stand and which way to look next. Called in a loop by an exploration tree.
 
-# "frontier" closes the map under SLAM; "coverage" makes the camera see what the map holds.
-string MODE_FRONTIER="frontier"
-string MODE_COVERAGE="coverage"
-string mode
+# The strategy to plan with, one of canopy's `strategies`: "frontier" closes the map under SLAM,
+# "coverage" makes the cameras see what the map holds, "two_pass" does one, then the other,
+# "room_by_room" closes the map, then sees one room after another. Empty takes canopy's
+# `default_strategy`.
+string strategy
+
+# What a searching strategy looks for, such as "mug"; empty when exploring.
+string target
+
+# The robot to plan for when several are configured; empty with one.
+string robot
+
+# A room id ("R3") for strategies that keep to one room; the built-in passes plan anywhere.
+string room_id
 ---
 uint8 STATUS_VIEWPOINT=0
 uint8 STATUS_DONE=1

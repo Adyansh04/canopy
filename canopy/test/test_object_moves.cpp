@@ -158,6 +158,20 @@ TEST(ObjectMoves, AnObjectSeenOnlyWhileMovingStaysACandidate)
     EXPECT_GT(table->best_view_score, 0.0);
 }
 
+TEST(ObjectMoves, AGlimpseSeenOnceWhileMovingWaitsForASecondSighting)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    fuse(map, render(camera, pose, { kHere }, { kHere }, 1.0), FrameMotion::kMoving);
+    ASSERT_NE(byLabel(map, "table"), nullptr);
+    EXPECT_TRUE(map.glimpses().empty());
+    // A second sighting agrees: now it is worth a look.
+    fuse(map, render(camera, pose, { kHere }, { kHere }, 2.0), FrameMotion::kMoving);
+    ASSERT_EQ(map.glimpses().size(), 1U);
+    EXPECT_EQ(map.glimpses().front()->label(), "table");
+}
+
 TEST(ObjectMoves, AMovingViewShowsAbsenceButKeepsTheVoxels)
 {
     const Camera camera = longView();

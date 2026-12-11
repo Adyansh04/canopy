@@ -21,21 +21,26 @@ namespace canopy::detail
 
 CoverageRound::CoverageRound(
     ViewpointPlanner& planner, CoverageMap& coverage, const cv::Mat& room_labels,
-    const Pose2D& robot, const cv::Mat& floor)
+    const Pose2D& robot, const cv::Mat& floor, int only_room)
   : planner_(&planner)
-  , params_(planner.params_)
   , coverage_(&coverage)
+  , robot_(robot)
   , geometry_(coverage.geometry())
   , room_labels_(room_labels)
   , floor_(floor)
-  , robot_(robot)
-  , count_(static_cast<int>(geometry_.cellCount()))
-  , has_rooms_(!room_labels.empty() && room_labels.size() == coverage.cells().size())
   , pending_(coverage.cells().size(), CV_8UC1, cv::Scalar(0))
+  , params_(planner.params_)
+  , count_(static_cast<int>(geometry_.cellCount()))
+  , only_room_(!room_labels.empty() && room_labels.size() == coverage.cells().size() ? only_room : 0)
+  , has_rooms_(!room_labels.empty() && room_labels.size() == coverage.cells().size())
 {
+    const auto in_room = [&](int target) {
+        return only_room_ == 0 || coverage.roomOf(target, room_labels_) == only_room_;
+    };
     for (int index = 0; index < count_; ++index)
     {
-        if (coverage.pending(index) || coverage.surfacePending(index))
+        if ((coverage.pending(index) && in_room(index)) ||
+            (coverage.surfacePending(index) && in_room(index + count_)))
         {
             pending_.ptr<std::uint8_t>(0)[index] = 255;
             ++pending_count_;
@@ -128,7 +133,8 @@ void CoverageRound::sampleCandidates()
             }
             // The rest only feeds the write-off, so that where the robot happens to be never
             // decides what exists.
-            const bool reachable = field.reachable(index) && !givenUp(roomAt(x, y));
+            const bool reachable = field.reachable(index) && !givenUp(roomAt(x, y)) &&
+                                   (only_room_ == 0 || roomAt(x, y) == only_room_);
             (reachable ? candidates_ : rest_).push_back({ index, 0.0 });
         }
     }
@@ -245,6 +251,10 @@ bool CoverageRound::castAll(double x, double y)
 
 double CoverageRound::counts(int target) const
 {
+    if (only_room_ > 0)
+    {
+        return coverage_->roomOf(target, room_labels_) == only_room_ ? 1.0 : 0.0;
+    }
     if (!planner_->focusing_)
     {
         return 1.0;

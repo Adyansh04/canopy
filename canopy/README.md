@@ -77,7 +77,8 @@ Along the way:
 - Whether an object is still there is a belief, a persistence filter: detections raise it, a
   view that sees through where it stood lowers it, and time wears it down by its label's mean
   lifetime (`objects.existence.*`). Below `stale_below` the object is stale, below `remove_below`
-  removed.
+  removed, once a view has seen through where it stood since it was last detected: time alone
+  only lowers the belief, which `~/objects` reports as `existence`.
 - A still view clears the voxels it sees more than `objects.miss_margin` past, so a box shrinks
   where part of an object went. An object it occludes keeps its voxels and its belief.
 - An object found elsewhere after it went missing keeps its id when it has the same label (or
@@ -218,10 +219,19 @@ ros2 launch canopy world_model.launch.py world_dir:=/data/worlds/home rviz:=true
 
 Whatever drives the robot (a behavior tree, a state machine, an agent) repeats:
 
-1. `~/next_viewpoint` in `frontier` mode until it answers done. Walk to each pose, face each
-   heading, then `~/report_viewpoint` whether the pose was reached.
-2. The same in `coverage` mode, waiting a couple of seconds at each heading for the detector.
-3. `~/clean_up`, then `~/save`.
+1. `~/next_viewpoint` with a `strategy` until it answers done. Walk to each pose, face each
+   heading, waiting a couple of seconds at each for the detector, then `~/report_viewpoint`
+   whether the pose was reached.
+2. `~/clean_up`, then `~/save`.
+
+The strategies are configured under `strategies` (each from `strategy.<name>.type`, the name when
+unset); a request names one or gets `default_strategy`. Built in: `frontier` walks to frontiers
+until SLAM's map stops growing, `coverage` makes the cameras see what the map holds (second looks
+at glimpses first, pockets of unknown last), `two_pass` runs the first, then the second, and
+`room_by_room`, the default, closes the map with frontiers, then takes one room at a time: a look
+around where it first stands in it, its camera viewpoints and second looks, then the room behind
+the nearest doorway, with the pockets last. A room it finished opens again when SLAM grows it by
+more than `reopen_area_share`.
 
 `~/next_viewpoint` may also answer *unavailable* (no map or pose yet, or SLAM still catching up
 with the last viewpoint: ask again shortly) or *stuck* (the last few viewpoints all went unreached

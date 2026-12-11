@@ -75,6 +75,9 @@ add_library(canopy_core
   src/store/world_save.cpp
   src/store/world_store.cpp
   src/store/world_times.cpp
+  src/strategies/registry.cpp
+  src/strategies/room_by_room.cpp
+  src/strategies/two_pass.cpp
   src/world/world_snapshot.cpp
 )
 canopy_target_defaults(canopy_core)
@@ -280,6 +283,14 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_viewpoint_planner test/test_viewpoint_planner.cpp TIMEOUT 300)
   target_link_libraries(test_viewpoint_planner canopy_core)
+
+  ament_add_gmock(test_strategies test/test_strategies.cpp)
+  target_link_libraries(test_strategies canopy_core)
+
+  ament_add_gmock(test_room_by_room test/test_room_by_room.cpp TIMEOUT 600)
+  target_link_libraries(test_room_by_room canopy_core opencv_imgcodecs)
+  target_compile_definitions(test_room_by_room PRIVATE
+    CANOPY_TEST_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/test/maps")
 
   # Today's coverage plans, recorded in test/golden/: refactors of the planner must match them.
   ament_add_gmock(test_plan_golden test/test_plan_golden.cpp TIMEOUT 300)

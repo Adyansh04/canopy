@@ -202,6 +202,20 @@ public:
         const cv::Mat& walkable = {});
 
     /**
+     * @brief The next camera viewpoint inside one room: only its targets count, only its floor
+     *        is stood on.
+     *
+     * Unlike nextCoverage(), done here is the room's alone: the building's coverage, and its
+     * focus on rooms short of their share, are left as they were.
+     *
+     * @param room The room's label in @p room_labels.
+     * @return kDone once no viewpoint in the room adds min_viewpoint_gain.
+     */
+    [[nodiscard]] Plan nextCoverageInRoom(
+        CoverageMap& coverage, const cv::Mat& room_labels, const Pose2D& robot, int room,
+        const cv::Mat& walkable = {});
+
+    /**
      * @brief Records how an issued viewpoint went.
      *
      * Reached: every target it was meant to cover and still has not gets an attempt, and is

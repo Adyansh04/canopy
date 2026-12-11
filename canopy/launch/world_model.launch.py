@@ -130,6 +130,9 @@ def nodes(context: LaunchContext) -> list[Node]:
     robot = LaunchConfiguration("params_file").perform(context)
     if robot:
         parameters.append(robot)
+    strategy = LaunchConfiguration("strategy").perform(context)
+    if strategy:
+        parameters.append({"default_strategy": strategy})
     remappings = [
         ("map", LaunchConfiguration("map_topic")),
         ("odom", LaunchConfiguration("odom_topic")),
@@ -235,6 +238,13 @@ def generate_launch_description() -> LaunchDescription:
                 "params_file",
                 default_value="",
                 description="The robot's own values, loaded over config/canopy.yaml.",
+            ),
+            DeclareLaunchArgument(
+                "strategy",
+                default_value="",
+                description="The exploration strategy next_viewpoint uses when a request names none "
+                "(room_by_room, two_pass, frontier, coverage), over default_strategy in the "
+                "parameter files; empty keeps theirs.",
             ),
             DeclareLaunchArgument(
                 "rviz",

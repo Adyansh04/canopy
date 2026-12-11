@@ -361,8 +361,9 @@ public:
         return object.observations >= params_.min_observations && object.still_seen;
     }
 
-    /// Unconfirmed objects, less pieces of a confirmed one of their label (those merge into it):
-    /// what a second look from where they were seen confirms or drops.
+    /// Unconfirmed objects, less pieces of a confirmed one of their label (those merge into it)
+    /// and those seen only once and only while moving (a second sighting first): what a second
+    /// look from where they were seen confirms or drops.
     [[nodiscard]] std::vector<const MappedObject*> glimpses() const;
 
     /// Labels of what pruneUnconfirmed() has dropped since the last call.
@@ -449,7 +450,9 @@ private:
     void absorbView(
         MappedObject& object, const Observation& observation, ObservationOutcome& outcome) const;
     void refreshShape(MappedObject& object) const;
-    /// Sets an object's state from its belief at @p now: stale or removed below the thresholds.
+    /// Sets an object's state from its belief at @p now: stale or removed below the thresholds,
+    /// once a look has seen through its place since it was last detected. Time alone only lowers
+    /// the belief.
     void settle(MappedObject& object, double now) const;
     /// Newly confirmed objects that are a missing one moved: each hands its geometry to that
     /// object's id and is dropped. Returns each dropped id with the id it moved to.

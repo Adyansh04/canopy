@@ -45,9 +45,9 @@ std::optional<ParamValue> paramValue(const rclcpp::ParameterValue& value)
 
 }  // namespace
 
-Params WorldModelNode::sourceParams(const std::string& name)
+Params WorldModelNode::scopedParams(const std::string& scope)
 {
-    const std::string                 prefix = "source." + name + ".";
+    const std::string                 prefix = scope + ".";
     std::map<std::string, ParamValue> values;
     for (const auto& [key, value] : get_node_parameters_interface()->get_parameter_overrides())
     {
@@ -59,7 +59,7 @@ Params WorldModelNode::sourceParams(const std::string& name)
             }
         }
     }
-    return { "source." + name, std::move(values) };
+    return { scope, std::move(values) };
 }
 
 void WorldModelNode::createSources()
@@ -71,7 +71,7 @@ void WorldModelNode::createSources()
     {
         const std::string& name   = source_names_[index];
         const auto         source = static_cast<SourceId>(index);
-        const Params       params = sourceParams(name);
+        const Params       params = scopedParams("source." + name);
         const auto         type   = params.require<std::string>("type");
         // What its detections and absences are worth to the objects' beliefs, any type.
         const SensorReliability reliability{ .p_miss  = params.get("p_miss", 0.1),
@@ -169,6 +169,33 @@ void WorldModelNode::drainSources()
         RCLCPP_INFO(get_logger(), "dropped a '%s' nothing confirmed", label.c_str());
     }
     coverage_.setSurfaces(objects_.surfaces());
+}
+
+void WorldModelNode::createStrategies()
+{
+    StrategyRegistry registry;
+    registerBuiltinStrategies(registry);
+    strategies_.clear();
+    for (const std::string& name : strategy_names_)
+    {
+        const Params params   = scopedParams("strategy." + name);
+        auto         strategy = registry.make(params.get<std::string>("type", name), params);
+        if (const auto unread = params.unread(); !unread.empty())
+        {
+            std::string keys;
+            for (const std::string& key : unread)
+            {
+                keys += keys.empty() ? key : ", " + key;
+            }
+            throw ConfigError(std::format("strategy.{} has keys it does not read: {}", name, keys));
+        }
+        strategies_.emplace(name, std::move(strategy));
+    }
+    if (!strategies_.contains(default_strategy_))
+    {
+        throw ConfigError(
+            std::format("default_strategy '{}' is not among the strategies", default_strategy_));
+    }
 }
 
 }  // namespace canopy

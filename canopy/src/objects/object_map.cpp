@@ -92,6 +92,13 @@ void ObjectMap::settle(MappedObject& object, double now) const
     {
         return;  // Gone for good, unless an operator brings it back.
     }
+    // Missing means looked at and not found: time alone lowers the belief, and the low belief
+    // becomes a state only once a look has seen through the object's place since it was detected.
+    if (!object.existence.missedSinceDetected())
+    {
+        object.state = ObjectState::kActive;
+        return;
+    }
     const double belief = object.existence.probability(now);
     object.state        = belief < params_.existence.remove_below ? ObjectState::kRemoved :
                           belief < params_.existence.stale_below  ? ObjectState::kStale :
@@ -210,7 +217,10 @@ std::vector<const MappedObject*> ObjectMap::glimpses() const
     std::vector<const MappedObject*> out;
     for (const MappedObject& object : objects_)
     {
-        if (object.state == ObjectState::kRemoved || confirmed(object))
+        // One sighting from a moving frame is a blur's worth of evidence: worth a walk back once a
+        // second sighting, still or moving, agrees.
+        if (object.state == ObjectState::kRemoved || confirmed(object) ||
+            (!object.still_seen && object.observations < 2))
         {
             continue;
         }
