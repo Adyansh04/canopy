@@ -76,7 +76,7 @@ def decoder(name: str, namespace: str, stream: str) -> Node:
 def nodes(context: LaunchContext) -> list[Node]:
     cameras = cameras_of(context)
     compressed = LaunchConfiguration("camera_transport").perform(context) == "compressed"
-    remappings = []
+    sources = {}
     detectors = []
     decoders = []
     detector_parameters = [
@@ -90,12 +90,13 @@ def nodes(context: LaunchContext) -> list[Node]:
         images = f"/decoded{namespace}" if compressed else namespace
         if compressed:
             decoders += [decoder(name, namespace, stream) for stream in TRANSPORTS]
-        remappings += [
-            (f"{name}/depth/image_raw", f"{images}/aligned_depth_to_color/image_raw"),
-            (f"{name}/depth/camera_info", f"{namespace}/aligned_depth_to_color/camera_info"),
-            (f"{name}/color/image_raw", f"{images}/color/image_raw"),
-            (f"{name}/instance_masks", masks),
-        ]
+        sources |= {
+            f"source.{name}.type": "camera_masks",
+            f"source.{name}.depth_topic": f"{images}/aligned_depth_to_color/image_raw",
+            f"source.{name}.info_topic": f"{namespace}/aligned_depth_to_color/camera_info",
+            f"source.{name}.color_topic": f"{images}/color/image_raw",
+            f"source.{name}.masks_topic": masks,
+        }
         detectors.append(
             Node(
                 package="canopy_perception",
@@ -116,7 +117,11 @@ def nodes(context: LaunchContext) -> list[Node]:
             "world_dir": LaunchConfiguration("world_dir"),
             "describe": ParameterValue(LaunchConfiguration("describe"), value_type=bool),
             "room_types_file": os.path.join(SHARE, "config", "room_types.yaml"),
-            "cameras": [name for name, _ in cameras],
+            # A source per camera, and the LiDAR's, which builds the wall band.
+            "sources": [name for name, _ in cameras] + ["lidar"],
+            **sources,
+            "source.lidar.type": "scan_view",
+            "source.lidar.topic": LaunchConfiguration("cloud_topic"),
             # The node configures and activates itself, which a component container needs: the
             # launch may be gone by the time it is loaded.
             "autostart": ParameterValue(LaunchConfiguration("autostart"), value_type=bool),
@@ -125,10 +130,9 @@ def nodes(context: LaunchContext) -> list[Node]:
     robot = LaunchConfiguration("params_file").perform(context)
     if robot:
         parameters.append(robot)
-    remappings = remappings + [
+    remappings = [
         ("map", LaunchConfiguration("map_topic")),
         ("odom", LaunchConfiguration("odom_topic")),
-        ("cloud", LaunchConfiguration("cloud_topic")),
         ("descriptions", "/object_describer/descriptions"),
     ]
     container = LaunchConfiguration("container").perform(context)

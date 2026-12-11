@@ -97,6 +97,7 @@ void WorldModelNode::publishTiming()
     report("depth", depth_timing_.since_publish);
     report("masks", mask_timing_.since_publish);
     report("cloud", cloud_timing_.since_publish);
+    report("observations", observation_timing_.since_publish);
     report("state", state_timing_.since_publish);
     report("plan", plan_timing_.since_publish);
     timing_pub_->publish(array);

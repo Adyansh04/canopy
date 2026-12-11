@@ -5,15 +5,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
+#include <variant>
 
 #include "canopy/objects/detail/object_support.hpp"
 #include "canopy/objects/object_map.hpp"
+#include "canopy/observations/voxel_keys.hpp"
 
 namespace canopy
 {
 
-using detail::shiftedKey;
 using detail::thinned;
 
 double
@@ -36,8 +38,10 @@ ObjectMap::overlap(const std::vector<std::uint64_t>& from, const std::vector<std
             {
                 for (int dz = -1; dz <= 1 && !found; ++dz)
                 {
-                    found =
-                        std::binary_search(into.begin(), into.end(), shiftedKey(key, dx, dy, dz));
+                    found = std::binary_search(
+                        into.begin(),
+                        into.end(),
+                        VoxelGrid::shifted(key, dx, dy, dz));
                 }
             }
         }
@@ -46,7 +50,7 @@ ObjectMap::overlap(const std::vector<std::uint64_t>& from, const std::vector<std
     return static_cast<double>(near) / static_cast<double>(sample.size());
 }
 
-double ObjectMap::proximity(const Lifted& detection, const MappedObject& object) const
+double ObjectMap::proximity(const Detection& detection, const MappedObject& object) const
 {
     const Eigen::Vector2d offset   = detection.centroid.head<2>() - object.box_centre;
     const double          c        = std::cos(object.box_yaw);
@@ -62,7 +66,7 @@ double ObjectMap::proximity(const Lifted& detection, const MappedObject& object)
     return std::max(0.0, 1.0 - (distance / params_.position_tolerance));
 }
 
-double ObjectMap::similarity(const std::vector<float>& a, const std::vector<float>& b)
+double ObjectMap::similarity(std::span<const float> a, std::span<const float> b)
 {
     if (a.empty() || a.size() != b.size())
     {
@@ -76,16 +80,74 @@ double ObjectMap::similarity(const std::vector<float>& a, const std::vector<floa
     return dot;
 }
 
-void ObjectMap::absorb(
-    MappedObject& object, const Lifted& detection, const MaskInput& mask, const FrameInput& frame,
-    MaskOutcome& outcome)
+bool ObjectMap::voxelise(const Observation& observation, Detection& detection) const
 {
-    object.votes[mask.label] += mask.score;
-    if (!mask.embedding.empty())
+    const VoxelGrid grid(params_.voxel);
+    detection.voxels.clear();
+    for (const Eigen::Vector3f& point : observation.points)
     {
-        if (object.embedding.size() != mask.embedding.size())
+        detection.voxels.push_back(grid.key(point.cast<double>()));
+    }
+    std::ranges::sort(detection.voxels);
+    detection.voxels.erase(
+        std::unique(detection.voxels.begin(), detection.voxels.end()),
+        detection.voxels.end());
+    if (static_cast<int>(detection.voxels.size()) < params_.min_voxels)
+    {
+        return false;
+    }
+    detection.centroid = Eigen::Vector3d::Zero();
+    double top         = std::numeric_limits<double>::lowest();
+    for (const std::uint64_t key : detection.voxels)
+    {
+        const Eigen::Vector3d centre = grid.centre(key);
+        detection.centroid += centre;
+        top = std::max(top, centre.z());
+    }
+    detection.centroid /= static_cast<double>(detection.voxels.size());
+    if (observation.top_seen)
+    {
+        detection.top_seen = *observation.top_seen;
+        return true;
+    }
+    // Without an image to tell, the top was seen when the top layer is a surface at least three
+    // voxels deep along its length, and not the edge a front face ends in.
+    const auto index = [](std::uint64_t key, unsigned shift) {
+        return static_cast<int>((key >> shift) & kVoxelKeyMask);
+    };
+    const int     top_z       = index(grid.key(Eigen::Vector3d(0.0, 0.0, top)), 0U);
+    int           x_low       = std::numeric_limits<int>::max();
+    int           x_high      = std::numeric_limits<int>::min();
+    int           y_low       = std::numeric_limits<int>::max();
+    int           y_high      = std::numeric_limits<int>::min();
+    int           columns     = 0;
+    std::uint64_t last_column = ~std::uint64_t{ 0 };
+    for (const std::uint64_t key : detection.voxels)
+    {
+        if (index(key, 0U) < top_z - 1 || (key >> 21U) == last_column)
         {
-            object.embedding       = mask.embedding;
+            continue;
+        }
+        last_column = key >> 21U;
+        ++columns;
+        x_low  = std::min(x_low, index(key, 42U));
+        x_high = std::max(x_high, index(key, 42U));
+        y_low  = std::min(y_low, index(key, 21U));
+        y_high = std::max(y_high, index(key, 21U));
+    }
+    detection.top_seen = columns >= 3 * (std::max(x_high - x_low, y_high - y_low) + 1);
+    return true;
+}
+
+void ObjectMap::absorb(
+    MappedObject& object, const Detection& detection, const Observation& observation)
+{
+    object.votes[std::string(observation.label)] += observation.score;
+    if (!observation.embedding.empty())
+    {
+        if (object.embedding.size() != observation.embedding.size())
+        {
+            object.embedding.assign(observation.embedding.begin(), observation.embedding.end());
             object.embedding_count = 1;
         }
         else
@@ -95,7 +157,7 @@ void ObjectMap::absorb(
             for (std::size_t i = 0; i < object.embedding.size(); ++i)
             {
                 object.embedding[i] =
-                    ((object.embedding[i] * count) + mask.embedding[i]) / (count + 1.0F);
+                    ((object.embedding[i] * count) + observation.embedding[i]) / (count + 1.0F);
                 norm += static_cast<double>(object.embedding[i]) * object.embedding[i];
             }
             const auto scale = static_cast<float>(1.0 / std::max(std::sqrt(norm), 1e-9));
@@ -106,7 +168,6 @@ void ObjectMap::absorb(
             ++object.embedding_count;
         }
     }
-
     std::vector<std::uint64_t> merged;
     merged.reserve(object.voxels.size() + detection.voxels.size());
     std::set_union(
@@ -117,74 +178,82 @@ void ObjectMap::absorb(
         std::back_inserter(merged));
     object.voxels   = thinned(merged, static_cast<std::size_t>(params_.max_voxels));
     object.top_seen = object.top_seen || detection.top_seen;
-
     if (object.observations == 0)
     {
-        object.first_seen = frame.stamp;
+        object.first_seen = observation.stamp;
         // Where the base stood: a second look stands the base there, and on a long robot the
         // camera is half a body nearer the object.
-        object.seen_from =
-            frame.base_from_map ?
-                Eigen::Vector2d(frame.base_from_map->inverse().translation().head<2>()) :
-                Eigen::Vector2d(frame.map_from_camera.translation().head<2>());
+        const Eigen::Vector3f from = observation.base_origin.value_or(observation.sensor_origin);
+        object.seen_from           = from.head<2>().cast<double>();
     }
     // Two cameras of one render, or two masks of one frame, are one sighting: confirming wants a
     // second look.
     if (object.observations == 0 ||
-        isNewSighting(object.sighting_stamps, frame.stamp, params_.sighting_gap_s))
+        isNewSighting(object.sighting_stamps, observation.stamp, params_.sighting_gap_s))
     {
         ++object.observations;
-        recordSighting(object.sighting_stamps, frame.stamp);
+        recordSighting(object.sighting_stamps, observation.stamp);
     }
-    object.last_seen = std::max(object.last_seen, frame.stamp);
+    object.last_seen = std::max(object.last_seen, observation.stamp);
     object.misses    = 0;
     object.state     = ObjectState::kActive;
+    refreshShape(object);
+}
 
+void ObjectMap::absorbView(
+    MappedObject& object, const Observation& observation, ObservationOutcome& outcome) const
+{
+    if (!observation.crop)
+    {
+        return;
+    }
     // Big, central and whole beats small, peripheral or cut off by the frame edge.
-    const Intrinsics& k          = frame.intrinsics;
-    const double      centre_u   = mask.x + (0.5 * mask.width);
-    const double      centre_v   = mask.y + (0.5 * mask.height);
-    const double      centrality = CoverageMap::edgeWeight(
-        (centre_u - k.cx) / (0.5 * k.width),
-        (centre_v - k.cy) / (0.5 * k.height));
-    const bool clipped = mask.x <= 1 || mask.y <= 1 || mask.x + mask.width >= k.width - 1 ||
-                         mask.y + mask.height >= k.height - 1;
-    const double view_score = static_cast<double>(mask.width) * mask.height * centrality *
-                              (clipped ? params_.clipped_view : 1.0) * mask.score;
+    const CropView& crop       = *observation.crop;
+    const double    centre_u   = crop.x + (0.5 * crop.width);
+    const double    centre_v   = crop.y + (0.5 * crop.height);
+    const double    centrality = CoverageMap::edgeWeight(
+        (centre_u - crop.cx) / (0.5 * crop.image_width),
+        (centre_v - crop.cy) / (0.5 * crop.image_height));
+    const bool clipped = crop.x <= 1 || crop.y <= 1 ||
+                         crop.x + crop.width >= crop.image_width - 1 ||
+                         crop.y + crop.height >= crop.image_height - 1;
+    const double view_score = static_cast<double>(crop.width) * crop.height * centrality *
+                              (clipped ? params_.clipped_view : 1.0) * observation.score;
     if (view_score > object.best_view_score)
     {
         object.best_view_score = view_score;
         outcome.best_view      = true;
     }
-    refreshShape(object);
 }
 
-std::vector<MaskOutcome>
-ObjectMap::integrate(const std::vector<MaskInput>& masks, const FrameInput& frame)
+FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
 {
     ++version_;
-    ++frames_;
-    std::vector<std::optional<Lifted>> lifted;
-    lifted.reserve(masks.size());
-    for (const MaskInput& mask : masks)
+    const std::span<const Observation> observations = batch.observations();
+    if (detections_.size() < observations.size())
     {
-        lifted.push_back(lift(mask, frame));
+        detections_.resize(observations.size());
     }
-
+    std::vector<bool> usable(observations.size(), false);
+    for (std::size_t m = 0; m < observations.size(); ++m)
+    {
+        usable[m] = voxelise(observations[m], detections_[m]);
+    }
     struct Pair
     {
         double      score;
-        std::size_t mask;
+        std::size_t observation;
         std::size_t object;
     };
     std::vector<Pair> pairs;
-    for (std::size_t m = 0; m < masks.size(); ++m)
+    for (std::size_t m = 0; m < observations.size(); ++m)
     {
-        if (!lifted[m])
+        if (!usable[m])
         {
             continue;
         }
-        const Lifted& detection = *lifted[m];
+        const Detection&   detection = detections_[m];
+        const Observation& seen      = observations[m];
         for (std::size_t o = 0; o < objects_.size(); ++o)
         {
             const MappedObject& object = objects_[o];
@@ -203,13 +272,13 @@ ObjectMap::integrate(const std::vector<MaskInput>& masks, const FrameInput& fram
             {
                 total += weight;
             }
-            const auto   vote        = object.votes.find(masks[m].label);
+            const auto   vote        = object.votes.find(std::string(seen.label));
             const double label_share = vote == object.votes.end() || total <= 0.0F ?
                                            0.0 :
                                            static_cast<double>(vote->second) / total;
             const double geometric =
                 std::max(shared, label_share > 0.0 ? proximity(detection, object) : 0.0);
-            const double cosine   = similarity(masks[m].embedding, object.embedding);
+            const double cosine   = similarity(seen.embedding, object.embedding);
             const double semantic = std::max(
                 label_share,
                 std::clamp((cosine - params_.embedding_floor) / params_.embedding_span, 0.0, 1.0));
@@ -230,57 +299,86 @@ ObjectMap::integrate(const std::vector<MaskInput>& masks, const FrameInput& fram
             }
         }
     }
-    std::sort(pairs.begin(), pairs.end(), [](const Pair& a, const Pair& b) {
-        return a.score > b.score;
-    });
-
-    std::vector<MaskOutcome> outcomes(masks.size());
-    std::vector<bool>        object_taken(objects_.size(), false);
-    std::vector<bool>        mask_taken(masks.size(), false);
+    std::ranges::sort(pairs, [](const Pair& a, const Pair& b) { return a.score > b.score; });
+    FusionOutcome fused;
+    fused.outcomes.resize(observations.size());
+    std::vector<bool> object_taken(objects_.size(), false);
+    std::vector<bool> taken(observations.size(), false);
     for (const Pair& pair : pairs)
     {
-        if (mask_taken[pair.mask] || object_taken[pair.object])
+        if (taken[pair.observation] || object_taken[pair.object])
         {
             continue;
         }
-        mask_taken[pair.mask]      = true;
-        object_taken[pair.object]  = true;
-        MappedObject& object       = objects_[pair.object];
-        outcomes[pair.mask].object = object.id;
-        absorb(object, *lifted[pair.mask], masks[pair.mask], frame, outcomes[pair.mask]);
+        taken[pair.observation]     = true;
+        object_taken[pair.object]   = true;
+        MappedObject&       object  = objects_[pair.object];
+        ObservationOutcome& outcome = fused.outcomes[pair.observation];
+        outcome.object              = object.id;
+        absorb(object, detections_[pair.observation], observations[pair.observation]);
+        absorbView(object, observations[pair.observation], outcome);
     }
-    for (std::size_t m = 0; m < masks.size(); ++m)
+    for (std::size_t m = 0; m < observations.size(); ++m)
     {
-        if (mask_taken[m] || !lifted[m] || masks[m].score < params_.min_score)
+        if (taken[m] || !usable[m] || observations[m].score < params_.min_score)
         {
             continue;
         }
         MappedObject object;
-        object.id          = next_id_++;
-        outcomes[m].object = object.id;
-        absorb(object, *lifted[m], masks[m], frame, outcomes[m]);
+        object.id                = next_id_++;
+        fused.outcomes[m].object = object.id;
+        absorb(object, detections_[m], observations[m]);
+        absorbView(object, observations[m], fused.outcomes[m]);
         objects_.push_back(std::move(object));
     }
-
-    std::vector<int> matched;
-    for (const MaskOutcome& outcome : outcomes)
+    for (const ObservationOutcome& outcome : fused.outcomes)
     {
         if (outcome.object != 0)
         {
-            matched.push_back(outcome.object);
+            fused.changed_ids.push_back(outcome.object);
         }
     }
-    checkAbsence(frame, matched);
-    if (params_.merge_every > 0 && frames_ % params_.merge_every == 0)
+    // A camera's frame looks for what is gone, sparing what the same source saw in it.
+    for (const SourceView& view : batch.views())
+    {
+        const auto* depth = std::get_if<DepthView>(&view);
+        if (depth == nullptr)
+        {
+            continue;
+        }
+        std::vector<int> matched;
+        for (std::size_t m = 0; m < observations.size(); ++m)
+        {
+            if (fused.outcomes[m].object != 0 && observations[m].source == depth->source &&
+                observations[m].stamp == depth->stamp)
+            {
+                matched.push_back(fused.outcomes[m].object);
+            }
+        }
+        checkAbsence(*depth, matched);
+    }
+    if (!last_housekeeping_ || now - *last_housekeeping_ >= params_.housekeeping_period_s)
     {
         // Merge first: two glimpses of one object confirm each other, where pruning first would
         // drop the older before the newer could join it.
-        mergeDuplicates();
-        pruneUnconfirmed(frame.stamp);
+        if (last_housekeeping_)
+        {
+            mergeDuplicates();
+            pruneUnconfirmed(now);
+        }
+        last_housekeeping_ = now;
     }
     relateSupports();
-    noteChanges(frame.stamp);
-    return outcomes;
+    const std::size_t known = events_.size();
+    noteChanges(now);
+    fused.events.assign(
+        events_.begin() + static_cast<std::ptrdiff_t>(std::min(known, events_.size())),
+        events_.end());
+    std::ranges::sort(fused.changed_ids);
+    fused.changed_ids.erase(
+        std::unique(fused.changed_ids.begin(), fused.changed_ids.end()),
+        fused.changed_ids.end());
+    return fused;
 }
 
 }  // namespace canopy

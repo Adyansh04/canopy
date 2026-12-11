@@ -30,6 +30,8 @@
 #include <vector>
 
 #include "canopy/map/coverage_map.hpp"
+#include "canopy/observations/camera_lift.hpp"
+#include "canopy/observations/observation.hpp"
 
 namespace canopy
 {
@@ -62,18 +64,18 @@ struct ObjectMapParams
     double top_layer_share    = 0.2;   ///< Of the densest layer's voxels, the top layer has this...
     double top_clutter_height = 0.3;   ///< ...among those this far below the highest voxel, m.
     double max_merged_extent  = 3.5;   ///< The support gap joins nothing longer, m.
-    int    merge_every        = 10;    ///< Frames between merge passes.
-    int    max_voxels         = 20000;  ///< Per object; big furniture is thinned beyond it.
-    int    stale_after        = 4;      ///< Misses before an object is stale.
-    int    remove_after       = 10;     ///< And removed.
-    int    min_observations   = 2;      ///< Fewer, this long after the first: a fragment, dropped.
-    double confirm_s          = 120.0;  ///< s.
-    double sighting_gap_s     = 0.05;   ///< Detections closer in time are one sighting, s.
-    double box_trim           = 0.02;   ///< Share of footprint points left off each box side.
-    double turned_area_ratio  = 0.7;    ///< A box leaves the walls only this much tighter.
-    double miss_margin        = 0.30;   ///< Depth this far behind an object sees through it, m;
-                                        ///< less for small objects, down to one voxel.
-    double miss_range     = 3.5;        ///< Farther from the camera, an object collects no miss, m.
+    double housekeeping_period_s = 5.0;    ///< Between merging and pruning passes, s.
+    int    max_voxels            = 20000;  ///< Per object; big furniture is thinned beyond it.
+    int    stale_after           = 4;      ///< Misses before an object is stale.
+    int    remove_after          = 10;     ///< And removed.
+    int    min_observations      = 2;  ///< Fewer, this long after the first: a fragment, dropped.
+    double confirm_s             = 120.0;  ///< s.
+    double sighting_gap_s        = 0.05;   ///< Detections closer in time are one sighting, s.
+    double box_trim              = 0.02;   ///< Share of footprint points left off each box side.
+    double turned_area_ratio     = 0.7;    ///< A box leaves the walls only this much tighter.
+    double miss_margin           = 0.30;   ///< Depth this far behind an object sees through it, m;
+                                           ///< less for small objects, down to one voxel.
+    double miss_range     = 3.5;     ///< Farther from the camera, an object collects no miss, m.
     double support_below  = 0.08;    ///< A bottom this far below a support's top rests on it, m...
     double support_above  = 0.10;    ///< ...and this far above it, m...
     double support_margin = 0.05;    ///< ...within this of its sides, m.
@@ -92,30 +94,6 @@ struct ObjectMapParams
                                              "shelf",     "bookshelf",    "nightstand",
                                              "cabinet",   "dresser",      "tv stand",
                                              "workbench", "side table" };
-};
-
-/// One mask from one frame, before it is lifted.
-struct MaskInput
-{
-    std::string         label;
-    float               score  = 0.0F;
-    int                 x      = 0;  ///< Region of interest in the image, px.
-    int                 y      = 0;
-    int                 width  = 0;
-    int                 height = 0;
-    const std::uint8_t* mask   = nullptr;  ///< width x height, 0 outside the instance.
-    std::vector<float>  embedding;         ///< Optional, L2-normalised.
-};
-
-/// The frame the masks were cut from.
-struct FrameInput
-{
-    double            stamp = 0.0;  ///< s.
-    DepthImage        depth;
-    Intrinsics        intrinsics;
-    Eigen::Isometry3d map_from_camera = Eigen::Isometry3d::Identity();
-    /// The map in the robot's base frame at the frame's stamp, for ObjectMapParams::self_box.
-    std::optional<Eigen::Isometry3d> base_from_map;
 };
 
 enum class ObjectState : std::uint8_t
@@ -237,11 +215,19 @@ struct MappedObject
     friend bool operator==(const MappedObject&, const MappedObject&) = default;
 };
 
-/// What happened to one mask of a frame.
-struct MaskOutcome
+/// What happened to one observation of a batch.
+struct ObservationOutcome
 {
     int  object    = 0;      ///< Id of the object it joined or started; 0 if dropped.
     bool best_view = false;  ///< It became the object's best view: take a new crop.
+};
+
+/// What one batch did to the map.
+struct FusionOutcome
+{
+    std::vector<ObservationOutcome> outcomes;  ///< One per observation, in the batch's order.
+    std::vector<ObjectEvent>        events;    ///< Added to the history, in time order.
+    std::vector<int> changed_ids;  ///< Objects whose geometry, labels or misses changed.
 };
 
 /// What cleanUp() removes once exploring is over: objects that are the floor, and fragments
@@ -265,14 +251,23 @@ public:
     void setFrame(double yaw);
 
     /**
-     * @brief Fuses one frame's masks.
+     * @brief Fuses one batch, whatever its sources: the only way observations reach the map.
+     * @details Observations are associated with the objects near them and absorbed, or start
+     * new objects; a camera's depth views then look for objects gone from where they stood,
+     * leaving out those the same source saw in the same frame. Merging and pruning run every
+     * housekeeping_period_s.
      *
-     * @return One outcome per mask, in order.
+     * @param batch The step's observations and views.
+     * @param now   The step's time, s.
+     * @return What the batch did.
      */
-    std::vector<MaskOutcome> integrate(const std::vector<MaskInput>& masks, const FrameInput& frame);
+    FusionOutcome integrate(const ObservationBatch& batch, double now);
 
-    /// Objects whose place @p frame sees through collect a miss; the others are left alone.
-    void checkAbsence(const FrameInput& frame, const std::vector<int>& matched);
+    /// Objects whose place @p view sees through collect a miss; those in @p matched are left alone.
+    void checkAbsence(const DepthView& view, std::span<const int> matched);
+
+    /// How a camera lifts its masks for this map: its voxels and depth limits.
+    [[nodiscard]] LiftParams liftParams() const;
 
     /// Merges duplicates: objects close together that overlap and agree on what they are.
     int mergeDuplicates();
@@ -352,23 +347,27 @@ public:
     [[nodiscard]] Eigen::Vector3d centreOf(std::uint64_t key) const;
 
     /// Cosine of two unit embeddings; -1 when either is missing or their sizes differ.
-    [[nodiscard]] static double similarity(const std::vector<float>& a, const std::vector<float>& b);
+    [[nodiscard]] static double similarity(std::span<const float> a, std::span<const float> b);
 
 private:
-    struct Lifted
+    /// An observation's points as this map's voxels.
+    struct Detection
     {
-        std::vector<std::uint64_t> voxels;
+        std::vector<std::uint64_t> voxels;  // Sorted, unique.
         Eigen::Vector3d            centroid = Eigen::Vector3d::Zero();
         bool                       top_seen = false;  // See MappedObject::top_seen.
     };
 
-    [[nodiscard]] std::optional<Lifted> lift(const MaskInput& mask, const FrameInput& frame) const;
+    /// Fills @p detection from @p observation; false when too few voxels remain.
+    bool voxelise(const Observation& observation, Detection& detection) const;
     [[nodiscard]] static double
     overlap(const std::vector<std::uint64_t>& from, const std::vector<std::uint64_t>& into);
-    [[nodiscard]] double proximity(const Lifted& detection, const MappedObject& object) const;
-    void                 absorb(
-                        MappedObject& object, const Lifted& detection, const MaskInput& mask,
-                        const FrameInput& frame, MaskOutcome& outcome);
+    [[nodiscard]] double proximity(const Detection& detection, const MappedObject& object) const;
+    /// Takes in what every source measures: where it is, what it is called, when it was seen.
+    void absorb(MappedObject& object, const Detection& detection, const Observation& observation);
+    /// Takes in what only an image shows: whether this view is the object's best.
+    void absorbView(
+        MappedObject& object, const Observation& observation, ObservationOutcome& outcome) const;
     void refreshShape(MappedObject& object) const;
     void mergeInto(MappedObject& keep, MappedObject& drop) const;
 
@@ -390,9 +389,10 @@ private:
     std::vector<std::string>  dropped_;
     std::map<int, Noted>      noted_;
     std::deque<ObjectEvent>   events_;
-    std::uint64_t             version_   = 0;
-    int                       next_id_   = 1;
-    int                       frames_    = 0;
+    std::uint64_t             version_ = 0;
+    int                       next_id_ = 1;
+    std::optional<double>     last_housekeeping_;  // When merging and pruning last ran, s.
+    std::vector<Detection>    detections_;         // Per observation, reused between batches.
     double                    frame_yaw_ = 0.0;
 };
 

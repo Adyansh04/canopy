@@ -67,12 +67,28 @@
     # for a longer history. Keyframes keep their own depth and need none of it.
     frame_history_s: 12.0
 
-    # The cameras read. Camera N reads <prefix>depth/image_raw, <prefix>depth/camera_info,
-    # <prefix>color/image_raw and <prefix>instance_masks, prefix camera.N.prefix ("N/" unset);
-    # world_model.launch.py wires each to its driver's topics. Height, pitch and heading come from
-    # TF and camera_info, so cameras are added, moved or dropped here and in the launch alone.
-    # camera.N.coverage: false keeps a camera for objects and room views only.
-    cameras: ["camera"]
+    # What canopy observes, each configured under source.<name>. by its type:
+    #   camera_masks:    an RGB-D camera whose detector's instance masks are lifted through depth;
+    #                    depth_topic, info_topic, color_topic, masks_topic (RealSense names under
+    #                    the source's name unless set) and credits_coverage (false keeps it for
+    #                    objects and room views only). Height, pitch and heading come from TF.
+    #   observations_3d: canopy_msgs/Observation3DArray from any 3D detector; topic, queue.
+    #   detections_3d:   vision_msgs/Detection3DArray boxes; topic, queue.
+    #   scan_view:       a LiDAR's sensor_msgs/PointCloud2, for the wall band; topic.
+    # A key a source's type does not read fails configure. world_model.launch.py fills these in
+    # from its cameras:= and cloud_topic:= arguments.
+    sources: ["camera", "lidar"]
+    source:
+      camera:
+        type: "camera_masks"
+        depth_topic: "camera/depth/image_raw"
+        info_topic: "camera/depth/camera_info"
+        color_topic: "camera/color/image_raw"
+        masks_topic: "camera/instance_masks"
+        credits_coverage: true
+      lidar:
+        type: "scan_view"
+        topic: "cloud"
     resegment_period_s: 5.0
 
     coverage:
@@ -230,6 +246,9 @@
       # Detections closer together than this are one sighting, s: two cameras' frames of one
       # render arrive a few ms apart, a camera's next frame 100 ms later.
       sighting_gap_s: 0.05
+      # Between passes that merge duplicates and drop glimpses nothing confirmed, s, whatever the
+      # sources send.
+      housekeeping_period_s: 5.0
       # Embedding cosine at which two masks are the same kind of thing without sharing a label.
       # SigLIP 2 on masked crops of a test world's objects: unlike kinds median 0.69, 95th
       # percentile 0.80; at 0.85 1 % of unlike pairs pass. Lower, a bowl joins the table it

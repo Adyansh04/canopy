@@ -12,6 +12,7 @@
 #include <tuple>
 
 #include "canopy/objects/object_map.hpp"
+#include "canopy/observations/box_sampling.hpp"
 #include "object_scene.hpp"
 
 namespace canopy
@@ -36,9 +37,9 @@ TEST(ObjectMap, FusesATableAndTheMugOnItAcrossViews)
     // From the table's near side, then from its left end.
     Frame first =
         render(camera, camera.pose(2.6, 0.2, std::numbers::pi / 2.0), scene, { kTable, kMug }, 1.0);
-    map.integrate(first.inputs, first.input);
+    fuse(map, first);
     Frame second = render(camera, camera.pose(1.2, 1.4, 0.0), scene, { kTable, kMug }, 2.0);
-    map.integrate(second.inputs, second.input);
+    fuse(map, second);
 
     ASSERT_EQ(countActive(map), 2);
     const MappedObject* table = byLabel(map, "table");
@@ -73,14 +74,14 @@ TEST(ObjectMap, TakesATablesTopBelowTheMugItsMaskTookIn)
         { kTable, kMug, kWall },
         { table_and_mug, kMug },
         1.0);
-    map.integrate(first.inputs, first.input);
+    fuse(map, first);
     Frame second = render(
         camera,
         camera.pose(1.2, 1.4, 0.0),
         { kTable, kMug, kWall },
         { table_and_mug, kMug },
         2.0);
-    map.integrate(second.inputs, second.input);
+    fuse(map, second);
     const MappedObject* table = byLabel(map, "table");
     const MappedObject* mug   = byLabel(map, "mug");
     ASSERT_NE(table, nullptr);
@@ -111,14 +112,14 @@ TEST(ObjectMap, KeepsAShelfsTopAboveItsLowerTier)
         { tier, panel, kWall },
         { shelf },
         1.0);
-    map.integrate(above.inputs, above.input);
+    fuse(map, above);
     Frame front = render(
         chest,
         chest.pose(2.5, -0.5, std::numbers::pi / 2.0),
         { tier, panel, kWall },
         { shelf },
         2.0);
-    map.integrate(front.inputs, front.input);
+    fuse(map, front);
     const MappedObject* mapped = byLabel(map, "shelf");
     ASSERT_NE(mapped, nullptr);
     EXPECT_GT(mapped->z_max, 1.3);
@@ -139,7 +140,7 @@ TEST(ObjectMap, TakesNoTopFromFurnitureTallerThanTheViewReached)
         { shelf, table },
         { shelf, table },
         1.0);
-    map.integrate(frame.inputs, frame.input);
+    fuse(map, frame);
 
     ASSERT_NE(byLabel(map, "bookshelf"), nullptr);
     ASSERT_NE(byLabel(map, "table"), nullptr);
@@ -156,13 +157,13 @@ TEST(ObjectMap, ToleratesLocalisationDriftBetweenVisits)
     ObjectMap              map;
     Frame                  first =
         render(camera, camera.pose(2.6, 0.2, std::numbers::pi / 2.0), scene, { kTable, kMug }, 1.0);
-    map.integrate(first.inputs, first.input);
+    fuse(map, first);
 
     // Same view, but the map now believes the robot stands 0.15 m further right.
     Eigen::Isometry3d drifted = camera.pose(2.6, 0.2, std::numbers::pi / 2.0);
     Frame             again   = render(camera, drifted, scene, { kTable, kMug }, 2.0);
     again.input.map_from_camera.translation() += Eigen::Vector3d(0.15, 0.10, 0.0);
-    map.integrate(again.inputs, again.input);
+    fuse(map, again);
 
     EXPECT_EQ(countActive(map), 2);
 }
@@ -184,7 +185,7 @@ TEST(ObjectMap, LetsASharedLabelJoinWhatAWeakEmbeddingAloneWouldNot)
             input.embedding = embeddingAt(cosine);
         }
         frame.input.map_from_camera.translation() += Eigen::Vector3d(drift, 0.0, 0.0);
-        map.integrate(frame.inputs, frame.input);
+        fuse(map, frame);
     }
     EXPECT_EQ(countActive(map), 1);
 }
@@ -195,13 +196,13 @@ TEST(ObjectMap, ForgetsAnObjectThatIsGone)
     ObjectMap    map;
     const auto   pose = camera.pose(2.6, 0.6, std::numbers::pi / 2.0);
     Frame        seen = render(camera, pose, { kTable, kMug, kWall }, { kTable, kMug }, 1.0);
-    map.integrate(seen.inputs, seen.input);
+    fuse(map, seen);
     ASSERT_NE(byLabel(map, "mug"), nullptr);
 
     for (int step = 0; step < 12; ++step)
     {
         Frame gone = render(camera, pose, { kTable, kWall }, { kTable }, 2.0 + step);
-        map.integrate(gone.inputs, gone.input);
+        fuse(map, gone);
     }
     const auto mug =
         std::find_if(map.objects().begin(), map.objects().end(), [](const MappedObject& o) {
@@ -218,13 +219,13 @@ TEST(ObjectMap, KeepsAnUndetectedObjectThatIsStillThere)
     ObjectMap    map;
     const auto   pose = camera.pose(2.6, 0.6, std::numbers::pi / 2.0);
     Frame        seen = render(camera, pose, { kTable, kMug, kWall }, { kTable, kMug }, 1.0);
-    map.integrate(seen.inputs, seen.input);
+    fuse(map, seen);
 
     // The detector misses the mug, but depth still finds it where it was.
     for (int step = 0; step < 12; ++step)
     {
         Frame missed = render(camera, pose, { kTable, kMug, kWall }, { kTable }, 2.0 + step);
-        map.integrate(missed.inputs, missed.input);
+        fuse(map, missed);
     }
     const MappedObject* mug = byLabel(map, "mug");
     ASSERT_NE(mug, nullptr);
@@ -255,7 +256,7 @@ TEST(ObjectMap, DropsWhatTheRobotsOwnBodyBoxHolds)
         ObjectMap map(params);
         Frame     frame           = render(camera, pose, { leg, ladder }, { leg, ladder }, 1.0);
         frame.input.base_from_map = map_from_base.inverse();
-        map.integrate(frame.inputs, frame.input);
+        fuse(map, frame);
         EXPECT_NE(byLabel(map, "ladder"), nullptr);
         EXPECT_EQ(byLabel(map, "phantom") == nullptr, boxed);
     }
@@ -271,10 +272,10 @@ TEST(ObjectMap, CountsTwoCamerasAtOneInstantAsOneSighting)
     for (const double stamp : { 1.0, 1.004 })
     {
         Frame frame = render(camera, pose, { kTable, vase, kWall }, { kTable, vase }, stamp);
-        map.integrate(frame.inputs, frame.input);
+        fuse(map, frame);
     }
     Frame later = render(camera, pose, { kTable, vase, kWall }, { kTable }, 2.0);
-    map.integrate(later.inputs, later.input);
+    fuse(map, later);
 
     EXPECT_EQ(map.pruneUnconfirmed(ObjectMapParams{}.confirm_s + 10.0), 1);
     EXPECT_EQ(byLabel(map, "vase"), nullptr);
@@ -290,7 +291,7 @@ TEST(ObjectMap, CountsALateKeyframeMaskAsASightingOfItsOwn)
     for (const double stamp : { 20.0, 1.0 })
     {
         Frame frame = render(camera, pose, { kTable, kWall }, { kTable }, stamp);
-        map.integrate(frame.inputs, frame.input);
+        fuse(map, frame);
     }
 
     EXPECT_EQ(byLabel(map, "table")->observations, 2);
@@ -320,7 +321,7 @@ TEST(ObjectMap, KeepsAMugApartFromTheTableAnImageEmbedderFindsAlike)
             {
                 input.embedding = embeddingAt(input.label == "table" ? 1.0 : cosine);
             }
-            map.integrate(frame.inputs, frame.input);
+            fuse(map, frame);
         }
         map.mergeDuplicates();
         ASSERT_EQ(countActive(map), 2) << cosine;
@@ -350,7 +351,7 @@ TEST(ObjectMap, JoinsAViewUnderAnotherNameOnlyWhenTheEmbeddingsAgree)
             {
                 input.embedding = embeddingAt(input.label == "table" ? 1.0 : cosine);
             }
-            map.integrate(frame.inputs, frame.input);
+            fuse(map, frame);
         }
         EXPECT_EQ(countActive(map), objects) << cosine;
     }
@@ -381,11 +382,98 @@ TEST(ObjectMap, KeepsABookApartFromTheShelfItStandsIn)
             scene,
             { step == 0 ? shelf : book },
             1.0 + step);
-        map.integrate(frame.inputs, frame.input);
+        fuse(map, frame);
     }
     EXPECT_EQ(countActive(map), 2);
     ASSERT_NE(byLabel(map, "book"), nullptr);
     EXPECT_EQ(byLabel(map, "shelf")->votes.count("book"), 0U);
+}
+
+/// What a LiDAR returns from a 0.6 x 0.4 x 0.8 m cabinet at (3, 1): its front and its top.
+Observation lidarCabinet(ObservationBatch& batch, double stamp, bool top)
+{
+    // Returns 2 cm apart: 21 across, 38 up the front and 31 deep over the top.
+    std::vector<Eigen::Vector3f> returns;
+    for (int across = 0; across <= 20; ++across)
+    {
+        const float y = 0.8F + (0.02F * static_cast<float>(across));
+        for (int up = 0; up < 38; ++up)
+        {
+            // The front face, towards the robot at the origin.
+            returns.emplace_back(2.8F, y, 0.05F + (0.02F * static_cast<float>(up)));
+        }
+        for (int deep = 0; top && deep <= 30; ++deep)
+        {
+            returns.emplace_back(2.8F + (0.02F * static_cast<float>(deep)), y, 0.8F);
+        }
+    }
+    const auto points = batch.allocatePoints(returns.size());
+    std::ranges::copy(returns, points.begin());
+    Observation observation;
+    observation.stamp         = stamp;
+    observation.label         = batch.keepText("cabinet");
+    observation.score         = 0.8F;
+    observation.points        = points;
+    observation.sensor_origin = Eigen::Vector3f(0.0F, 0.0F, 1.2F);
+    return observation;
+}
+
+TEST(ObjectFusion, ALidarOnlyObservationCreatesConfirmsAndAbsorbs)
+{
+    ObjectMap        map;
+    ObservationBatch batch(std::size_t{ 1 } << 20, std::size_t{ 1 } << 20);
+    batch.add(lidarCabinet(batch, 1.0, true));
+    const FusionOutcome first = map.integrate(batch, 1.0);
+    ASSERT_EQ(first.outcomes.size(), 1U);
+    ASSERT_NE(first.outcomes[0].object, 0);
+    EXPECT_FALSE(first.outcomes[0].best_view);  // No image: no view to keep.
+
+    batch.clear();
+    batch.add(lidarCabinet(batch, 2.0, true));
+    const FusionOutcome second = map.integrate(batch, 2.0);
+    ASSERT_EQ(second.outcomes.size(), 1U);
+    EXPECT_EQ(second.outcomes[0].object, first.outcomes[0].object);
+
+    const MappedObject* cabinet = std::as_const(map).find(first.outcomes[0].object);
+    ASSERT_NE(cabinet, nullptr);
+    EXPECT_TRUE(map.confirmed(*cabinet));
+    EXPECT_EQ(cabinet->label(), "cabinet");
+    EXPECT_TRUE(cabinet->top_seen);  // Its top layer spreads over the footprint.
+    EXPECT_NEAR(cabinet->z_max, 0.8, 0.05);
+}
+
+TEST(ObjectFusion, ALidarThatSeesOnlyAFrontDoesNotSeeTheTop)
+{
+    ObjectMap        map;
+    ObservationBatch batch(std::size_t{ 1 } << 20, std::size_t{ 1 } << 20);
+    batch.add(lidarCabinet(batch, 1.0, false));
+    const FusionOutcome fused = map.integrate(batch, 1.0);
+    ASSERT_NE(fused.outcomes[0].object, 0);
+    EXPECT_FALSE(std::as_const(map).find(fused.outcomes[0].object)->top_seen);
+}
+
+TEST(ObjectFusion, ABoxOnlyDetectionBecomesAnObjectOfThatBox)
+{
+    ObjectMap         map;
+    ObservationBatch  batch(std::size_t{ 1 } << 20, std::size_t{ 1 } << 20);
+    const OrientedBox box{ .centre = Eigen::Vector3f(2.0F, -1.0F, 0.4F),
+                           .size   = Eigen::Vector3f(1.2F, 0.6F, 0.8F),
+                           .yaw    = 0.0F };
+    Observation       observation;
+    observation.stamp    = 1.0;
+    observation.label    = batch.keepText("desk");
+    observation.score    = 0.9F;
+    observation.box      = box;
+    observation.points   = sampleBox(box, map.liftParams().voxel, batch);
+    observation.top_seen = true;
+    batch.add(observation);
+    const FusionOutcome fused = map.integrate(batch, 1.0);
+    ASSERT_NE(fused.outcomes[0].object, 0);
+    const MappedObject* desk = std::as_const(map).find(fused.outcomes[0].object);
+    EXPECT_NEAR(desk->box_centre.x(), 2.0, 0.05);
+    EXPECT_NEAR(desk->box_centre.y(), -1.0, 0.05);
+    EXPECT_NEAR(std::max(desk->box_size.x(), desk->box_size.y()), 1.2, 0.1);
+    EXPECT_NEAR(desk->z_max, 0.8, 0.05);
 }
 
 }  // namespace

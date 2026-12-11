@@ -113,9 +113,11 @@ queries wait for fusion.
 | | Name | Type |
 |---|---|---|
 | Sub | `map` | `nav_msgs/OccupancyGrid` (latched) |
-| Sub | `<camera>/depth/image_raw`, `<camera>/depth/camera_info`, `<camera>/color/image_raw` | each camera's aligned depth and colour |
-| Sub | `<camera>/instance_masks` | `canopy_msgs/InstanceMaskArray` from canopy_perception's `detector` or `mock_detector` |
-| Sub | `cloud` | `sensor_msgs/PointCloud2` from a LiDAR, for the walls-only map |
+| Sub | a `camera_masks` source's `depth_topic`, `info_topic`, `color_topic` | each camera's aligned depth and colour |
+| Sub | a `camera_masks` source's `masks_topic` | `canopy_msgs/InstanceMaskArray` from canopy_perception's `detector` or `mock_detector` |
+| Sub | an `observations_3d` source's `topic` | `canopy_msgs/Observation3DArray` from any 3D detector, or canopy_perception's `mock_observation_source` |
+| Sub | a `detections_3d` source's `topic` | `vision_msgs/Detection3DArray` boxes, labelled by their best hypothesis |
+| Sub | a `scan_view` source's `topic` (`cloud`) | `sensor_msgs/PointCloud2` from a LiDAR, for the walls-only map |
 | Sub | `odom` | `nav_msgs/Odometry`, to tell when the robot stands still |
 | Sub | `descriptions` | `canopy_msgs/Description` from canopy_perception's `object_describer` |
 | Sub | `planning.keepout_mask_topic` | `nav_msgs/OccupancyGrid` (latched), optional: a keep-out mask as Nav2's keepout filter reads it (100 kept out); exploration and the camera pass plan only where it leaves the robot free |
@@ -126,7 +128,7 @@ queries wait for fusion.
 | Pub | `~/trail` | `nav_msgs/Path` (latched): where the robot has walked |
 | Pub | `~/markers` | `visualization_msgs/MarkerArray` for RViz: rooms, doorways, objects, viewpoints, the cameras' view on the floor |
 | Pub | `~/describe_requests` | `canopy_msgs/DescribeRequest`, with `describe:=true` |
-| Pub | `~/timing` | `diagnostic_msgs/DiagnosticArray` every `timing_period_s` (10 s): count, mean, p50, p90, p99 and maximum of the depth, mask, cloud, state and plan work since the last |
+| Pub | `~/timing` | `diagnostic_msgs/DiagnosticArray` every `timing_period_s` (10 s): count, mean, p50, p90, p99 and maximum of the depth, mask, cloud, observations, state and plan work since the last |
 | Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: that camera's keyframes, one per view from a still base and camera (`keyframe.*`), while a detector with `still_frames` reads them; each is kept with its depth and poses until its masks come back, so a slow detector's masks still land |
 | Srv | `~/next_viewpoint`, `~/report_viewpoint` | the exploration loop |
 | Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them |
@@ -138,9 +140,11 @@ queries wait for fusion.
 - **Parameters**, each with its reason: `config/canopy.yaml`.
 - **Room types and synonyms**: `config/room_types.yaml`. "dustbin" finds what the detector calls a
   trash can.
-- **Cameras** are configuration only. `cameras` lists them, and each one's height, pitch, heading
-  and field of view are read from TF and `camera_info`. The camera pass waits until at least one
-  mount is known.
+- **Sources** are configuration only. `sources` lists them, each with a `type` and its topics
+  under `source.<name>.` (`config/canopy.yaml` describes every type); a key a type does not read
+  fails configure. A camera's height, pitch, heading and field of view are read from TF and
+  `camera_info`, and the camera pass waits until at least one mount is known. A 3D source needs
+  no camera: its boxes or points are fused like a camera's lifted masks.
 
 ## What is saved
 
@@ -245,16 +249,29 @@ No simulator. One gtest file per part of `canopy_core`, named after it (`test_fr
   (`test/object_scene.hpp`).
 - `test_world_edit`: the node resumes the example world, and the map editor changes it on disk.
   The node must refuse to save over that, take it with `~/reload`, and keep it.
+- `test_camera_lift`: lifting masks through depth gives the voxels, top and heights it gave
+  before it moved out of the object map (numbers from canopy 386ac11).
+- `test_world_snapshot`: a snapshot shares what did not change, and a reader thread sees whole
+  snapshots (built under ThreadSanitizer too).
+- `test_lifecycle`, `test_container`: services answer only while active, and canopy starts itself
+  in a process of its own or a component container.
+- `test_deferred_plan`: while a plan runs on the planner's thread, the fusing thread and the
+  queries keep answering.
+- `test_sources`: a 3D source fed by canopy_perception's `mock_observation_source` adds objects
+  with no camera, and a key no source reads fails configure.
 
 Timings and sanitizers, outside the normal build (`cmake/canopy_common.cmake`). The benchmarks
 in `bench/bench_fusion.cpp` time per-frame work (coverage credit, mask fusion into an empty and
-a known map, absence checks, search over 1,000 and 10,000 objects), those in
-`bench/bench_planning.cpp` the map work and plans:
+a known map, absence checks, a 3D observation of 1,000 and 10,000 points, search over 1,000 and
+10,000 objects, the snapshot after a batch), those in `bench/bench_planning.cpp` the map work
+and plans. In a shell with a workspace sourced, put the benchmark build's own libraries first, or
+the installed `libcanopy_core.so` is timed instead:
 
 ```bash
 colcon build --packages-select canopy --build-base build_bench --install-base install_bench \
   --cmake-args -DCMAKE_BUILD_TYPE=Release -DCANOPY_BENCHMARKS=ON
-build_bench/canopy/bench_canopy --benchmark_repetitions=5 --benchmark_report_aggregates_only=true
+LD_LIBRARY_PATH=build_bench/canopy:$LD_LIBRARY_PATH build_bench/canopy/bench_canopy \
+  --benchmark_repetitions=5 --benchmark_report_aggregates_only=true
 colcon build --packages-select canopy_perception canopy --build-base build_asan \
   --install-base install_asan --cmake-args -DCANOPY_SANITIZE=address,undefined
 ```
