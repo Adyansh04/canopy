@@ -18,6 +18,8 @@ namespace canopy
 using detail::arrivalYaw;
 using detail::kExhaustedFrontierRadius;
 using detail::kIssuedKept;
+using detail::kTwoPi;
+using detail::wrapAngle;
 
 Plan ViewpointPlanner::nextFrontier(
     const cv::Mat& cells, const GridGeometry& geometry, const Pose2D& robot)
@@ -73,6 +75,8 @@ Plan ViewpointPlanner::nextFrontier(
     double       best          = 0.0;
     double       best_target_x = 0.0;
     double       best_target_y = 0.0;
+    double       best_walk     = 0.0;  // Travel time and blacklist factor of the best, s and 1.
+    double       best_factor   = 1.0;
     for (const Frontier& candidate : frontiers)
     {
         if (candidate.size < min_cells || candidate.opens_onto < min_unknown_cells)
@@ -131,6 +135,8 @@ Plan ViewpointPlanner::nextFrontier(
             plan.viewpoint.kind     = ViewpointKind::kFrontier;
             best_target_x           = target_x;
             best_target_y           = target_y;
+            best_walk               = travel_time;
+            best_factor             = factor;
         }
     }
 
@@ -151,10 +157,30 @@ Plan ViewpointPlanner::nextFrontier(
                                 "no reachable frontier left";
         return plan;
     }
+    // Back where the robot stood since the map last changed: SLAM that takes in a scan only once
+    // the robot has moved or turned far enough has nothing new from there, so it looks all round.
+    const bool look_around = std::ranges::any_of(pending_trail_, [&](const cv::Point2d& p) {
+        return std::hypot(p.x - plan.viewpoint.x, p.y - plan.viewpoint.y) <
+               kExhaustedFrontierRadius;
+    });
+    if (look_around)
+    {
+        const int    count = std::max(2, params_.max_headings);
+        const double first = plan.viewpoint.headings.front();
+        plan.viewpoint.headings.clear();
+        for (int k = 0; k < count; ++k)
+        {
+            plan.viewpoint.headings.push_back(wrapAngle(first + (kTwoPi * k / count)));
+        }
+        const double arrival = arrivalYaw(robot, plan.viewpoint.x, plan.viewpoint.y);
+        plan.viewpoint.cost =
+            (best_walk + turnTime(arrival, plan.viewpoint.headings) + params_.goal_overhead) *
+            best_factor;
+    }
     issue(plan.viewpoint);
     frontier_known_.push_back(known_area);
     // Kept so a frontier that survives two visits is dropped, and an unreachable goal avoided.
-    issued_frontiers_.push_back({ plan.viewpoint.id, best_target_x, best_target_y });
+    issued_frontiers_.push_back({ plan.viewpoint.id, best_target_x, best_target_y, look_around });
     if (issued_frontiers_.size() > kIssuedKept)
     {
         issued_frontiers_.erase(issued_frontiers_.begin());

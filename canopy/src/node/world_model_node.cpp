@@ -578,12 +578,13 @@ void WorldModelNode::onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& m
         RCLCPP_WARN(get_logger(), "map data does not match its size; ignored");
         return;
     }
-    onPlanner([this] { planner_.mapUpdated(); });
     cv::Mat cells = classifyOccupancy(map->data.data(), geometry);
     if (!cells_.empty() && geometry == geometry_ && cv::countNonZero(cells != cells_) == 0)
     {
-        return;  // The map server republishing the same map.
+        // The same map again: SLAM has taken in nothing since, the robot's poses included.
+        return;
     }
+    onPlanner([this] { planner_.mapUpdated(); });
     rooms_.resample(geometry);
     // The walls seen so far stay where they are when SLAM grows or shifts the map.
     walls_.setGeometry(geometry);
