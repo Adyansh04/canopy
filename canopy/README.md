@@ -143,6 +143,10 @@ A later run with the same `world_dir` on the same map picks all of it up and car
 operator fixed with the [map editor](../editor) stays fixed: their labels, boxes and room types
 win over later votes, the room typer and the describer.
 
+`objects.bin` and `coverage.bin` start with the magic `CNPY`. A world saved in the retired
+`G1WM` format is refused with a message; `scripts/upgrade_world.py <world_dir>` rewrites it
+once (`--check` only reports).
+
 ## Running it
 
 ```bash
@@ -162,7 +166,8 @@ ros2 launch canopy world_model.launch.py world_dir:=/data/worlds/home rviz:=true
   communication, so sources composed beside it hand over their messages without serialization.
   `autostart:=false` leaves it unconfigured for a lifecycle manager.
 - `params_file`: the robot's own values over `config/canopy.yaml`, such as its footprint radius,
-  walking and turning speeds, and how long to wait for the detector.
+  walking and turning speeds, and how long to wait for the detector. `config/example_robot.yaml`
+  lists them with what each means: copy it and set it from the robot.
 - The robot needs a latched `/map`, TF from `map` to its base and cameras, and something to walk
   it through the loop below.
 

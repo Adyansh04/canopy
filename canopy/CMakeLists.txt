@@ -130,6 +130,7 @@ install(
   PROGRAMS
     scripts/track_run.py
     scripts/snapshot_map.py
+    scripts/upgrade_world.py
   DESTINATION lib/${PROJECT_NAME})
 
 # Timings, not tests: -DCANOPY_BENCHMARKS=ON, then run bench_canopy from the build directory.

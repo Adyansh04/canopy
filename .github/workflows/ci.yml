@@ -65,6 +65,7 @@ jobs:
           python3 -m unittest servers/test_semantic_server.py
           python3 -m unittest editor/test_canopy_editor.py
           python3 -m unittest canopy/bench/test_compare_bench.py
+          python3 -m unittest canopy/scripts/test_upgrade_world.py
 
   bench:
     # Times canopy's core in Release, keeps the result as an artifact, and fails a pull request

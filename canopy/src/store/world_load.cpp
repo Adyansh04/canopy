@@ -19,10 +19,16 @@ namespace canopy
 
 using detail::kCoverageVersion;
 using detail::kMagic;
+using detail::kRetiredMagic;
 using detail::kVersion;
 
 namespace
 {
+
+/// What a world saved in the retired format needs: appended to the file's name.
+constexpr const char* kRetiredFormat =
+    " is in the retired G1WM format: run canopy's scripts/upgrade_world.py on the world "
+    "directory once";
 
 /// More cells than any saved map holds (a 1 km square of 5 cm cells), so a damaged size is refused.
 constexpr std::int64_t kMaxCells = 400'000'000;
@@ -213,7 +219,8 @@ std::optional<WorldSnapshot> readWorld(const std::string& directory, std::string
     if (!get(objects, magic) || !get(objects, version) || !get(objects, count) || magic != kMagic ||
         version != kVersion)
     {
-        error = "objects.bin is missing or not a world file";
+        error = magic == kRetiredMagic ? std::string("objects.bin") + kRetiredFormat :
+                                         "objects.bin is missing or not a world file";
         return std::nullopt;
     }
     for (std::uint32_t i = 0; i < count; ++i)
@@ -275,7 +282,8 @@ std::optional<WorldSnapshot> readWorld(const std::string& directory, std::string
     if (!get(coverage, magic) || !get(coverage, version) || !get(coverage, cells) ||
         magic != kMagic || (version != 1 && version != kCoverageVersion))
     {
-        error = "coverage.bin is missing or not a world file";
+        error = magic == kRetiredMagic ? std::string("coverage.bin") + kRetiredFormat :
+                                         "coverage.bin is missing or not a world file";
         return std::nullopt;
     }
     if (version == 1)

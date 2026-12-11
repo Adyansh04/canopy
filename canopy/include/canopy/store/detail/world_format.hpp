@@ -12,8 +12,10 @@
 namespace canopy::detail
 {
 
-inline constexpr std::uint32_t kMagic   = 0x4D573147U;  // ASCII "G1WM"; older saves load.
-inline constexpr std::uint32_t kVersion = 1;            // world.yaml and objects.bin.
+inline constexpr std::uint32_t kMagic = 0x59504E43U;  // ASCII "CNPY".
+// Worlds saved before canopy was robot-neutral; scripts/upgrade_world.py rewrites them.
+inline constexpr std::uint32_t kRetiredMagic = 0x4D573147U;  // ASCII "G1WM".
+inline constexpr std::uint32_t kVersion      = 1;            // world.yaml and objects.bin.
 
 // coverage.bin: 2 adds the floor plan and the wall layers, and drops the unread view directions.
 inline constexpr std::uint32_t kCoverageVersion = 2;

@@ -239,6 +239,17 @@ TEST(WorldStore, RefusesACountLargerThanTheFile)
     std::filesystem::remove_all(directory);
 }
 
+TEST(WorldStore, RefusesTheRetiredFormatAndNamesTheUpgrade)
+{
+    const std::filesystem::path directory = savedWorld("canopy_world_retired_test");
+    patch(directory / "objects.bin", 0, 0x4D573147U);  // "G1WM"
+
+    std::string error;
+    EXPECT_FALSE(loadWorld(directory.string(), error).has_value());
+    EXPECT_THAT(error, testing::HasSubstr("upgrade_world.py"));
+    std::filesystem::remove_all(directory);
+}
+
 TEST(WorldStore, RefusesACoverageCountLargerThanTheFile)
 {
     const std::filesystem::path directory = savedWorld("canopy_world_cells_test");
