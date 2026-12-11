@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <lifecycle_msgs/msg/state.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <stdexcept>
 #include <utility>
@@ -30,11 +29,23 @@ rclcpp::QoS latchedQos() { return rclcpp::QoS(rclcpp::KeepLast(1)).reliable().tr
 
 /// Plans and planner updates that may wait for the planner's thread; more is refused.
 constexpr std::size_t kPlannerQueue = 64;
+/// Saves and JPEG encodes that may wait for the saver's thread; more is refused.
+constexpr std::size_t kSaverQueue = 64;
 
 }  // namespace
 
 template <typename Response, typename Work>
 void WorldModelNode::serve(const char* name, Response& response, Work&& work)
+{
+    answer(name, response, std::forward<Work>(work));
+    if (active())
+    {
+        publishSnapshot();
+    }
+}
+
+template <typename Response, typename Work>
+void WorldModelNode::answer(const char* name, Response& response, Work&& work) const
 {
     if (!active())
     {
@@ -44,8 +55,7 @@ void WorldModelNode::serve(const char* name, Response& response, Work&& work)
         }
         if constexpr (requires { response.message; })
         {
-            response.message =
-                std::string(name) + ": canopy is not active (" + get_current_state().label() + ")";
+            response.message = std::string(name) + ": canopy is not active";
         }
         return;
     }
@@ -75,6 +85,27 @@ void WorldModelNode::guard(const char* name, Work&& work)
     {
         RCLCPP_ERROR_THROTTLE(get_logger(), log_clock_, 5000, "%s failed: %s", name, exception.what());
     }
+    if (active())
+    {
+        publishSnapshot();
+    }
+}
+
+void WorldModelNode::publishSnapshot()
+{
+    std::shared_ptr<const WorldSnapshot> next = snapshots_.build({ .geometry = &geometry_,
+                                                                   .cells    = &cells_,
+                                                                   .plan     = &plan_cells_,
+                                                                   .coverage = &coverage_,
+                                                                   .rooms    = &rooms_,
+                                                                   .fitted   = &fitted_,
+                                                                   .objects  = &objects_ });
+    // Only this thread stores, so the relaxed load sees its own last store.
+    if (next != snapshot_.load(std::memory_order_relaxed))
+    {
+        trace::snapshotPublished(next->sequence, static_cast<std::uint32_t>(next->objects.size()));
+        snapshot_.store(std::move(next), std::memory_order_release);
+    }
 }
 
 WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
@@ -98,6 +129,7 @@ WorldModelNode::on_configure(const rclcpp_lifecycle::State& /*previous*/)
             resumed_ = true;
         }
         planner_worker_ = std::make_unique<detail::Worker>("canopy_planner", kPlannerQueue);
+        saver_worker_   = std::make_unique<detail::Worker>("canopy_saver", kSaverQueue);
         createCameraFeeds();
         advertise();
     }
@@ -116,17 +148,23 @@ WorldModelNode::CallbackReturn WorldModelNode::on_activate(const rclcpp_lifecycl
     LifecycleNode::on_activate(previous);
     subscribe();
     startTimers();
+    publishSnapshot();
+    active_.store(true, std::memory_order_release);
     return CallbackReturn::SUCCESS;
 }
 
 WorldModelNode::CallbackReturn WorldModelNode::on_deactivate(const rclcpp_lifecycle::State& previous)
 {
+    active_.store(false, std::memory_order_release);
     stopTimers();
     unsubscribe();
-    // Plans already asked for are answered before the node stops.
-    if (planner_worker_)
+    // Plans and saves already asked for are answered before the node stops.
+    for (const auto& worker : { planner_worker_.get(), saver_worker_.get() })
     {
-        planner_worker_->flush();
+        if (worker != nullptr)
+        {
+            worker->flush();
+        }
     }
     drainCompletions();
     LifecycleNode::on_deactivate(previous);
@@ -149,10 +187,7 @@ WorldModelNode::on_shutdown(const rclcpp_lifecycle::State& /*previous*/)
     return CallbackReturn::SUCCESS;
 }
 
-bool WorldModelNode::active() const
-{
-    return get_current_state().id() == lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE;
-}
+bool WorldModelNode::active() const { return active_.load(std::memory_order_acquire); }
 
 void WorldModelNode::createCameraFeeds()
 {
@@ -278,33 +313,42 @@ void WorldModelNode::advertise()
             const ReportViewpointSrv::Response::SharedPtr& response) {
             serve("report_viewpoint", *response, [&] { onReportViewpoint(request, response); });
         });
+    // The queries read snapshots only, so they answer while fusion works.
+    query_group_      = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     find_objects_srv_ = create_service<FindObjectsSrv>(
         "~/find_objects",
         [this](
             const FindObjectsSrv::Request::SharedPtr&  request,
             const FindObjectsSrv::Response::SharedPtr& response) {
-            serve("find_objects", *response, [&] { onFindObjects(request, response); });
-        });
+            answer("find_objects", *response, [&] { onFindObjects(request, response); });
+        },
+        rclcpp::ServicesQoS(),
+        query_group_);
     history_srv_ = create_service<canopy_msgs::srv::ObjectHistory>(
         "~/object_history",
         [this](
             const canopy_msgs::srv::ObjectHistory::Request::SharedPtr&  request,
             const canopy_msgs::srv::ObjectHistory::Response::SharedPtr& response) {
-            serve("object_history", *response, [&] { onObjectHistory(request, response); });
-        });
+            answer("object_history", *response, [&] { onObjectHistory(request, response); });
+        },
+        rclcpp::ServicesQoS(),
+        query_group_);
     approach_srv_ = create_service<ApproachSrv>(
         "~/get_approach_pose",
         [this](
             const ApproachSrv::Request::SharedPtr&  request,
             const ApproachSrv::Response::SharedPtr& response) {
-            serve("get_approach_pose", *response, [&] { onGetApproachPose(request, response); });
-        });
+            answer("get_approach_pose", *response, [&] { onGetApproachPose(request, response); });
+        },
+        rclcpp::ServicesQoS(),
+        query_group_);
+    // Answered later: the world is written on the saver's thread.
     save_srv_ = create_service<TriggerSrv>(
         "~/save",
         [this](
-            const TriggerSrv::Request::SharedPtr&  request,
-            const TriggerSrv::Response::SharedPtr& response) {
-            serve("save", *response, [&] { onSave(request, response); });
+            const std::shared_ptr<rmw_request_id_t>& header,
+            const TriggerSrv::Request::SharedPtr& /*request*/) {
+            guard("save", [&] { onSave(header); });
         });
     reload_srv_ = create_service<TriggerSrv>(
         "~/reload",
@@ -356,11 +400,12 @@ void WorldModelNode::startTimers()
                     {
                         return;
                     }
-                    const std::string failure = saveNow();
-                    if (!failure.empty())
-                    {
-                        RCLCPP_WARN(get_logger(), "autosave failed: %s", failure.c_str());
-                    }
+                    requestSave([this](const std::string& failure) {
+                        if (!failure.empty())
+                        {
+                            RCLCPP_WARN(get_logger(), "autosave failed: %s", failure.c_str());
+                        }
+                    });
                 });
             });
     }
@@ -393,11 +438,16 @@ void WorldModelNode::stopTimers()
 
 void WorldModelNode::release()
 {
+    active_.store(false, std::memory_order_release);
     stopTimers();
     unsubscribe();
-    // Runs what the planner had queued, then joins its thread; what came back is applied.
+    // Runs what the planner and the saver had queued, then joins their threads; what came back is
+    // applied, and answered while the services are still there.
     planner_worker_.reset();
+    saver_worker_.reset();
     drainCompletions();
+    snapshot_.store(nullptr, std::memory_order_release);
+    snapshots_.reset();
     cameras_.clear();
     rooms_pub_.reset();
     objects_pub_.reset();
@@ -420,11 +470,25 @@ void WorldModelNode::release()
 
 void WorldModelNode::saveIfDirty()
 {
+    // A save already queued is written first, so the last word on disk is this one.
+    if (saver_worker_)
+    {
+        saver_worker_->flush();
+    }
+    drainCompletions();
     if (world_dir_.empty() || !dirty_)
     {
         return;
     }
-    const std::string failure = saveNow();
+    // Written here and now: the node is stopping.
+    std::string failure;
+    if (auto job = prepareSave(failure))
+    {
+        dirty_                    = false;
+        const SaveOutcome outcome = writeSave(*job);
+        finishSave(outcome);
+        failure = outcome.failure;
+    }
     if (!failure.empty())
     {
         RCLCPP_WARN(get_logger(), "mapping since the last save is lost: %s", failure.c_str());

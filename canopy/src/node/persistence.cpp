@@ -7,6 +7,7 @@
 #include <charconv>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <opencv2/imgcodecs.hpp>
 #include <utility>
 
@@ -16,107 +17,163 @@
 namespace canopy
 {
 
-std::string WorldModelNode::saveNow()
-{
-    std::string failure = writeWorld();
-    trace::saveDone(failure.empty());
-    return failure;
-}
-
-std::string WorldModelNode::writeWorld()
+std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& failure)
 {
     if (world_dir_.empty() || cells_.empty())
     {
-        return "nothing to save";
+        failure = "nothing to save";
+        return std::nullopt;
     }
-    const WorldLock lock(world_dir_, true);
-    // Written by someone else since, most likely a map editor: theirs is the newer world.
-    if (const auto stamp = worldStamp(world_dir_); stamp && stamp != world_stamp_)
-    {
-        return "world.yaml changed on disk since this node wrote it; ~/reload takes the edits";
-    }
-    WorldSnapshot snapshot;
-    snapshot.next_object = objects_.nextId();
-    snapshot.geometry    = geometry_;
-    snapshot.voxel       = objects_.params().voxel;
-    snapshot.cells.assign(cells_.datastart, cells_.dataend);
-    const cv::Mat plan = floorPlan();
-    snapshot.plan.assign(plan.datastart, plan.dataend);
-    const bool walls = walls_.hits().size() == geometry_.cellCount();
-    snapshot.structure_hits =
-        walls ? walls_.hits() : std::vector<std::uint16_t>(snapshot.cells.size());
-    snapshot.band_clear =
-        walls ? walls_.clear() : std::vector<std::uint16_t>(snapshot.cells.size());
-    snapshot.next_room = rooms_.nextRoom();
-    snapshot.rooms     = rooms_.records();
+    SaveJob     job;
+    SavedWorld& world = job.world;
+    world.next_object = objects_.nextId();
+    world.geometry    = geometry_;
+    world.voxel       = objects_.params().voxel;
+    world.cells.assign(cells_.datastart, cells_.dataend);
+    job.plan = floorPlan();
+    world.plan.assign(job.plan.datastart, job.plan.dataend);
+    const bool walls     = walls_.hits().size() == geometry_.cellCount();
+    world.structure_hits = walls ? walls_.hits() : std::vector<std::uint16_t>(world.cells.size());
+    world.band_clear     = walls ? walls_.clear() : std::vector<std::uint16_t>(world.cells.size());
+    world.next_room      = rooms_.nextRoom();
+    world.rooms          = rooms_.records();
     // The boxes as shown: the map's outline where it gave one.
-    snapshot.objects = objects_.objects();
-    snapshot.events.assign(objects_.events().begin(), objects_.events().end());
-    for (MappedObject& object : snapshot.objects)
+    world.objects = objects_.objects();
+    world.events.assign(objects_.events().begin(), objects_.events().end());
+    for (MappedObject& object : world.objects)
     {
         const Footprint box = footprintOf(object);
         object.box_centre   = box.centre;
         object.box_size     = box.size;
         object.box_yaw      = box.yaw;
     }
-    const auto layers        = coverage_.layers();
-    snapshot.quality         = *layers[0];
-    snapshot.surface_quality = *layers[1];
-    snapshot.flags           = *layers[2];
-    std::string failure      = saveWorld(world_dir_, snapshot);
-    if (failure.empty())
-    {
-        world_stamp_ = worldStamp(world_dir_);
-        // Only objects that still exist: a merged or pruned one's crop would show beside nothing.
-        std::erase_if(crops_, [this](const auto& entry) {
-            return objects_.find(entry.first) == nullptr;
-        });
-        failure = saveCrops(world_dir_, crops_);
-        // The floor plan as map.pgm and map.yaml, and a picture of the semantic map, beside it.
-        if (failure.empty())
-        {
-            failure = saveOccupancy(world_dir_, plan, geometry_);
-        }
-        if (failure.empty() && !cv::imwrite(
-                                   (std::filesystem::path(world_dir_) / "semantic_map.png").string(),
-                                   renderSemanticMap()))
-        {
-            failure = "cannot write semantic_map.png";
-        }
-        // The LiDAR's wall-height returns the plan closes its walls on, north up like map.pgm:
-        // with coverage.bin's map they rebuild the floor plan offline.
-        if (failure.empty())
-        {
-            cv::Mat hits;
-            cv::flip(walls_.walls(0), hits, 0);
-            if (!cv::imwrite((std::filesystem::path(world_dir_) / "wall_hits.png").string(), hits))
-            {
-                failure = "cannot write wall_hits.png";
-            }
-        }
-        dirty_ = !failure.empty();
-    }
-    return failure;
-}
+    const auto layers     = coverage_.layers();
+    world.quality         = *layers[0];
+    world.surface_quality = *layers[1];
+    world.flags           = *layers[2];
 
-cv::Mat WorldModelNode::renderSemanticMap() const
-{
-    std::vector<RenderRoom> rooms;
+    // Only objects that still exist: a merged or pruned one's crop would show beside nothing.
+    std::erase_if(crops_, [this](const auto& entry) {
+        return std::as_const(objects_).find(entry.first) == nullptr;
+    });
+    job.crops = crops_;
+    // The picture beside the world: rooms, and confirmed objects with their names.
     for (const Room& room : rooms_.rooms())
     {
         std::string text = room.id + " " + (room.type.empty() ? room.name : room.type);
-        rooms.push_back({ std::move(text), room.region.centroid_x, room.region.centroid_y });
+        job.rooms.push_back({ std::move(text), room.region.centroid_x, room.region.centroid_y });
     }
-    std::vector<RenderObject> objects;
     for (const MappedObject& object : objects_.objects())
     {
         if (object.state == ObjectState::kActive && objects_.confirmed(object))
         {
-            objects.push_back({ footprintOf(object), object.label() });
+            job.objects.push_back({ footprintOf(object), object.label() });
         }
     }
-    const cv::Mat plan = floorPlan();
-    return renderWorld(plan, geometry_, claimUnlabelledFloor(rooms_.labels(), plan), rooms, objects);
+    job.room_labels = claimUnlabelledFloor(rooms_.labels(), job.plan);
+    // The LiDAR's wall-height returns the plan closes its walls on, north up like map.pgm: with
+    // coverage.bin's map they rebuild the floor plan offline.
+    cv::flip(walls_.walls(0), job.wall_hits, 0);
+    job.stamp = world_stamp_;
+    return job;
+}
+
+WorldModelNode::SaveOutcome WorldModelNode::writeSave(const SaveJob& job) const
+{
+    const WorldLock lock(world_dir_, true);
+    // Written by someone else since, most likely a map editor: theirs is the newer world.
+    if (const auto stamp = worldStamp(world_dir_); stamp && stamp != job.stamp)
+    {
+        return { .failure = "world.yaml changed on disk since this node wrote it; ~/reload takes "
+                            "the edits",
+                 .stamp   = job.stamp };
+    }
+    SaveOutcome outcome{ .failure = saveWorld(world_dir_, job.world), .stamp = job.stamp };
+    if (!outcome.failure.empty())
+    {
+        return outcome;
+    }
+    outcome.stamp                         = worldStamp(world_dir_);
+    const std::filesystem::path directory = world_dir_;
+    outcome.failure                       = saveCrops(world_dir_, job.crops);
+    // The floor plan as map.pgm and map.yaml, and a picture of the semantic map, beside it.
+    if (outcome.failure.empty())
+    {
+        outcome.failure = saveOccupancy(world_dir_, job.plan, job.world.geometry);
+    }
+    if (outcome.failure.empty() &&
+        !cv::imwrite(
+            (directory / "semantic_map.png").string(),
+            renderWorld(job.plan, job.world.geometry, job.room_labels, job.rooms, job.objects)))
+    {
+        outcome.failure = "cannot write semantic_map.png";
+    }
+    if (outcome.failure.empty() &&
+        !cv::imwrite((directory / "wall_hits.png").string(), job.wall_hits))
+    {
+        outcome.failure = "cannot write wall_hits.png";
+    }
+    return outcome;
+}
+
+void WorldModelNode::finishSave(const SaveOutcome& outcome)
+{
+    world_stamp_ = outcome.stamp;
+    if (!outcome.failure.empty())
+    {
+        dirty_ = true;
+    }
+    trace::saveDone(outcome.failure.empty());
+}
+
+void WorldModelNode::requestSave(const std::function<void(const std::string&)>& done)
+{
+    std::string failure;
+    auto        job = prepareSave(failure);
+    if (!job)
+    {
+        done(failure);
+        return;
+    }
+    // What changes from here on is the next save's.
+    dirty_            = false;
+    const auto save   = std::make_shared<const SaveJob>(std::move(*job));
+    const bool queued = saver_worker_->post([this, save, done] {
+        auto outcome = std::make_shared<const SaveOutcome>(writeSave(*save));
+        postCompletion([this, outcome, done] {
+            finishSave(*outcome);
+            done(outcome->failure);
+        });
+    });
+    if (!queued)
+    {
+        dirty_ = true;
+        done("the saver is busy");
+    }
+}
+
+void WorldModelNode::keepCrop(int id, std::vector<std::uint8_t> jpeg)
+{
+    const MappedObject* object = std::as_const(objects_).find(id);
+    if (object == nullptr)
+    {
+        return;  // Merged or pruned while it was encoded.
+    }
+    crops_[id] = std::move(jpeg);
+    if (!object->operator_named)
+    {
+        describe_scheduler_.redescribe(id);  // A better view is worth another description.
+    }
+}
+
+void WorldModelNode::keepRoomView(const std::string& room_id, std::vector<std::uint8_t> jpeg)
+{
+    auto& views = room_views_[room_id];
+    views.push_back(std::move(jpeg));
+    while (static_cast<int>(views.size()) > describe_room_views_)
+    {
+        views.pop_front();
+    }
 }
 
 void WorldModelNode::resumeSavedWorld()

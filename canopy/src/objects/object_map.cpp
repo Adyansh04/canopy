@@ -75,6 +75,7 @@ Eigen::Vector3d ObjectMap::centreOf(std::uint64_t key) const
 
 void ObjectMap::setFrame(double yaw)
 {
+    ++version_;
     frame_yaw_ = yaw;
     for (MappedObject& object : objects_)
     {
@@ -192,6 +193,7 @@ std::vector<const MappedObject*> ObjectMap::glimpses() const
 
 void ObjectMap::relateSupports()
 {
+    ++version_;
     for (MappedObject& object : objects_)
     {
         object.support         = 0;
@@ -260,6 +262,8 @@ std::vector<Surface> ObjectMap::surfaces() const
 
 MappedObject* ObjectMap::find(int id)
 {
+    // The caller may change what it finds.
+    ++version_;
     const auto found = std::find_if(objects_.begin(), objects_.end(), [id](const MappedObject& o) {
         return o.id == id;
     });
@@ -276,6 +280,7 @@ const MappedObject* ObjectMap::find(int id) const
 
 void ObjectMap::restore(std::vector<MappedObject> objects, int next_id)
 {
+    ++version_;
     objects_ = std::move(objects);
     next_id_ = std::max(next_id, 1);
     for (MappedObject& object : objects_)
@@ -299,6 +304,7 @@ void ObjectMap::restore(std::vector<MappedObject> objects, int next_id)
 
 void ObjectMap::restoreEvents(std::vector<ObjectEvent> events)
 {
+    ++version_;
     events_.assign(std::make_move_iterator(events.begin()), std::make_move_iterator(events.end()));
     while (events_.size() > static_cast<std::size_t>(std::max(params_.max_events, 0)))
     {

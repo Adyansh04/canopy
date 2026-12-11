@@ -87,7 +87,7 @@ bool WorldModelNode::applyRestore()
     {
         return false;
     }
-    WorldSnapshot snapshot = std::move(*pending_restore_);
+    SavedWorld snapshot = std::move(*pending_restore_);
     pending_restore_.reset();
     // Voxel keys only mean something at the edge they were made with.
     const bool other_voxel =
@@ -106,7 +106,7 @@ bool WorldModelNode::applyRestore()
     }
     // Everything kept per object id belongs to the world being replaced; the crops come back from
     // disk below, and the map fit on the next publish.
-    fitted_.clear();
+    fitted_ = std::make_shared<const FittedBoxes>();
     crops_.clear();
     describe_scheduler_.clear();
     looked_again_.clear();

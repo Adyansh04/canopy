@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
+#include <tuple>
 #include <utility>
 
 #include "canopy/node/detail/node_support.hpp"
@@ -249,13 +251,12 @@ void WorldModelNode::storeCrop(
             }
         }
     }
-    std::vector<std::uint8_t> jpeg;
-    cv::imencode(".jpg", crop, jpeg, { cv::IMWRITE_JPEG_QUALITY, 85 });
-    crops_[object.id] = std::move(jpeg);
-    if (!object.operator_named)
-    {
-        describe_scheduler_.redescribe(object.id);  // A better view is worth another description.
-    }
+    // Encoded on the saver's thread; a full queue drops this view, and a later one comes along.
+    std::ignore = saver_worker_->post([this, id = object.id, crop] {
+        auto jpeg = std::make_shared<std::vector<std::uint8_t>>();
+        cv::imencode(".jpg", crop, *jpeg, { cv::IMWRITE_JPEG_QUALITY, 85 });
+        postCompletion([this, id, jpeg] { keepCrop(id, std::move(*jpeg)); });
+    });
 }
 
 void WorldModelNode::storeRoomView()
@@ -290,14 +291,12 @@ void WorldModelNode::storeRoomView()
     {
         cv::resize(view, view, cv::Size(), scale, scale, cv::INTER_AREA);
     }
-    std::vector<std::uint8_t> jpeg;
-    cv::imencode(".jpg", view, jpeg, { cv::IMWRITE_JPEG_QUALITY, 85 });
-    auto& views = room_views_[room->id];
-    views.push_back(std::move(jpeg));
-    while (static_cast<int>(views.size()) > describe_room_views_)
-    {
-        views.pop_front();
-    }
+    // Encoded on the saver's thread; a full queue drops this view, and a later stop takes another.
+    std::ignore = saver_worker_->post([this, room_id = room->id, view] {
+        auto jpeg = std::make_shared<std::vector<std::uint8_t>>();
+        cv::imencode(".jpg", view, *jpeg, { cv::IMWRITE_JPEG_QUALITY, 85 });
+        postCompletion([this, room_id, jpeg] { keepRoomView(room_id, std::move(*jpeg)); });
+    });
 }
 
 }  // namespace canopy

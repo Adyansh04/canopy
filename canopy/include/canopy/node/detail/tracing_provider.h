@@ -56,6 +56,14 @@ LTTNG_UST_TRACEPOINT_EVENT(
         lttng_ust_field_integer(uint32_t, viewpoint_id, viewpoint_id)
         lttng_ust_field_integer(uint8_t, status, status)))
 
+/* A new snapshot of the world went out: its sequence number and object count. */
+LTTNG_UST_TRACEPOINT_EVENT(
+    canopy, snapshot_published,
+    LTTNG_UST_TP_ARGS(uint64_t, sequence, uint32_t, objects),
+    LTTNG_UST_TP_FIELDS(
+        lttng_ust_field_integer(uint64_t, sequence, sequence)
+        lttng_ust_field_integer(uint32_t, objects, objects)))
+
 /* The world was written to disk, or failed to be. */
 LTTNG_UST_TRACEPOINT_EVENT(
     canopy, save_done,

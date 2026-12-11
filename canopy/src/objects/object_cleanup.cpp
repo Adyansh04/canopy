@@ -119,6 +119,7 @@ void ObjectMap::mergeInto(MappedObject& keep, MappedObject& drop) const
 
 int ObjectMap::mergeDuplicates()
 {
+    ++version_;
     int merged = 0;
     for (std::size_t i = 0; i < objects_.size(); ++i)
     {
@@ -177,6 +178,7 @@ int ObjectMap::mergeDuplicates()
 
 int ObjectMap::pruneUnconfirmed(double now)
 {
+    ++version_;
     const auto before = objects_.size();
     std::erase_if(objects_, [&](const MappedObject& object) {
         const bool drop = object.observations < params_.min_observations &&
@@ -192,6 +194,7 @@ int ObjectMap::pruneUnconfirmed(double now)
 
 std::vector<std::string> ObjectMap::cleanUp(const CleanupParams& params)
 {
+    ++version_;
     const auto weight = [](const MappedObject& object) {
         double sum = 0.0;
         for (const auto& [label, votes] : object.votes)

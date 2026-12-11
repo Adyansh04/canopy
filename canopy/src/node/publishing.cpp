@@ -38,7 +38,8 @@ nav_msgs::msg::OccupancyGrid WorldModelNode::gridMessage(const cv::Mat& cells) c
     return grid;
 }
 
-canopy_msgs::msg::WorldObject WorldModelNode::toMessage(const MappedObject& object) const
+canopy_msgs::msg::WorldObject
+WorldModelNode::toMessage(const WorldSnapshot& world, const MappedObject& object)
 {
     canopy_msgs::msg::WorldObject out;
     out.id         = objectId(object.id);
@@ -46,13 +47,12 @@ canopy_msgs::msg::WorldObject WorldModelNode::toMessage(const MappedObject& obje
     out.name       = object.name;
     out.caption    = object.caption;
     out.confidence = object.confidence();
-    if (const Room* room =
-            rooms_.byLabel(rooms_.labelAt(object.box_centre.x(), object.box_centre.y())))
+    if (const Room* room = world.roomAt(object.box_centre.x(), object.box_centre.y()))
     {
         out.room_id = room->id;
     }
     out.support_id      = object.support > 0 ? objectId(object.support) : std::string{};
-    const Footprint box = footprintOf(object);
+    const Footprint box = world.footprintOf(object);
     out.pose = poseOf(box.centre.x(), box.centre.y(), 0.5 * (object.z_min + object.z_max), box.yaw);
     out.size.x       = box.size.x();
     out.size.y       = box.size.y();
@@ -120,8 +120,10 @@ void WorldModelNode::publishState()
     typeRooms();
     // The map's outline under each floor object, its sides then set by what they face.
     const cv::Mat plan = structureReady() ? floorPlan() : cv::Mat();
-    fitted_ = fitToMap(objects_.objects(), furnitureCells(plan), geometry_, map_fit_params_, plan);
-    settleSides(fitted_, plan, walls_.walls(0), geometry_, map_fit_params_);
+    FittedBoxes   fitted =
+        fitToMap(objects_.objects(), furnitureCells(plan), geometry_, map_fit_params_, plan);
+    settleSides(fitted, plan, walls_.walls(0), geometry_, map_fit_params_);
+    fitted_ = std::make_shared<const FittedBoxes>(std::move(fitted));
 
     const auto                       stamp = now();
     const std::vector<CoverageTally> tallies =
@@ -185,13 +187,16 @@ void WorldModelNode::publishState()
     }
     rooms_pub_->publish(rooms);
 
+    // The list queries answer from, with the boxes just fitted.
+    publishSnapshot();
+    const auto                         snapshot = world();
     canopy_msgs::msg::WorldObjectArray objects;
     objects.header = rooms.header;
-    for (const MappedObject& object : objects_.objects())
+    for (const auto& object : snapshot->objects)
     {
-        if (shown(object))
+        if (snapshot->shown(*object))
         {
-            objects.objects.push_back(toMessage(object));
+            objects.objects.push_back(toMessage(*snapshot, *object));
         }
     }
     objects_pub_->publish(objects);

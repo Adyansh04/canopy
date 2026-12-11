@@ -289,6 +289,7 @@ public:
     /// one flag per cell, then one per surface cell, as the planner counts them.
     void setPlanned(const std::vector<std::uint8_t>& predicted)
     {
+        ++version_;
         if (journal_)
         {
             journal_->planned = predicted;
@@ -322,6 +323,10 @@ public:
     /// @return Counts the grid changes that move cell indices, so a journal knows its grid.
     [[nodiscard]] std::uint64_t revision() const { return revision_; }
 
+    /// @return Moves with every change to the map, so a reader that keeps a copy knows when the
+    ///         copy is behind.
+    [[nodiscard]] std::uint64_t version() const { return version_; }
+
     [[nodiscard]] const GridGeometry&   geometry() const { return geometry_; }
     [[nodiscard]] const cv::Mat&        cells() const { return cells_; }
     [[nodiscard]] const CoverageParams& params() const { return params_; }
@@ -346,6 +351,7 @@ private:
     int  bumpAttempts(int index, int shift);
     void note(CoverageJournal::Mark mark, int index)
     {
+        ++version_;
         if (journal_)
         {
             journal_->marks.emplace_back(mark, index);
@@ -379,6 +385,7 @@ private:
     std::vector<std::uint8_t>      flags_;
     std::vector<std::uint8_t>      planned_;  // From the last plan, for display; empty before one.
     std::uint64_t                  revision_ = 0;
+    std::uint64_t                  version_  = 0;
     std::optional<CoverageJournal> journal_;  // Recording, on a planner's copy only.
     std::vector<cv::Vec2f>         normal_;
     std::vector<int>               nearest_face_;  // Per cell, the face within face_reach, or -1.

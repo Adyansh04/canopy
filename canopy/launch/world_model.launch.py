@@ -18,7 +18,8 @@ camera.
 
 canopy is a lifecycle node: autostart:=true (the default) configures and activates it, and
 container:=<name> loads it into that component container instead of a process of its own, so
-sources composed there hand it their messages without serialization.
+sources composed there hand it their messages without serialization; a multi-threaded container
+(component_container_mt) answers queries while canopy fuses.
 """
 
 from __future__ import annotations
@@ -173,7 +174,8 @@ def generate_launch_description() -> LaunchDescription:
                 "container",
                 default_value="",
                 description="A running component container to load canopy into, with "
-                "intra-process communication on; empty runs it in a process of its own.",
+                "intra-process communication on; a multi-threaded one answers queries while "
+                "canopy fuses. Empty runs it in a process of its own.",
             ),
             DeclareLaunchArgument(
                 "world_dir",

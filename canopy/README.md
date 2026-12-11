@@ -95,8 +95,19 @@ that again, and the services then answer that canopy is not active; cleanup save
 of the topics, keeping the world in memory for the next configure. The launch file configures
 and activates it unless `autostart:=false`.
 
-Plans run on a thread of their own, against copies of the maps: `next_viewpoint` answers once
-its plan is done, and fusing what the cameras see never waits for one.
+One thread fuses what the sensors send and, after each change, publishes a snapshot of the
+world: an immutable copy that shares every object and layer that did not change. Three other
+threads read snapshots only, so fusing never waits for them:
+
+| Thread | Runs |
+|---|---|
+| Queries | `find_objects`, `object_history` and `get_approach_pose`, in a callback group of their own |
+| Planner | Every plan: `next_viewpoint` answers once its plan is done |
+| Saver | `save` and autosaves, which answer once the world is written, and JPEG encoding of crops and room views |
+
+`world_model` spins two executor threads, one for fusion and one for the queries. In a component
+container (`container:=`), use a multi-threaded one, such as `component_container_mt`, or the
+queries wait for fusion.
 
 | | Name | Type |
 |---|---|---|

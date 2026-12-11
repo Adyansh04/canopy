@@ -122,6 +122,7 @@ int CoverageMap::faceFacing(
 std::size_t CoverageMap::integrate(
     const DepthImage& depth, const Intrinsics& intrinsics, const Eigen::Isometry3d& map_from_camera)
 {
+    ++version_;
     if (cells_.empty() || depth.data == nullptr || depth.width != intrinsics.width ||
         depth.height != intrinsics.height)
     {

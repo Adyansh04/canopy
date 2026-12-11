@@ -74,6 +74,19 @@ planReplied([[maybe_unused]] std::uint32_t viewpoint_id, [[maybe_unused]] std::u
 }
 
 /**
+ * @brief A new snapshot of the world went out.
+ * @param sequence The snapshot's sequence number.
+ * @param objects  The objects in it.
+ */
+inline void
+snapshotPublished([[maybe_unused]] std::uint64_t sequence, [[maybe_unused]] std::uint32_t objects)
+{
+#ifdef CANOPY_TRACING
+    lttng_ust_tracepoint(canopy, snapshot_published, sequence, objects);
+#endif
+}
+
+/**
  * @brief The world was written to disk, or failed to be.
  * @param ok Whether the save succeeded.
  */

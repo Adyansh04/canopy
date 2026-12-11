@@ -25,6 +25,7 @@ CoverageMap::CoverageMap(CoverageParams params)
 
 void CoverageMap::setMap(const cv::Mat& cells, const GridGeometry& geometry)
 {
+    ++version_;
     const bool        same_grid = geometry == geometry_ && !cells_.empty();
     const std::size_t count     = geometry.cellCount();
     // The faces before this map, on its grid, for a redrawn wall to take its credit from.
@@ -143,6 +144,7 @@ void CoverageMap::setMap(const cv::Mat& cells, const GridGeometry& geometry)
 
 void CoverageMap::setSurfaces(const std::vector<Surface>& surfaces)
 {
+    ++version_;
     std::fill(surface_at_.begin(), surface_at_.end(), -1);
     surface_height_.clear();
     if (cells_.empty())
@@ -388,6 +390,7 @@ bool CoverageMap::restoreLayers(
     const std::vector<std::uint8_t>& quality, const std::vector<std::uint8_t>& surface_quality,
     const std::vector<std::uint8_t>& flags)
 {
+    ++version_;
     const std::size_t count = geometry_.cellCount();
     if (quality.size() != count || surface_quality.size() != count || flags.size() != count)
     {

@@ -12,6 +12,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <random>
 #include <string>
 #include <string_view>
@@ -21,7 +22,9 @@
 #include "canopy/map/coverage_map.hpp"
 #include "canopy/objects/object_map.hpp"
 #include "canopy/objects/object_search.hpp"
+#include "canopy/rooms/room_model.hpp"
 #include "canopy/rooms/room_typing.hpp"
+#include "canopy/world/world_snapshot.hpp"
 
 namespace canopy::bench
 {
@@ -178,6 +181,57 @@ void searchManyObjects(benchmark::State& state)
     }
 }
 BENCHMARK(searchManyObjects)->Arg(1000)->Arg(10000)->Unit(benchmark::kMillisecond);
+
+/// The snapshot after a batch: eight of `state.range(0)` objects and the coverage changed, the
+/// rest compared and shared.
+void snapshotAfterABatch(benchmark::State& state)
+{
+    std::mt19937              random(11);
+    std::vector<MappedObject> objects(static_cast<std::size_t>(state.range(0)));
+    for (std::size_t i = 0; i < objects.size(); ++i)
+    {
+        objects[i].id = static_cast<int>(i) + 1;
+        objects[i].votes.emplace("box", 1.0F);
+        objects[i].embedding = randomEmbedding(random);
+        objects[i].voxels.resize(200);
+        for (std::size_t v = 0; v < objects[i].voxels.size(); ++v)
+        {
+            objects[i].voxels[v] = (i << 20) + v;
+        }
+    }
+    const int          count    = static_cast<int>(objects.size());
+    const cv::Mat      cells    = apartment();
+    const GridGeometry geometry = geometryOf(cells);
+    CoverageMap        coverage;
+    coverage.setMap(cells, geometry);
+    const RoomModel rooms;
+    ObjectMap       map;
+    map.restore(std::move(objects), count + 1);
+    const auto        fitted = std::make_shared<const FittedBoxes>();
+    const WorldLayers layers{ .geometry = &geometry,
+                              .cells    = &cells,
+                              .plan     = &cells,
+                              .coverage = &coverage,
+                              .rooms    = &rooms,
+                              .fitted   = &fitted,
+                              .objects  = &map };
+    SnapshotBuilder   builder;
+    benchmark::DoNotOptimize(builder.build(layers));
+    int round = 0;
+    for (auto _ : state)
+    {
+        state.PauseTiming();
+        for (int i = 0; i < 8; ++i)
+        {
+            map.find(1 + ((round * 8 + i) % count))->observations += 1;
+        }
+        coverage.markUnobservable(round % static_cast<int>(geometry.cellCount()));
+        ++round;
+        state.ResumeTiming();
+        benchmark::DoNotOptimize(builder.build(layers));
+    }
+}
+BENCHMARK(snapshotAfterABatch)->Arg(60)->Arg(1000)->Arg(10000)->Unit(benchmark::kMillisecond);
 
 }  // namespace
 }  // namespace canopy::bench

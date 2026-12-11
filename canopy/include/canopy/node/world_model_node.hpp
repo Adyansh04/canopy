@@ -16,6 +16,7 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <canopy_msgs/msg/describe_request.hpp>
 #include <canopy_msgs/msg/description.hpp>
 #include <canopy_msgs/msg/instance_mask_array.hpp>
@@ -70,6 +71,7 @@
 #include "canopy/rooms/room_typing.hpp"
 #include "canopy/store/world_render.hpp"
 #include "canopy/store/world_store.hpp"
+#include "canopy/world/world_snapshot.hpp"
 #include "canopy_perception/depth_history.hpp"
 
 namespace canopy
@@ -201,17 +203,16 @@ private:
         const canopy_msgs::srv::ReportViewpoint::Response::SharedPtr& response);
     void onFindObjects(
         const canopy_msgs::srv::FindObjects::Request::SharedPtr&  request,
-        const canopy_msgs::srv::FindObjects::Response::SharedPtr& response);
+        const canopy_msgs::srv::FindObjects::Response::SharedPtr& response) const;
     void onGetApproachPose(
         const canopy_msgs::srv::GetApproachPose::Request::SharedPtr&  request,
-        const canopy_msgs::srv::GetApproachPose::Response::SharedPtr& response);
+        const canopy_msgs::srv::GetApproachPose::Response::SharedPtr& response) const;
     /// What happened to the objects a query names (ObjectMap::history), rooms as they are now.
     void onObjectHistory(
         const canopy_msgs::srv::ObjectHistory::Request::SharedPtr&  request,
         const canopy_msgs::srv::ObjectHistory::Response::SharedPtr& response) const;
-    void onSave(
-        const std_srvs::srv::Trigger::Request::SharedPtr&  request,
-        const std_srvs::srv::Trigger::Response::SharedPtr& response);
+    /// Answered from the saver's thread, once the world is written.
+    void onSave(const std::shared_ptr<rmw_request_id_t>& header);
     /// Takes world_dir's world as it is on disk now, e.g. after a map editor changed it.
     void onReload(const std_srvs::srv::Trigger::Response::SharedPtr& response);
     /// Removes what exploring left that is not an object (ObjectMap::cleanUp).
@@ -226,6 +227,16 @@ private:
      */
     template <typename Response, typename Work>
     void serve(const char* name, Response& response, Work&& work);
+    /// serve() for a query: it reads only the latest snapshot, on the query callback group.
+    template <typename Response, typename Work>
+    void answer(const char* name, Response& response, Work&& work) const;
+    /// Publishes a snapshot of the layers if one changed since the last; the fusing thread's.
+    void publishSnapshot();
+    /// The latest snapshot, for any thread; nullptr while inactive.
+    [[nodiscard]] std::shared_ptr<const WorldSnapshot> world() const
+    {
+        return snapshot_.load(std::memory_order_acquire);
+    }
     /**
      * @brief Runs a timer's or subscription's work; an exception is logged and the work skipped.
      * @details The log repeats at most every 5 s for each callback, as a bad stream fails on
@@ -271,12 +282,40 @@ private:
     /// Adds the robot's pose to ~/trail once it has moved on.
     void extendTrail();
     void requestDescriptions();
-    /// Writes the world to world_dir and records the save on the trace; empty, or why it failed.
-    std::string saveNow();
-    /// Writes the world to world_dir; empty, or why it failed.
-    std::string writeWorld();
-    /// The picture saved beside the world: rooms, objects and their names on the map.
-    [[nodiscard]] cv::Mat renderSemanticMap() const;
+    /// A save the fusing thread prepared: everything the saver's thread writes, copied.
+    struct SaveJob
+    {
+        SavedWorld                world;
+        Crops                     crops;
+        cv::Mat                   plan;         // The floor plan, written as map.pgm.
+        cv::Mat                   room_labels;  // The rooms on the plan, for the picture.
+        std::vector<RenderRoom>   rooms;
+        std::vector<RenderObject> objects;
+        cv::Mat                   wall_hits;  // North up, as map.pgm.
+        std::optional<WorldStamp> stamp;      // world.yaml's as this node last wrote it.
+    };
+    /// What a save left: why it failed, empty if it did not, and world.yaml's stamp now.
+    struct SaveOutcome
+    {
+        std::string               failure;
+        std::optional<WorldStamp> stamp;
+    };
+    /// Copies what a save writes; nullopt, with @p failure set, when there is nothing to save.
+    [[nodiscard]] std::optional<SaveJob> prepareSave(std::string& failure);
+    /// Writes a prepared save to world_dir; any thread, one at a time.
+    [[nodiscard]] SaveOutcome writeSave(const SaveJob& job) const;
+    /// Takes a written save's result on the fusing thread.
+    void finishSave(const SaveOutcome& outcome);
+    /**
+     * @brief Saves on the saver's thread.
+     * @param done Runs on the fusing thread once the save is written, with why it failed, empty
+     *             if it did not.
+     */
+    void requestSave(const std::function<void(const std::string&)>& done);
+    /// Keeps a JPEG crop the saver's thread encoded, if its object is still on the map.
+    void keepCrop(int id, std::vector<std::uint8_t> jpeg);
+    /// Keeps a JPEG view of a room the saver's thread encoded.
+    void keepRoomView(const std::string& room_id, std::vector<std::uint8_t> jpeg);
     /// Published, drawn and answered for: not removed, and confirmed rather than one glimpse.
     [[nodiscard]] bool shown(const MappedObject& object) const
     {
@@ -297,12 +336,13 @@ private:
     mapFrom(const std::string& frame, const builtin_interfaces::msg::Time& stamp) const;
     [[nodiscard]] std::optional<Pose2D>    robotPose() const;
     [[nodiscard]] std::vector<SearchMatch> matchObjects(
-        const std::string& query, const std::string& room,
+        const WorldSnapshot& world, const std::string& query, const std::string& room,
         const std::vector<float>& query_embedding) const;
-    [[nodiscard]] canopy_msgs::msg::WorldObject toMessage(const MappedObject& object) const;
-    [[nodiscard]] std::optional<DepthImage>     depthView(const sensor_msgs::msg::Image& image);
-    void                                        updateCameraModel(
-                                               CameraFeed& camera, const std::string& frame, const builtin_interfaces::msg::Time& stamp);
+    [[nodiscard]] static canopy_msgs::msg::WorldObject
+    toMessage(const WorldSnapshot& world, const MappedObject& object);
+    [[nodiscard]] std::optional<DepthImage> depthView(const sensor_msgs::msg::Image& image);
+    void                                    updateCameraModel(
+                                           CameraFeed& camera, const std::string& frame, const builtin_interfaces::msg::Time& stamp);
     void storeCrop(
         const MappedObject& object, const sensor_msgs::msg::Image& color, const MaskInput& mask);
     /// Keeps the newest colour frame as a view of the room the robot stands in.
@@ -321,15 +361,12 @@ private:
     /// What one plan needs, copied on the fusion thread so the planner's thread owns it.
     struct PlanJob
     {
-        bool                                  frontier = false;
-        Pose2D                                robot;
-        cv::Mat                               plan_cells;
-        GridGeometry                          geometry;
-        std::optional<SecondLook>             second_look;
-        std::optional<CoverageMap>            coverage;  // The camera pass's; none for frontiers.
-        cv::Mat                               room_labels;
-        cv::Mat                               floor_known;
-        std::uint64_t                         journals_applied = 0;
+        bool                                 frontier = false;
+        Pose2D                               robot;
+        std::shared_ptr<const WorldSnapshot> world;
+        std::optional<SecondLook>            second_look;
+        cv::Mat                              floor_known;  // The camera pass's; none for frontiers.
+        std::uint64_t                        journals_applied = 0;
         std::chrono::steady_clock::time_point started;
     };
     /// A plan back from the planner's thread, with what it wrote on its copy of the coverage map.
@@ -417,13 +454,13 @@ private:
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr keepout_sub_;
     GridGeometry                                                  geometry_;
     bool                                                          map_changed_ = false;
-    rclcpp::Time                 last_segmented_{ 0, 0, RCL_ROS_TIME };
-    RoomModel                    rooms_;
-    DescribeScheduler            describe_scheduler_;
-    std::optional<WorldSnapshot> pending_restore_;
-    double                       frame_yaw_    = 0.0;  // The walls' yaw, which boxes lie along.
-    double                       max_wall_gap_ = 2.5;  // Longest hidden wall the plan closes, m.
-    double        max_furniture_depth_         = 1.2;  // Longest other unseen stretch it closes, m.
+    rclcpp::Time              last_segmented_{ 0, 0, RCL_ROS_TIME };
+    RoomModel                 rooms_;
+    DescribeScheduler         describe_scheduler_;
+    std::optional<SavedWorld> pending_restore_;
+    double                    frame_yaw_    = 0.0;  // The walls' yaw, which boxes lie along.
+    double                    max_wall_gap_ = 2.5;  // Longest hidden wall the plan closes, m.
+    double        max_furniture_depth_      = 1.2;  // Longest other unseen stretch it closes, m.
     double        min_wall_run_   = 0.3;  // Straight wall either side that makes a gap a wall's, m.
     double        max_wall_crack_ = 0.3;  // Free gap in such a wall closed in the plan, m.
     double        min_furniture_depth_ = 0.2;  // Thinner solid bands are walls to the map fit, m.
@@ -433,8 +470,9 @@ private:
     SecondLookLimits second_look_limits_;
     // Where the second look being walked to stands, until it is reported.
     std::optional<Eigen::Vector2d> second_look_spot_;
-    std::map<int, Footprint>       fitted_;      // Object boxes taken from the map, by id.
-    std::optional<Viewpoint>       heading_to_;  // The viewpoint being visited, for RViz.
+    // Object boxes taken from the map, replaced whole: snapshots share it.
+    std::shared_ptr<const FittedBoxes> fitted_ = std::make_shared<const FittedBoxes>();
+    std::optional<Viewpoint>           heading_to_;  // The viewpoint being visited, for RViz.
     struct Visit
     {
         double              x      = 0.0;
@@ -528,14 +566,23 @@ private:
     rclcpp::TimerBase::SharedPtr autosave_timer_;
     rclcpp::TimerBase::SharedPtr timing_timer_;
 
-    // The planner's thread, from configure to cleanup, and what it hands back.
+    // The planner's and the saver's threads, from configure to cleanup, and what they hand back.
     std::unique_ptr<detail::Worker>   planner_worker_;
+    std::unique_ptr<detail::Worker>   saver_worker_;       // World files and JPEG encoding.
     std::mutex                        completions_mutex_;  // Guards completions_.
     std::deque<std::function<void()>> completions_;
     std::uint64_t                     journals_applied_ = 0;  // The last journal replayed here.
     // The planner's thread only: journals made and not yet known to be replayed here.
     std::deque<std::pair<std::uint64_t, CoverageJournal>> unconfirmed_journals_;
     std::uint64_t                                         journals_made_ = 0;
+
+    SnapshotBuilder snapshots_;  // The fusing thread's.
+    // The latest snapshot: published by the fusing thread, read by the queries and plans.
+    std::atomic<std::shared_ptr<const WorldSnapshot>> snapshot_;
+    // find_objects, object_history and get_approach_pose: they read snapshots, beside fusion.
+    rclcpp::CallbackGroup::SharedPtr query_group_;
+    // Set by the transitions, read by every callback, the queries' thread's included.
+    std::atomic<bool> active_{ false };
     /// Paces repeated callback errors; steady, so a paused simulation clock cannot hold them back.
     rclcpp::Clock log_clock_{ RCL_STEADY_TIME };
 };

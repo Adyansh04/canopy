@@ -79,13 +79,12 @@ void WorldModelNode::onNextViewpoint(
         refuse(Response::STATUS_UNAVAILABLE, "no camera mount on TF yet");
         return;
     }
+    // The plan reads the world as it is now, journals replayed here included.
+    publishSnapshot();
     PlanJob job{ .frontier         = frontier,
                  .robot            = *robot,
-                 .plan_cells       = plan_cells_.clone(),
-                 .geometry         = geometry_,
+                 .world            = world(),
                  .second_look      = std::nullopt,
-                 .coverage         = std::nullopt,
-                 .room_labels      = {},
                  .floor_known      = {},
                  .journals_applied = journals_applied_,
                  .started          = std::chrono::steady_clock::now() };
@@ -96,8 +95,6 @@ void WorldModelNode::onNextViewpoint(
         {
             endSecondLook();
         }
-        job.coverage    = coverage_;
-        job.room_labels = rooms_.labels().clone();
         job.floor_known = floorPlan() != kUnknown;
     }
     const bool queued = planner_worker_->post([this, header, job = std::move(job)]() mutable {
@@ -128,18 +125,20 @@ WorldModelNode::PlanOutcome WorldModelNode::runPlan(PlanJob job)
     }
     if (job.frontier)
     {
-        outcome.plan = planner_.nextFrontier(job.plan_cells, job.geometry, job.robot);
+        outcome.plan = planner_.nextFrontier(job.world->plan, job.world->geometry, job.robot);
         return outcome;
     }
-    CoverageMap& coverage = *job.coverage;
+    // The plan writes its targets' attempts on a copy, handed back as a journal.
+    CoverageMap coverage = *job.world->coverage;
     catchUp(coverage, job.journals_applied);
-    outcome.plan = planner_.nextCoverage(coverage, job.room_labels, job.robot, job.plan_cells);
+    outcome.plan =
+        planner_.nextCoverage(coverage, job.world->rooms->labels(), job.robot, job.world->plan);
     // The frontier pass leaves corners of the map too small to walk to, behind a wardrobe or in a
     // notch of a room, and the camera pass maps most of them on its way: the rest get a look.
     if (outcome.plan.status == PlanStatus::kDone)
     {
         Plan pocket =
-            planner_.nextPocketLook(job.plan_cells, job.floor_known, job.geometry, job.robot);
+            planner_.nextPocketLook(job.world->plan, job.floor_known, job.world->geometry, job.robot);
         if (pocket.status == PlanStatus::kViewpoint)
         {
             pocket.reason = "a pocket of unknown: " + pocket.reason;

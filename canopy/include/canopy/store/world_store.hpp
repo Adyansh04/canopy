@@ -26,7 +26,7 @@ namespace canopy
 {
 
 /// Everything a saved world holds, as saveWorld() writes it and loadWorld() reads it.
-struct WorldSnapshot
+struct SavedWorld
 {
     GridGeometry               geometry;
     std::vector<std::uint8_t>  cells;  ///< Cell classes of the map it was built on.
@@ -45,23 +45,23 @@ struct WorldSnapshot
 };
 
 /**
- * @brief Writes @p snapshot into @p directory, creating it; each file is replaced atomically.
+ * @brief Writes @p world into @p directory, creating it; each file is replaced atomically.
  * @return An empty string on success, else what failed.
  */
-std::string saveWorld(const std::string& directory, const WorldSnapshot& snapshot);
+std::string saveWorld(const std::string& directory, const SavedWorld& world);
 
 /**
  * @brief Whether a saved world belongs on this map: same grid within a centimetre, and nearly
  * every cell classed alike, as the map it was built on or as its floor plan (map.pgm, which is
  * what map_server serves back). A new map does not fit.
  *
- * @param snapshot      The saved world.
+ * @param world      The saved world.
  * @param cells         Cell classes of the current map on @p geometry, CV_8UC1.
  * @param geometry      The current map's grid.
  * @param min_agreement Share of cells, 0 to 1, that must be classed alike.
  */
 bool worldFits(
-    const WorldSnapshot& snapshot, const cv::Mat& cells, const GridGeometry& geometry,
+    const SavedWorld& world, const cv::Mat& cells, const GridGeometry& geometry,
     double min_agreement = 0.97);
 
 /**
@@ -124,13 +124,13 @@ std::string saveCrops(const std::string& directory, const Crops& crops);
 [[nodiscard]] Crops loadCrops(const std::string& directory, const std::vector<int>& ids);
 
 /**
- * @brief Reads a snapshot written by saveWorld().
+ * @brief Reads a world saveWorld() wrote.
  * @details Does not throw: a missing, damaged or impossible file is reported through @p error.
  * @param directory The world's directory.
  * @param error     Set to what failed when nothing is returned.
- * @return The snapshot, or std::nullopt when the world cannot be read.
+ * @return The world, or std::nullopt when it cannot be read.
  */
-std::optional<WorldSnapshot> loadWorld(const std::string& directory, std::string& error);
+std::optional<SavedWorld> loadWorld(const std::string& directory, std::string& error);
 
 /**
  * @brief Moves a saved world out of @p directory into a new subdirectory, @p aside, so a world

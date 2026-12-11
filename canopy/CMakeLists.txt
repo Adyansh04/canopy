@@ -9,7 +9,6 @@ find_package(canopy_msgs REQUIRED)
 find_package(canopy_perception REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
-find_package(lifecycle_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
 find_package(rclcpp REQUIRED)
@@ -62,6 +61,7 @@ add_library(canopy_core
   src/store/world_render.cpp
   src/store/world_save.cpp
   src/store/world_store.cpp
+  src/world/world_snapshot.cpp
 )
 canopy_target_defaults(canopy_core)
 target_link_libraries(canopy_core PUBLIC
@@ -98,7 +98,6 @@ target_link_libraries(canopy_node PUBLIC
   ${canopy_msgs_TARGETS}
   ${diagnostic_msgs_TARGETS}
   ${geometry_msgs_TARGETS}
-  ${lifecycle_msgs_TARGETS}
   ${nav_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
   ${std_srvs_TARGETS}
@@ -198,6 +197,9 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_worker test/test_worker.cpp)
   target_link_libraries(test_worker canopy_node)
+
+  ament_add_gmock(test_world_snapshot test/test_world_snapshot.cpp)
+  target_link_libraries(test_world_snapshot canopy_core)
 
   ament_add_gmock(test_second_look test/test_second_look.cpp)
   target_link_libraries(test_second_look canopy_core)

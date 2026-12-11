@@ -115,8 +115,8 @@ cv::Mat WorldModelNode::floorObjects() const
 
 Footprint WorldModelNode::footprintOf(const MappedObject& object) const
 {
-    const auto fitted = fitted_.find(object.id);
-    return fitted != fitted_.end() ? fitted->second : object.box();
+    const auto fitted = fitted_->find(object.id);
+    return fitted != fitted_->end() ? fitted->second : object.box();
 }
 
 }  // namespace canopy

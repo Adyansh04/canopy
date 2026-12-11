@@ -164,6 +164,7 @@ ObjectMap::lift(const MaskInput& mask, const FrameInput& frame) const
 
 void ObjectMap::checkAbsence(const FrameInput& frame, const std::vector<int>& matched)
 {
+    ++version_;
     if (frame.depth.data == nullptr || frame.depth.width != frame.intrinsics.width ||
         frame.depth.height != frame.intrinsics.height)
     {
