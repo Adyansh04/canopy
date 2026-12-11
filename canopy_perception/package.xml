@@ -21,6 +21,7 @@
   <depend>std_msgs</depend>
   <depend>tf2</depend>
   <depend>tf2_geometry_msgs</depend>
+  <depend>tf2_ros</depend>
   <depend>vision_msgs</depend>
 
   <!-- For the scripts, which talk to the host model servers so torch stays out of the robot's
