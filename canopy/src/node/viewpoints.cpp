@@ -313,12 +313,16 @@ void WorldModelNode::finishPlan(const std::shared_ptr<rmw_request_id_t>& header,
     // of the detector's masks on the way here.
     RCLCPP_INFO(
         get_logger(),
-        "viewpoint %u at (%.2f, %.2f), %zu headings, gain %.0f, cost %.1f s, planned in %.0f ms, "
+        "%s viewpoint %u (%s) in %s at (%.2f, %.2f), %zu headings, gain %.0f, cost %.1f s, "
+        "planned in %.0f ms, "
         "%.1f m2 mapped; since the last: %d keyframes, %d still frames turning; mask frames %d "
         "used, %d moving, %d without "
         "depth, %d without pose, %d dropped; work ms mean/max (count): depth %.1f/%.1f (%d), "
         "masks %.1f/%.1f (%d), cloud %.1f/%.1f (%d), state %.1f/%.1f (%d)",
+        outcome.pass.c_str(),
         viewpoint.id,
+        response.kind.c_str(),
+        response.room_id.empty() ? "no room" : response.room_id.c_str(),
         viewpoint.x,
         viewpoint.y,
         viewpoint.headings.size(),
