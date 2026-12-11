@@ -1,0 +1,223 @@
+/**
+ * @file test_target_search.cpp
+ * @brief The target_search strategy on the two rooms and their corridor: a match verified up close
+ *        and reported found, a glimpse looked at again, the likeliest room searched first, and
+ *        the search ending when every room is searched.
+ */
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <memory>
+#include <numbers>
+#include <string>
+#include <vector>
+
+#include "canopy/map/coverage_map.hpp"
+#include "canopy/objects/object_map.hpp"
+#include "canopy/objects/object_search.hpp"
+#include "canopy/planning/approach_pose.hpp"
+#include "canopy/registry/params.hpp"
+#include "canopy/rooms/room_model.hpp"
+#include "canopy/rooms/room_typing.hpp"
+#include "canopy/strategies/exploration_strategy.hpp"
+#include "planner_world.hpp"
+
+namespace canopy
+{
+namespace
+{
+
+/// A mug at (@p x, @p y), seen from (@p seen_x, @p seen_y); confirmed unless @p glimpse.
+std::shared_ptr<const MappedObject>
+mug(int id, double x, double y, bool glimpse = false, double seen_x = 0.0, double seen_y = 0.0)
+{
+    auto object          = std::make_shared<MappedObject>();
+    object->id           = id;
+    object->votes["mug"] = 1.0F;
+    object->observations = glimpse ? 1 : 3;
+    object->still_seen   = !glimpse;
+    object->box_centre   = { x, y };
+    object->box_size     = { 0.1, 0.1 };
+    object->seen_from    = { seen_x, seen_y };
+    object->z_min        = 0.75;
+    object->z_max        = 0.85;
+    return object;
+}
+
+/// The mapped two rooms and corridor, with a planner, search tables and one strategy.
+struct Search
+{
+    World                                world = twoRoomsAndACorridor();
+    Camera                               camera;
+    CoverageMap                          coverage;
+    std::shared_ptr<RoomModel>           rooms = std::make_shared<RoomModel>();
+    WorldSnapshot                        snapshot;
+    ViewpointPlanner                     planner{ {}, camera.model };
+    RoomTypeTable                        types;
+    SearchParams                         search;
+    ApproachParams                       approach;
+    std::unique_ptr<ExplorationStrategy> strategy;
+    Pose2D                               robot;
+    double                               now_s = 0.0;
+
+    explicit Search(Pose2D start)
+      : robot(start)
+    {
+        coverage.setMap(world.cells, world.geometry);
+        rooms->resegment(world.cells, world.geometry, {});
+        snapshot.geometry = world.geometry;
+        snapshot.cells    = world.cells;
+        snapshot.plan     = world.cells;
+        snapshot.rooms    = rooms;
+        StrategyRegistry registry;
+        registerBuiltinStrategies(registry);
+        strategy = registry.make("target_search", Params("strategy.target_search", {}));
+    }
+
+    [[nodiscard]] StrategyPlan next()
+    {
+        PlanningContext context{ .world       = &snapshot,
+                                 .robot       = robot,
+                                 .planner     = &planner,
+                                 .coverage    = &coverage,
+                                 .second_look = std::nullopt,
+                                 .floor_known = world.cells == kFree,
+                                 .target      = "mug",
+                                 .room_id     = {},
+                                 .now_s       = now_s,
+                                 .room_types  = &types,
+                                 .search      = &search,
+                                 .approach    = &approach };
+        return strategy->next(context);
+    }
+
+    /// Stands at @p view and lets the cameras see from it, as the exploration loop does.
+    void visit(const Viewpoint& view)
+    {
+        for (const double heading : view.headings)
+        {
+            const Eigen::Isometry3d  pose  = camera.pose(view.x, view.y, heading);
+            const std::vector<float> depth = camera.render(world, pose);
+            coverage.integrate(
+                { depth.data(),
+                  camera.intrinsics.width,
+                  camera.intrinsics.height,
+                  static_cast<std::size_t>(camera.intrinsics.width) },
+                camera.intrinsics,
+                pose);
+        }
+        planner.report(coverage, view.id, true);
+        robot = { view.x, view.y, view.headings.back() };
+    }
+
+    [[nodiscard]] std::string roomAt(double x, double y) const
+    {
+        const Room* room = rooms->byLabel(rooms->labelAt(x, y));
+        return room != nullptr ? room->id : std::string("-");
+    }
+};
+
+TEST(TargetSearch, VerifiesAMatchUpCloseThenReportsItFound)
+{
+    Search run({ 7.5, 4.0, 0.0 });
+    run.snapshot.objects = { mug(7, 2.6, 4.4) };  // On the table in the far room.
+
+    const StrategyPlan verify = run.next();
+    ASSERT_EQ(verify.plan.status, PlanStatus::kViewpoint) << verify.plan.reason;
+    EXPECT_EQ(verify.plan.viewpoint.kind, ViewpointKind::kVerify);
+    EXPECT_EQ(verify.plan.viewpoint.target, 7);
+    const double range = std::hypot(verify.plan.viewpoint.x - 2.6, verify.plan.viewpoint.y - 4.4);
+    EXPECT_LE(range, 2.5);  // verify_max_range_m: its depth there is worth trusting.
+    const double facing = std::atan2(4.4 - verify.plan.viewpoint.y, 2.6 - verify.plan.viewpoint.x);
+    EXPECT_NEAR(
+        std::remainder(verify.plan.viewpoint.headings.front() - facing, 2.0 * std::numbers::pi),
+        0.0,
+        0.5);
+
+    run.visit(verify.plan.viewpoint);
+    const StrategyPlan found = run.next();
+    EXPECT_EQ(found.plan.status, PlanStatus::kDone);
+    EXPECT_EQ(found.plan.viewpoint.target, 7);
+    EXPECT_THAT(found.plan.reason, ::testing::HasSubstr("found mug O7"));
+}
+
+TEST(TargetSearch, SearchesOnWhenTheMatchIsNoLongerBelievedUpClose)
+{
+    Search run({ 7.5, 4.0, 0.0 });
+    run.snapshot.objects      = { mug(7, 2.6, 4.4) };
+    const StrategyPlan verify = run.next();
+    ASSERT_EQ(verify.plan.viewpoint.kind, ViewpointKind::kVerify);
+    run.visit(verify.plan.viewpoint);
+    run.now_s = 3.0 * 86400.0;  // Three days unseen: its belief has decayed below found_belief.
+
+    const StrategyPlan after = run.next();
+    ASSERT_EQ(after.plan.status, PlanStatus::kViewpoint) << after.plan.reason;
+    EXPECT_NE(after.plan.viewpoint.kind, ViewpointKind::kVerify);  // Verified once only.
+}
+
+TEST(TargetSearch, LooksAgainAtAGlimpseOfItFromWhereItWasSeen)
+{
+    Search run({ 7.5, 3.0, 0.0 });
+    run.snapshot.objects = { mug(9, 8.5, 5.5, true, 7.5, 3.0) };
+
+    const StrategyPlan glimpse = run.next();
+    ASSERT_EQ(glimpse.plan.status, PlanStatus::kViewpoint) << glimpse.plan.reason;
+    EXPECT_EQ(glimpse.plan.viewpoint.kind, ViewpointKind::kVerify);
+    EXPECT_EQ(glimpse.plan.viewpoint.target, 9);
+    EXPECT_NEAR(glimpse.plan.viewpoint.x, 7.5, 1e-9);
+    EXPECT_NEAR(glimpse.plan.viewpoint.y, 3.0, 1e-9);
+    EXPECT_NEAR(glimpse.plan.viewpoint.headings.front(), std::atan2(2.5, 1.0), 1e-9);
+
+    const StrategyPlan after = run.next();
+    EXPECT_NE(after.plan.viewpoint.target, 9);  // Each glimpse once.
+}
+
+TEST(TargetSearch, SearchesTheRoomItsKindIsLikeliestInFirst)
+{
+    // Nearer the bedroom's doorway than the kitchen's.
+    Search     run({ 2.5, 0.9, 0.0 });
+    const auto bedroom   = run.roomAt(2.5, 4.0);
+    const auto kitchen   = run.roomAt(7.5, 4.0);
+    run.types.types      = { "kitchen", "bedroom" };
+    run.types.likelihood = { { "mug", { 0.9, 0.1 } } };
+    ASSERT_TRUE(run.rooms->takeDescription(bedroom, "bedroom", 0.9));
+    ASSERT_TRUE(run.rooms->takeDescription(kitchen, "kitchen", 0.9));
+
+    const StrategyPlan look = run.next();
+    ASSERT_EQ(look.plan.status, PlanStatus::kViewpoint) << look.plan.reason;
+    EXPECT_EQ(look.plan.viewpoint.kind, ViewpointKind::kLookAround);  // On entering the corridor.
+    EXPECT_EQ(look.plan.viewpoint.headings.size(), 4U);
+    run.visit(look.plan.viewpoint);
+
+    const StrategyPlan first = run.next();
+    ASSERT_EQ(first.plan.status, PlanStatus::kViewpoint) << first.plan.reason;
+    EXPECT_EQ(run.roomAt(first.plan.viewpoint.x, first.plan.viewpoint.y), kitchen);
+}
+
+TEST(TargetSearch, EndsWhenEveryRoomIsSearchedWithoutAFind)
+{
+    Search                   run({ 1.0, 0.9, 0.0 });
+    std::vector<std::string> searched;
+    StrategyPlan             planned;
+    for (int step = 0; step < 80; ++step)
+    {
+        planned = run.next();
+        if (planned.plan.status != PlanStatus::kViewpoint)
+        {
+            break;
+        }
+        searched.push_back(run.roomAt(planned.plan.viewpoint.x, planned.plan.viewpoint.y));
+        run.visit(planned.plan.viewpoint);
+    }
+    EXPECT_EQ(planned.plan.status, PlanStatus::kDone) << planned.plan.reason;
+    EXPECT_THAT(planned.plan.reason, ::testing::HasSubstr("no mug found"));
+    for (const Room& room : run.rooms->rooms())
+    {
+        EXPECT_THAT(searched, ::testing::Contains(room.id)) << room.id << " was not searched";
+    }
+}
+
+}  // namespace
+}  // namespace canopy

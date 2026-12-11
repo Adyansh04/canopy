@@ -88,6 +88,7 @@ public:
                     context.second_look->spot.y(),
                     0.0);
                 view.headings = context.second_look->headings_rad;
+                view.kind     = ViewpointKind::kVerify;
                 return { .plan             = Plan{ PlanStatus::kViewpoint, std::move(view), {} },
                          .used_second_look = true,
                          .pass             = "room " + here->id };
@@ -149,6 +150,7 @@ private:
     {
         Viewpoint view =
             context.planner->glance(context.robot.x, context.robot.y, context.robot.yaw);
+        view.kind = ViewpointKind::kLookAround;
         view.headings.clear();
         for (int step = 0; step < entry_look_headings_; ++step)
         {

@@ -49,6 +49,7 @@ public:
                 context.second_look->spot.y(),
                 0.0);
             view.headings = context.second_look->headings_rad;
+            view.kind     = ViewpointKind::kVerify;
             return { .plan             = Plan{ PlanStatus::kViewpoint, std::move(view), {} },
                      .used_second_look = true,
                      .pass             = "coverage" };

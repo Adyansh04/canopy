@@ -233,9 +233,22 @@ around where it first stands in it, its camera viewpoints and second looks, then
 the nearest doorway, with the pockets last. A room it finished opens again when SLAM grows it by
 more than `reopen_area_share`.
 
+`target_search` looks for the request's `target`, such as `mug`, and is refused without one. It
+first looks at each object the target names from `verify_standoff_m` away, then takes a second
+look at each glimpse of one from where it was seen, then searches the rooms the target is
+likeliest in by `room_types.yaml` (the nearest of equals first), each with a look around on
+entering, and follows frontiers to rooms not mapped yet. It answers done with the find's
+`target_id` once a verify look leaves it believed above `found_belief` within
+`verify_max_range_m`, or with no `target_id` once every room is searched.
+
+Each viewpoint says what it is for in `kind`: `frontier`, `coverage`, `look_around` or `verify`
+(with the object in `target_id`).
+
 `~/next_viewpoint` may also answer *unavailable* (no map or pose yet, or SLAM still catching up
 with the last viewpoint: ask again shortly) or *stuck* (the last few viewpoints all went unreached
-from where the robot stands: move it off, say a step to more clearance, and ask again).
+from where the robot stands: move it off, say a step to more clearance, and ask again) or
+*refused* (no strategy by that name, or a `target_search` without a target: asking again the same
+way will not help).
 
 Nav2's `NavigateToPose` and `Spin` are enough for the walking. grove-g1's `explore.xml` is one
 such tree.

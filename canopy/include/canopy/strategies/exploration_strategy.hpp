@@ -16,6 +16,8 @@
 #include <vector>
 
 #include "canopy/map/coverage_map.hpp"
+#include "canopy/objects/object_search.hpp"
+#include "canopy/planning/approach_pose.hpp"
 #include "canopy/planning/viewpoint_planner.hpp"
 #include "canopy/registry/registry.hpp"
 #include "canopy/world/world_snapshot.hpp"
@@ -28,6 +30,7 @@ struct StrategyNeeds
 {
     bool cameras      = false;  ///< Predicts what the cameras see: waits for their mounts.
     bool second_looks = false;  ///< Takes a second look at glimpses when one is due.
+    bool target       = false;  ///< Plans toward a named target: refused without one.
 };
 
 /// A spot to look again from at glimpses waiting to be confirmed, and the headings to face.
@@ -48,6 +51,10 @@ struct PlanningContext
     cv::Mat                       floor_known;         ///< Floor the camera pass counts as mapped.
     std::string                   target;              ///< What a search looks for; may be empty.
     std::string                   room_id;             ///< The room to keep to; empty for any.
+    double                        now_s = 0.0;  ///< The request's time, s: beliefs are read at it.
+    const RoomTypeTable*          room_types = nullptr;  ///< Not null: what rooms hold.
+    const SearchParams*           search     = nullptr;  ///< Not null: how a target is matched.
+    const ApproachParams*         approach   = nullptr;  ///< Not null: how to stand at things.
 };
 
 /// What a strategy planned, and which of its passes did.

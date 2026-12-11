@@ -92,13 +92,24 @@
     # Built in: frontier, coverage, two_pass (frontiers until none is left, then coverage) and
     # room_by_room (frontiers, then each room in turn: a look around with entry_look_headings
     # headings, its camera viewpoints, on through the nearest doorway; a finished room opens again
-    # when SLAM grows it by reopen_area_share).
-    strategies: ["room_by_room", "two_pass", "frontier", "coverage"]
+    # when SLAM grows it by reopen_area_share) and target_search (the request's target: each match
+    # looked at from verify_standoff_m, its glimpses looked at again, then the rooms it is likeliest
+    # in by room_types.yaml, then frontiers; done when a verify look leaves a match believed above
+    # found_belief within verify_max_range_m).
+    strategies: ["room_by_room", "two_pass", "frontier", "coverage", "target_search"]
     default_strategy: "room_by_room"
     strategy:
       room_by_room:
         entry_look_headings: 4
         next_room: "nearest_doorway"
+        reopen_area_share: 0.2
+      target_search:
+        # From a match's footprint, m: about as near as the head camera sees the floor in front.
+        verify_standoff_m: 0.8
+        # Depth past this range is too coarse to confirm a small thing, m.
+        verify_max_range_m: 2.5
+        found_belief: 0.8
+        entry_look_headings: 4
         reopen_area_share: 0.2
     source:
       camera:

@@ -77,6 +77,7 @@ add_library(canopy_core
   src/store/world_times.cpp
   src/strategies/registry.cpp
   src/strategies/room_by_room.cpp
+  src/strategies/target_search.cpp
   src/strategies/two_pass.cpp
   src/world/world_snapshot.cpp
 )
@@ -286,6 +287,9 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_strategies test/test_strategies.cpp)
   target_link_libraries(test_strategies canopy_core)
+
+  ament_add_gmock(test_target_search test/test_target_search.cpp)
+  target_link_libraries(test_target_search canopy_core)
 
   ament_add_gmock(test_room_by_room test/test_room_by_room.cpp TIMEOUT 600)
   target_link_libraries(test_room_by_room canopy_core opencv_imgcodecs)

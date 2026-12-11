@@ -411,6 +411,7 @@ private:
         cv::Mat                               floor_known;  // For strategies with the camera pass.
         std::string                           target;
         std::string                           room_id;
+        double                                now_s            = 0.0;
         std::uint64_t                         journals_applied = 0;
         std::chrono::steady_clock::time_point started;
     };

@@ -18,9 +18,32 @@
 #include "canopy/node/detail/node_support.hpp"
 #include "canopy/node/detail/tracing.hpp"
 #include "canopy/node/world_model_node.hpp"
+#include "canopy/objects/object_search.hpp"
 
 namespace canopy
 {
+namespace
+{
+
+/// The name next_viewpoint answers @p kind with.
+std::string kindName(ViewpointKind kind)
+{
+    using Response = canopy_msgs::srv::NextViewpoint::Response;
+    switch (kind)
+    {
+        case ViewpointKind::kFrontier:
+            return Response::KIND_FRONTIER;
+        case ViewpointKind::kCoverage:
+            return Response::KIND_COVERAGE;
+        case ViewpointKind::kLookAround:
+            return Response::KIND_LOOK_AROUND;
+        case ViewpointKind::kVerify:
+            return Response::KIND_VERIFY;
+    }
+    return Response::KIND_COVERAGE;
+}
+
+}  // namespace
 
 using detail::poseOf;
 
@@ -80,13 +103,16 @@ void WorldModelNode::onNextViewpoint(
         {
             known += (known.empty() ? "" : ", ") + name;
         }
-        refuse(
-            Response::STATUS_UNAVAILABLE,
-            std::format("no strategy '{}'; known: {}", asked, known));
+        refuse(Response::STATUS_REFUSED, std::format("no strategy '{}'; known: {}", asked, known));
         return;
     }
     ExplorationStrategy& strategy = *found->second;
     const StrategyNeeds  needs    = strategy.needs();
+    if (needs.target && request->target.empty())
+    {
+        refuse(Response::STATUS_REFUSED, std::format("{} needs a target", asked));
+        return;
+    }
     // The camera pass predicts what each camera will see, so it waits for their real mounts.
     if (needs.cameras && std::ranges::none_of(cameras_, [](const CameraFeed& camera) {
             return camera.model.has_value();
@@ -104,6 +130,7 @@ void WorldModelNode::onNextViewpoint(
                  .floor_known      = {},
                  .target           = request->target,
                  .room_id          = request->room_id,
+                 .now_s            = now().seconds(),
                  .journals_applied = journals_applied_,
                  .started          = std::chrono::steady_clock::now() };
     if (needs.second_looks)
@@ -145,7 +172,11 @@ WorldModelNode::PlanOutcome WorldModelNode::runPlan(PlanJob job)
                              .second_look = std::nullopt,
                              .floor_known = job.floor_known,
                              .target      = job.target,
-                             .room_id     = job.room_id };
+                             .room_id     = job.room_id,
+                             .now_s       = job.now_s,
+                             .room_types  = &room_types_,
+                             .search      = &search_,
+                             .approach    = &approach_params_ };
     if (job.second_look)
     {
         context.second_look = SecondLookView{ .spot         = job.second_look->spot,
@@ -207,6 +238,10 @@ void WorldModelNode::finishPlan(const std::shared_ptr<rmw_request_id_t>& header,
     const Plan& plan = outcome.plan;
     Response    response;
     response.message = plan.reason;
+    if (plan.viewpoint.target != 0)
+    {
+        response.target_id = objectId(plan.viewpoint.target);
+    }
     const auto reply = [&] {
         if (next_viewpoint_srv_)
         {
@@ -255,6 +290,7 @@ void WorldModelNode::finishPlan(const std::shared_ptr<rmw_request_id_t>& header,
     heading_to_                   = viewpoint;
     response.status               = Response::STATUS_VIEWPOINT;
     response.viewpoint_id         = viewpoint.id;
+    response.kind                 = kindName(viewpoint.kind);
     response.pose.header.frame_id = map_frame_;
     response.pose.header.stamp    = now();
     response.pose.pose            = poseOf(

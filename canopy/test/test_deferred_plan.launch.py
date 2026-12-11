@@ -133,6 +133,14 @@ class TestDeferredPlan(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, reply.message)
             rclpy.spin_once(self.node, timeout_sec=0.5)
 
+    def test_refuses_what_asking_again_cannot_fix(self) -> None:
+        unknown = self.plan("room_hopping")
+        self.assertEqual(unknown.status, NextViewpoint.Response.STATUS_REFUSED, unknown.message)
+        self.assertIn("known:", unknown.message)
+        aimless = self.plan("target_search")
+        self.assertEqual(aimless.status, NextViewpoint.Response.STATUS_REFUSED, aimless.message)
+        self.assertIn("needs a target", aimless.message)
+
     def test_plans_come_back_while_fusion_goes_on(self) -> None:
         answered = (
             NextViewpoint.Response.STATUS_VIEWPOINT,
