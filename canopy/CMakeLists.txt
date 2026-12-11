@@ -278,6 +278,13 @@ if(BUILD_TESTING)
   ament_add_gmock(test_viewpoint_planner test/test_viewpoint_planner.cpp TIMEOUT 300)
   target_link_libraries(test_viewpoint_planner canopy_core)
 
+  # Today's coverage plans, recorded in test/golden/: refactors of the planner must match them.
+  ament_add_gmock(test_plan_golden test/test_plan_golden.cpp TIMEOUT 300)
+  target_link_libraries(test_plan_golden canopy_core opencv_imgcodecs)
+  target_compile_definitions(test_plan_golden PRIVATE
+    CANOPY_TEST_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/test/maps"
+    CANOPY_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/golden")
+
   # A world edited by hand, taken by a running node: no simulator, the map comes from the test.
   find_package(launch_testing_ament_cmake REQUIRED)
   add_launch_test(test/test_world_edit.launch.py TARGET test_world_edit TIMEOUT 120)
