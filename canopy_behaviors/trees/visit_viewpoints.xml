@@ -1,0 +1,46 @@
+<?xml version="1.0"?>
+<!--
+  The viewpoint loop every example tree runs: ask canopy for a viewpoint with the given strategy,
+  walk there with Nav2, look round its headings, report it, and ask again until canopy is done.
+  A viewpoint Nav2 cannot reach is reported unreached, and canopy plans around it. When canopy
+  says the robot is stuck, it backs off before asking again.
+
+  Ports: strategy and target (for NextViewpoint), dwell_s (each heading's wait, s), found (out:
+  the search's find when canopy is done, empty otherwise). Fails only when canopy cannot plan.
+  Include it with _autoremap="true": Nav2's nodes read the runner's node and timeouts from the
+  blackboard they are given.
+-->
+<root BTCPP_format="4">
+  <BehaviorTree ID="VisitViewpoints">
+    <Sequence name="visit_until_done">
+      <Script name="nothing_asked_yet" code="outcome := 'none'; found := ''"/>
+      <ForceSuccess name="the_loop_ends_when_done">
+        <KeepRunningUntilFailure name="viewpoints">
+          <Sequence name="one_viewpoint">
+            <NextViewpoint name="next_viewpoint" strategy="{strategy}" target="{target}"
+                           goal="{goal}" headings="{headings}" viewpoint_id="{viewpoint}"
+                           target_id="{found}" outcome="{outcome}"/>
+            <Fallback name="back_off_or_visit">
+              <Sequence name="back_off_when_stuck">
+                <ScriptCondition name="stuck" code="outcome == 'stuck'"/>
+                <ForceSuccess name="even_if_it_cannot_back_off">
+                  <BackUp name="back_off" backup_dist="0.3" backup_speed="0.1"/>
+                </ForceSuccess>
+              </Sequence>
+              <Fallback name="visit_or_report_unreached">
+                <Sequence name="visit">
+                  <NavigateToPose name="walk_there" goal="{goal}"/>
+                  <LookAround name="look_round" headings="{headings}" dwell_s="{dwell_s}"/>
+                  <ReportViewpoint name="report_reached" viewpoint_id="{viewpoint}" reached="true"/>
+                </Sequence>
+                <ReportViewpoint name="report_unreached" viewpoint_id="{viewpoint}"
+                                 reached="false"/>
+              </Fallback>
+            </Fallback>
+          </Sequence>
+        </KeepRunningUntilFailure>
+      </ForceSuccess>
+      <ScriptCondition name="canopy_is_done" code="outcome == 'done'"/>
+    </Sequence>
+  </BehaviorTree>
+</root>

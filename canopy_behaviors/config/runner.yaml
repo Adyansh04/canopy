@@ -1,0 +1,16 @@
+canopy_bt_runner:
+  ros__parameters:
+    # The tree to run; run_tree.launch.py sets it from tree:=.
+    tree_file: ""
+    # canopy's nodes, and the Nav2 nodes the example trees walk and back off with.
+    plugin_lib_names:
+      - canopy_behaviors_bt_nodes
+      - nav2_navigate_to_pose_action_bt_node
+      - nav2_back_up_action_bt_node
+    # How often the tree is ticked, ms; canopy's and Nav2's nodes spin their clients each tick.
+    bt_loop_duration_ms: 10
+    # Nav2's tree nodes read these, ms: the wait for a goal's acceptance, for a server, and for a
+    # cancel to be taken; Nav2's own defaults.
+    server_timeout_ms: 20
+    wait_for_service_timeout_ms: 1000
+    cancel_timeout_ms: 50
