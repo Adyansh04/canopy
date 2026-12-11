@@ -40,6 +40,11 @@ int splitCorridors(
     cv::Mat& labels, int count, const cv::Mat& clearance, const GridGeometry& geometry,
     const RoomSegmentationParams& params);
 
+/// Gives each piece of a region that is cut off from the rest of it a label of its own, or, under
+/// @p min_cells, the label of the region it shares most border with (0 if none); the largest
+/// piece keeps the region's label. Returns the new label count.
+int separatePieces(cv::Mat& labels, int count, int min_cells);
+
 /// Renumbers labels 1..n in scan order, dropping empty ones. Returns n.
 int compactLabels(cv::Mat& labels, int count);
 

@@ -118,6 +118,49 @@ TEST(RoomSegmentation, SplitsACorridorThatOpensAtItsFullWidth)
     EXPECT_NEAR(hallway->contacts[0].x, 8.1, 1.3);
 }
 
+/// How many 4-connected pieces the cells of @p label make.
+int piecesOf(const cv::Mat& labels, int label)
+{
+    cv::Mat pieces;
+    return cv::connectedComponents(labels == label, pieces, 4, CV_32S) - 1;
+}
+
+TEST(RoomSegmentation, LeavesNoDoorwayOffASplitCorridorWithTheRoomItWasSplitFrom)
+{
+    // An 8 x 8 m room with a 12 x 1.8 m hallway leaving it at full width, and two 5 x 4 m rooms
+    // off the hallway through 1.4 m doors. Until the hallway is split off, its floor at each door
+    // belongs to the big room; none of it may stay there, cut off from the big room.
+    cv::Mat cells(cellsOf(12.2), cellsOf(20.2), CV_8UC1, cv::Scalar(kOccupied));
+    fill(cells, 0.1, 2.1, 8.1, 10.1, kFree);
+    fill(cells, 8.1, 5.1, 20.1, 6.9, kFree);
+    fill(cells, 9.0, 7.0, 14.0, 11.0, kFree);
+    fill(cells, 10.3, 6.9, 11.7, 7.0, kFree);
+    fill(cells, 13.0, 1.0, 18.0, 5.0, kFree);
+    fill(cells, 14.8, 5.0, 16.2, 5.1, kFree);
+
+    const GridGeometry geometry = geometryOf(cells);
+    const Segmentation result   = segmentRooms(cells, geometry, {});
+    const auto         label_at = [&](double x, double y) {
+        const CellIndex cell = geometry.toCell(x, y);
+        return result.labels.at<int>(cell.y, cell.x);
+    };
+    const int big     = label_at(4.0, 6.0);
+    const int hallway = label_at(17.0, 6.0);
+    const int above   = label_at(11.5, 9.0);
+    const int below   = label_at(15.5, 3.0);
+    ASSERT_EQ((std::set<int>{ big, hallway, above, below }.size()), 4U);
+    ASSERT_GT(std::min({ big, hallway, above, below }), 0);
+
+    for (const RegionContact& contact : result.regions[static_cast<std::size_t>(big - 1)].contacts)
+    {
+        EXPECT_EQ(contact.to_label, hallway) << "the big room touches region " << contact.to_label;
+    }
+    for (const Region& region : result.regions)
+    {
+        EXPECT_EQ(piecesOf(result.labels, region.label), 1) << "region " << region.label;
+    }
+}
+
 TEST(RoomSegmentation, FurnitureDoesNotSplitARoom)
 {
     cv::Mat cells(cellsOf(6.2), cellsOf(8.2), CV_8UC1, cv::Scalar(kOccupied));
@@ -258,6 +301,24 @@ TEST(RoomSegmentation, FindsTheApartmentsRooms)
     }
     EXPECT_EQ(labels.size(), middles.size());
     EXPECT_LE(result.regions.size(), 8U);
+
+    // The four rooms off the hallway open onto it alone, not onto the kitchen at its end.
+    const auto label_at = [&](const cv::Point2d& point) {
+        const CellIndex cell = geometry.toCell(point.x, point.y);
+        return result.labels.at<int>(cell.y, cell.x);
+    };
+    const int hallway = label_at(middles[1]);
+    for (std::size_t room = 2; room < middles.size(); ++room)
+    {
+        const auto    slot   = static_cast<std::size_t>(label_at(middles[room]) - 1);
+        const Region& region = result.regions[slot];
+        ASSERT_EQ(region.contacts.size(), 1U) << "room at " << middles[room];
+        EXPECT_EQ(region.contacts[0].to_label, hallway) << "room at " << middles[room];
+    }
+    for (const Region& region : result.regions)
+    {
+        EXPECT_EQ(piecesOf(result.labels, region.label), 1) << "region " << region.label;
+    }
 }
 
 TEST(RoomSegmentation, ResamplesOntoAGrownMap)
