@@ -157,6 +157,48 @@ TEST(TargetSearch, SearchesOnWhenTheMatchIsNoLongerBelievedUpClose)
     EXPECT_NE(after.plan.viewpoint.kind, ViewpointKind::kVerify);  // Verified once only.
 }
 
+TEST(TargetSearch, LooksAtAMatchUpCloseOnceASpotNearItIsKnown)
+{
+    Search run({ 7.5, 4.0, 0.0 });
+    run.snapshot.objects = { mug(7, 2.6, 4.4) };
+    // The table's room not mapped yet: no spot near the mug can be walked to.
+    run.snapshot.plan = run.world.cells.clone();
+    run.snapshot.plan(cv::Rect(0, 0, cellsOf(5.0), run.snapshot.plan.rows)).setTo(kUnknown);
+
+    const StrategyPlan before = run.next();
+    ASSERT_EQ(before.plan.status, PlanStatus::kViewpoint) << before.plan.reason;
+    EXPECT_NE(before.plan.viewpoint.kind, ViewpointKind::kVerify);  // The search goes on meanwhile.
+
+    run.snapshot.plan        = run.world.cells.clone();  // Mapped now.
+    const StrategyPlan after = run.next();
+    ASSERT_EQ(after.plan.status, PlanStatus::kViewpoint) << after.plan.reason;
+    EXPECT_EQ(after.plan.viewpoint.kind, ViewpointKind::kVerify);
+    EXPECT_EQ(after.plan.viewpoint.target, 7);
+}
+
+TEST(TargetSearch, TakesAMatchSeenFromAfarOnlyWhenNothingIsLeftToSearch)
+{
+    Search run({ 7.5, 4.0, 0.0 });
+    run.snapshot.objects      = { mug(7, 2.6, 4.4) };
+    run.approach.robot_radius = 4.0;  // No spot anywhere is clear enough to stand at.
+    StrategyPlan planned;
+    int          searched = 0;
+    for (int step = 0; step < 80; ++step)
+    {
+        planned = run.next();
+        if (planned.plan.status != PlanStatus::kViewpoint)
+        {
+            break;
+        }
+        ++searched;
+        run.visit(planned.plan.viewpoint);
+    }
+    EXPECT_GT(searched, 3);  // The rooms were searched before the far match was taken.
+    ASSERT_EQ(planned.plan.status, PlanStatus::kDone) << planned.plan.reason;
+    EXPECT_EQ(planned.plan.viewpoint.target, 7);
+    EXPECT_THAT(planned.plan.reason, ::testing::HasSubstr("no reachable spot near it"));
+}
+
 TEST(TargetSearch, LooksAgainAtAGlimpseOfItFromWhereItWasSeen)
 {
     Search run({ 7.5, 3.0, 0.0 });

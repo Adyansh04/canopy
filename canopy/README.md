@@ -239,9 +239,11 @@ more than `reopen_area_share`.
 first looks at each object the target names from `verify_standoff_m` away, then takes a second
 look at each glimpse of one from where it was seen, then searches the rooms the target is
 likeliest in by `room_types.yaml` (the nearest of equals first), each with a look around on
-entering, and follows frontiers to rooms not mapped yet. It answers done with the find's
-`target_id` once a verify look leaves it believed above `found_belief` within
-`verify_max_range_m`, or with no `target_id` once every room is searched.
+entering, and follows frontiers to rooms not mapped yet. A match with no reachable spot near it
+yet is looked at once the map around it is known. It answers done with the find's `target_id`
+once a verify look leaves it believed above `found_belief` within `verify_max_range_m`; when
+nothing is left to search, with a believed match it could never stand near (the answer says so);
+otherwise with no `target_id`.
 
 `reverify` patrols a long session: it looks again at each object believed below `verify_below`,
 nearest first, then looks around each room whose floor was seen within `coverage.max_age_s` on

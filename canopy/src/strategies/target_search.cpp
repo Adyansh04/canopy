@@ -15,6 +15,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -74,18 +75,15 @@ public:
                 }
             }
         }
-        if (const MappedObject* match = nearestUnverified(matches, context.robot))
+        // Each match not yet looked at up close, nearest first. One with no reachable spot near it
+        // is tried again later, once more of the map around it is known.
+        for (const MappedObject* match : unverifiedNearestFirst(matches, context.robot))
         {
-            verified_.insert(match->id);
             if (auto view = verifyView(context, *match))
             {
+                verified_.insert(match->id);
                 verifying_ = match->id;
                 return { .plan = std::move(*view), .used_second_look = false, .pass = "verify" };
-            }
-            // Nowhere nearer to stand: what is believed already is the find.
-            if (believed(*match, context))
-            {
-                return found(*match, context.robot);
             }
         }
         if (auto view = glimpseView(context))
@@ -131,6 +129,14 @@ public:
         {
             return { .plan = std::move(frontier), .used_second_look = false, .pass = "frontier" };
         }
+        // Nothing left to search: a believed match with no spot near it to look from is the find.
+        for (const MappedObject* match : matches)
+        {
+            if (believed(*match, context))
+            {
+                return found(*match, context.robot, "; no reachable spot near it to look closer");
+            }
+        }
         Plan done;
         done.status = PlanStatus::kDone;
         done.reason = std::format("searched every room; no {} found", target_);
@@ -149,17 +155,20 @@ private:
         searched_.clear();
     }
 
-    /// Done: @p match is the find; the next request starts a new search.
-    [[nodiscard]] StrategyPlan found(const MappedObject& match, const Pose2D& robot)
+    /// Done: @p match is the find, @p note added to the reason; the next request starts a new
+    /// search.
+    [[nodiscard]] StrategyPlan
+    found(const MappedObject& match, const Pose2D& robot, std::string_view note = {})
     {
         Plan plan;
         plan.status           = PlanStatus::kDone;
         plan.viewpoint.target = match.id;
         plan.reason           = std::format(
-            "found {} {} {:.1f} m away",
+            "found {} {} {:.1f} m away{}",
             target_,
             objectId(match.id),
-            rangeTo(match, robot));
+            rangeTo(match, robot),
+            note);
         restart(target_);
         return { .plan = std::move(plan), .used_second_look = false, .pass = "search" };
     }
@@ -197,20 +206,22 @@ private:
         return matches;
     }
 
-    [[nodiscard]] const MappedObject*
-    nearestUnverified(const std::vector<const MappedObject*>& matches, const Pose2D& robot) const
+    /// The matches not yet looked at up close, nearest first.
+    [[nodiscard]] std::vector<const MappedObject*> unverifiedNearestFirst(
+        const std::vector<const MappedObject*>& matches, const Pose2D& robot) const
     {
-        const MappedObject* nearest = nullptr;
-        double              best    = std::numeric_limits<double>::infinity();
+        std::vector<const MappedObject*> unverified;
         for (const MappedObject* match : matches)
         {
-            if (!verified_.contains(match->id) && rangeTo(*match, robot) < best)
+            if (!verified_.contains(match->id))
             {
-                nearest = match;
-                best    = rangeTo(*match, robot);
+                unverified.push_back(match);
             }
         }
-        return nearest;
+        std::ranges::sort(unverified, {}, [&](const MappedObject* match) {
+            return rangeTo(*match, robot);
+        });
+        return unverified;
     }
 
     /// A pose verify_standoff_m out from @p object, facing it, where its depth is close enough to

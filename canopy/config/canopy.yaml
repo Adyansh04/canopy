@@ -95,7 +95,8 @@
     # when SLAM grows it by reopen_area_share) and target_search (the request's target: each match
     # looked at from verify_standoff_m, its glimpses looked at again, then the rooms it is likeliest
     # in by room_types.yaml, then frontiers; done when a verify look leaves a match believed above
-    # found_belief within verify_max_range_m).
+    # found_belief within verify_max_range_m, or, with nothing left to search, on a believed match
+    # it could never stand near).
     # reverify patrols a long session: objects believed below verify_below looked at again, then
     # rooms whose floor was seen within coverage.max_age_s on less than fresh_floor_share of it
     # looked around with look_headings headings from their most open spot.
