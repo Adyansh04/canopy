@@ -15,6 +15,10 @@ may publish them. camera_transport:=compressed reads each camera's compressed co
 compressedDepth images instead of the raw ones and decodes them here under /decoded<namespace>,
 for a link too slow for raw images, such as WiFi to a robot; camera_info still comes from the
 camera.
+
+canopy is a lifecycle node: autostart:=true (the default) configures and activates it, and
+container:=<name> loads it into that component container instead of a process of its own, so
+sources composed there hand it their messages without serialization.
 """
 
 from __future__ import annotations
@@ -27,7 +31,8 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node
+from launch_ros.actions import LifecycleNode, LoadComposableNodes, Node
+from launch_ros.descriptions import ComposableLifecycleNode
 from launch_ros.parameter_descriptions import ParameterValue
 
 if TYPE_CHECKING:
@@ -116,29 +121,60 @@ def nodes(context: LaunchContext) -> list[Node]:
     robot = LaunchConfiguration("params_file").perform(context)
     if robot:
         parameters.append(robot)
-    return [
-        Node(
+    remappings = remappings + [
+        ("map", LaunchConfiguration("map_topic")),
+        ("odom", LaunchConfiguration("odom_topic")),
+        ("cloud", LaunchConfiguration("cloud_topic")),
+        ("descriptions", "/object_describer/descriptions"),
+    ]
+    autostart = LaunchConfiguration("autostart")
+    container = LaunchConfiguration("container").perform(context)
+    if container:
+        world_model = LoadComposableNodes(
+            target_container=container,
+            composable_node_descriptions=[
+                ComposableLifecycleNode(
+                    package="canopy",
+                    plugin="canopy::WorldModelNode",
+                    name="canopy",
+                    namespace="",
+                    autostart=autostart,
+                    parameters=parameters,
+                    remappings=remappings,
+                    extra_arguments=[{"use_intra_process_comms": True}],
+                )
+            ],
+        )
+    else:
+        world_model = LifecycleNode(
             package="canopy",
             executable="world_model",
             name="canopy",
+            namespace="",
+            autostart=autostart,
             output="both",
             parameters=parameters,
-            remappings=remappings
-            + [
-                ("map", LaunchConfiguration("map_topic")),
-                ("odom", LaunchConfiguration("odom_topic")),
-                ("cloud", LaunchConfiguration("cloud_topic")),
-                ("descriptions", "/object_describer/descriptions"),
-            ],
-        ),
-        *detectors,
-        *decoders,
-    ]
+            remappings=remappings,
+        )
+    return [world_model, *detectors, *decoders]
 
 
 def generate_launch_description() -> LaunchDescription:
     return LaunchDescription(
         [
+            DeclareLaunchArgument(
+                "autostart",
+                default_value="true",
+                choices=["true", "false"],
+                description="Configure and activate canopy at start; false leaves it unconfigured "
+                "for a lifecycle manager or `ros2 lifecycle set /canopy configure`.",
+            ),
+            DeclareLaunchArgument(
+                "container",
+                default_value="",
+                description="A running component container to load canopy into, with "
+                "intra-process communication on; empty runs it in a process of its own.",
+            ),
             DeclareLaunchArgument(
                 "world_dir",
                 default_value="",

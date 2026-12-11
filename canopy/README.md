@@ -87,7 +87,13 @@ Along the way:
 - A query embedding scores by cosine (`search.embedding_*`); the better of the two counts.
 - A stale object scores half. A query of only words such as "all the objects" lists everything.
 
-## Node: `canopy` (executable `world_model`)
+## Node: `canopy` (executable `world_model`, component `canopy::WorldModelNode`)
+
+A lifecycle node. Configure resumes the world saved in `world_dir` and creates the publishers
+and services; activate subscribes and starts fusing, publishing and saving; deactivate stops
+that again, and the services then answer that canopy is not active; cleanup saves and lets go
+of the topics, keeping the world in memory for the next configure. The launch file configures
+and activates it unless `autostart:=false`.
 
 | | Name | Type |
 |---|---|---|
@@ -152,6 +158,9 @@ ros2 launch canopy world_model.launch.py world_dir:=/data/worlds/home rviz:=true
   the camera.
 - `detector:=true` starts canopy_perception's detector per camera, against the host model server
   in `servers/` (start that first). In a simulator, `mock_detector` can publish the same masks.
+- `container:=<name>` loads canopy into that running component container, with intra-process
+  communication, so sources composed beside it hand over their messages without serialization.
+  `autostart:=false` leaves it unconfigured for a lifecycle manager.
 - `params_file`: the robot's own values over `config/canopy.yaml`, such as its footprint radius,
   walking and turning speeds, and how long to wait for the detector.
 - The robot needs a latched `/map`, TF from `map` to its base and cameras, and something to walk

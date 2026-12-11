@@ -36,6 +36,8 @@
 #include <nav_msgs/msg/path.hpp>
 #include <optional>
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp_lifecycle/lifecycle_node.hpp>
+#include <rclcpp_lifecycle/lifecycle_publisher.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
@@ -70,12 +72,12 @@
 namespace canopy
 {
 
-class WorldModelNode : public rclcpp::Node
+class WorldModelNode : public rclcpp_lifecycle::LifecycleNode
 {
 public:
     /**
-     * @brief Declares the parameters, takes the world saved in world_dir if there is one, and
-     *        starts the subscriptions, services and timers.
+     * @brief Declares the parameters. The world, publishers and services come with configure;
+     *        the subscriptions and timers with activate.
      * @param options The node's options.
      * @throws std::invalid_argument When a parameter holds a value the node cannot use.
      */
@@ -89,6 +91,22 @@ public:
     WorldModelNode(WorldModelNode&&)                 = delete;
     WorldModelNode& operator=(WorldModelNode&&)      = delete;
 
+    using CallbackReturn =
+        rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
+
+    /// Resumes the world saved in world_dir the first time, and creates the publishers, the
+    /// services and each camera's feed.
+    CallbackReturn on_configure(const rclcpp_lifecycle::State& previous) override;
+    /// Subscribes and starts fusing, publishing and the autosave.
+    CallbackReturn on_activate(const rclcpp_lifecycle::State& previous) override;
+    /// Unsubscribes and stops the timers; the services answer that canopy is not active.
+    CallbackReturn on_deactivate(const rclcpp_lifecycle::State& previous) override;
+    /// Saves the world and releases the publishers, services and feeds; the world stays in
+    /// memory for the next configure.
+    CallbackReturn on_cleanup(const rclcpp_lifecycle::State& previous) override;
+    /// Saves the world and releases everything.
+    CallbackReturn on_shutdown(const rclcpp_lifecycle::State& previous) override;
+
 private:
     /**
      * @brief Declares every parameter and reads it into the models and settings.
@@ -98,12 +116,22 @@ private:
     /// Loads the world saved in world_dir, if any, to apply once the map arrives; a world that
     /// cannot be read is set aside rather than saved over.
     void resumeSavedWorld();
+    /// Creates a feed and its still-image publisher for each camera in camera_specs_.
+    void createCameraFeeds();
     /// Creates the subscriptions, each camera's topics among them.
     void subscribe();
+    /// Drops every subscription: nothing arrives while canopy is not active.
+    void unsubscribe();
     /// Creates the publishers and the services.
     void advertise();
-    /// Starts the periodic work: integrating, publishing, describing and the autosave.
+    /// Starts the periodic work: integrating, publishing, describing, timing and the autosave.
     void startTimers();
+    void stopTimers();
+    /// Releases the timers, subscriptions, publishers, services and camera feeds.
+    void release();
+    /// Saves the world when it changed since the last save, and logs a failure.
+    void               saveIfDirty();
+    [[nodiscard]] bool active() const;
 
     /// A frame given to the detector, kept with its depth and poses until its masks come back.
     struct Keyframe
@@ -123,6 +151,7 @@ private:
         CameraFeed(std::string feed_name, bool credits_coverage, double history_s);
 
         std::string                     name;
+        std::string                     prefix;  // Its topics' prefix, camera.<name>.prefix.
         bool                            coverage = true;  // Its depth credits camera coverage.
         std::optional<Intrinsics>       intrinsics;
         std::optional<CameraModel>      model;  // Its mount, once TF has it.
@@ -136,7 +165,7 @@ private:
         rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr        info_sub;
         rclcpp::Subscription<canopy_msgs::msg::InstanceMaskArray>::SharedPtr masks_sub;
         // Its keyframes, for a detector too slow to spend on the other frames.
-        rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr still_pub;
+        rclcpp_lifecycle::LifecyclePublisher<sensor_msgs::msg::Image>::SharedPtr still_pub;
         // Colour frames waiting for their transforms before the keyframe rules judge them.
         std::deque<sensor_msgs::msg::Image::ConstSharedPtr> pending_color;
         // Keyframes given to the detector whose masks have not come back, oldest first.
@@ -289,21 +318,31 @@ private:
     double       settle_s_          = 1.0;
     double       still_view_rad_    = 0.05;
     KeyframeRule keyframe_rule_;
-    std::size_t  keyframe_max_         = 80;
-    double       keyframe_max_age_s_   = 180.0;
-    double       tf_wait_s_            = 0.2;
-    double       resegment_period_s_   = 5.0;
-    double       autosave_period_s_    = 60.0;
-    double       integrate_period_s_   = 0.05;
-    double       publish_period_s_     = 1.0;
-    double       describe_period_s_    = 2.0;
-    double       timing_period_s_      = 10.0;  ///< 0: ~/timing is not published.
-    bool         describe_             = false;
-    int          describe_min_crop_    = 32;
-    int          describe_room_views_  = 3;
-    int          describe_view_max_px_ = 512;  ///< Longest side of a stored room view, px.
-    bool         structure_enabled_    = true;
-    double       structure_dilate_     = 0.30;
+    std::size_t  keyframe_max_       = 80;
+    double       keyframe_max_age_s_ = 180.0;
+    double       tf_wait_s_          = 0.2;
+    double       resegment_period_s_ = 5.0;
+    double       autosave_period_s_  = 60.0;
+    double       integrate_period_s_ = 0.05;
+    double       publish_period_s_   = 1.0;
+    double       describe_period_s_  = 2.0;
+    double       timing_period_s_    = 10.0;  ///< 0: ~/timing is not published.
+    /// One camera as the parameters name it: camera.<name>.prefix and camera.<name>.coverage.
+    struct CameraSpec
+    {
+        std::string name;
+        std::string prefix;
+        bool        coverage = true;
+    };
+    std::vector<CameraSpec> camera_specs_;
+    std::string             keepout_topic_;  // planning.keepout_mask_topic; empty: no mask.
+    bool   resumed_             = false;  // The saved world is loaded once, at the first configure.
+    bool   describe_            = false;
+    int    describe_min_crop_   = 32;
+    int    describe_room_views_ = 3;
+    int    describe_view_max_px_ = 512;  ///< Longest side of a stored room view, px.
+    bool   structure_enabled_    = true;
+    double structure_dilate_     = 0.30;
 
     SearchParams search_;  // How find_objects, object_history and get_approach_pose score a query.
 
@@ -405,15 +444,17 @@ private:
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
     rclcpp::Subscription<canopy_msgs::msg::Description>::SharedPtr description_sub_;
 
-    rclcpp::Publisher<canopy_msgs::msg::RoomArray>::SharedPtr           rooms_pub_;
-    rclcpp::Publisher<canopy_msgs::msg::WorldObjectArray>::SharedPtr    objects_pub_;
-    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr          coverage_pub_;
-    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr          walls_pub_;
-    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr          floor_plan_pub_;
-    rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr                   trail_pub_;
-    rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr  markers_pub_;
-    rclcpp::Publisher<canopy_msgs::msg::DescribeRequest>::SharedPtr     describe_pub_;
-    rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr timing_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::RoomArray>::SharedPtr rooms_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::WorldObjectArray>::SharedPtr objects_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::OccupancyGrid>::SharedPtr coverage_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::OccupancyGrid>::SharedPtr walls_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::OccupancyGrid>::SharedPtr floor_plan_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr          trail_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<visualization_msgs::msg::MarkerArray>::SharedPtr
+        markers_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::DescribeRequest>::SharedPtr describe_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
+        timing_pub_;
 
     rclcpp::Service<canopy_msgs::srv::NextViewpoint>::SharedPtr   next_viewpoint_srv_;
     rclcpp::Service<canopy_msgs::srv::ReportViewpoint>::SharedPtr report_viewpoint_srv_;

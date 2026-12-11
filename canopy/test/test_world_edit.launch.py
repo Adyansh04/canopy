@@ -19,7 +19,7 @@ import pytest
 import rclpy
 import yaml
 from launch import LaunchDescription
-from launch_ros.actions import Node
+from launch_ros.actions import LifecycleNode
 from nav_msgs.msg import OccupancyGrid
 from rclpy.node import Node as RclpyNode
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
@@ -46,10 +46,12 @@ LATCHED = QoSProfile(
 
 @pytest.mark.launch_test
 def generate_test_description():
-    world_model = Node(
+    world_model = LifecycleNode(
         package="canopy",
         executable="world_model",
         name="canopy",
+        namespace="",
+        autostart=True,
         output="screen",
         parameters=[
             os.path.join(PACKAGE, "config", "canopy.yaml"),

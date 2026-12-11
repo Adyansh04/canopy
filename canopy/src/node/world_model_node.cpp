@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <lifecycle_msgs/msg/state.hpp>
+#include <rclcpp_components/register_node_macro.hpp>
 #include <stdexcept>
 #include <utility>
 
@@ -31,6 +33,19 @@ rclcpp::QoS latchedQos() { return rclcpp::QoS(rclcpp::KeepLast(1)).reliable().tr
 template <typename Response, typename Work>
 void WorldModelNode::serve(const char* name, Response& response, Work&& work)
 {
+    if (!active())
+    {
+        if constexpr (requires { Response::STATUS_UNAVAILABLE; })
+        {
+            response.status = Response::STATUS_UNAVAILABLE;
+        }
+        if constexpr (requires { response.message; })
+        {
+            response.message =
+                std::string(name) + ": canopy is not active (" + get_current_state().label() + ")";
+        }
+        return;
+    }
     try
     {
         std::forward<Work>(work)();
@@ -60,17 +75,87 @@ void WorldModelNode::guard(const char* name, Work&& work)
 }
 
 WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
-  : rclcpp::Node("canopy", options)
+  : rclcpp_lifecycle::LifecycleNode("canopy", options)
   , frame_history_s_(declare_parameter<double>("frame_history_s", 12.0))
   // A mask of the oldest frame kept still needs that frame's pose: tf2 keeps 10 s by default.
   , tf_buffer_(get_clock(), tf2::durationFromSec(std::max(10.0, frame_history_s_ + 1.0)))
   , tf_listener_(tf_buffer_)
 {
     declareParameters();
-    resumeSavedWorld();
+}
+
+WorldModelNode::CallbackReturn
+WorldModelNode::on_configure(const rclcpp_lifecycle::State& /*previous*/)
+{
+    try
+    {
+        if (!resumed_)
+        {
+            resumeSavedWorld();
+            resumed_ = true;
+        }
+        createCameraFeeds();
+        advertise();
+    }
+    catch (const std::exception& exception)
+    {
+        RCLCPP_ERROR(get_logger(), "configure failed: %s", exception.what());
+        release();
+        return CallbackReturn::FAILURE;
+    }
+    return CallbackReturn::SUCCESS;
+}
+
+WorldModelNode::CallbackReturn WorldModelNode::on_activate(const rclcpp_lifecycle::State& previous)
+{
+    // Publishers first, so nothing the timers publish is dropped.
+    LifecycleNode::on_activate(previous);
     subscribe();
-    advertise();
     startTimers();
+    return CallbackReturn::SUCCESS;
+}
+
+WorldModelNode::CallbackReturn WorldModelNode::on_deactivate(const rclcpp_lifecycle::State& previous)
+{
+    stopTimers();
+    unsubscribe();
+    LifecycleNode::on_deactivate(previous);
+    return CallbackReturn::SUCCESS;
+}
+
+WorldModelNode::CallbackReturn
+WorldModelNode::on_cleanup(const rclcpp_lifecycle::State& /*previous*/)
+{
+    saveIfDirty();
+    release();
+    return CallbackReturn::SUCCESS;
+}
+
+WorldModelNode::CallbackReturn
+WorldModelNode::on_shutdown(const rclcpp_lifecycle::State& /*previous*/)
+{
+    saveIfDirty();
+    release();
+    return CallbackReturn::SUCCESS;
+}
+
+bool WorldModelNode::active() const
+{
+    return get_current_state().id() == lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE;
+}
+
+void WorldModelNode::createCameraFeeds()
+{
+    const double history_s = frame_history_s_;
+    for (const CameraSpec& spec : camera_specs_)
+    {
+        CameraFeed& camera = cameras_.emplace_back(spec.name, spec.coverage, history_s);
+        camera.prefix      = spec.prefix;
+        // Reliable and deep: a keyframe dropped is a view never segmented.
+        camera.still_pub = create_publisher<sensor_msgs::msg::Image>(
+            "~/" + spec.name + "/still_image",
+            rclcpp::QoS(rclcpp::KeepLast(keyframe_max_)).reliable());
+    }
 }
 
 void WorldModelNode::subscribe()
@@ -81,13 +166,10 @@ void WorldModelNode::subscribe()
         [this](const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& map) {
             guard("map", [&] { onMap(map); });
         });
-    // A site's boundary and keep-out zones as Nav2's keepout filter reads them: exploration and
-    // the camera pass then plan only where the robot may go. Empty: off.
-    const auto keepout_topic = declare_parameter<std::string>("planning.keepout_mask_topic", "");
-    if (!keepout_topic.empty())
+    if (!keepout_topic_.empty())
     {
         keepout_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
-            keepout_topic,
+            keepout_topic_,
             latchedQos(),
             [this](const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& mask) {
                 guard("keep-out mask", [&] {
@@ -96,18 +178,10 @@ void WorldModelNode::subscribe()
                 });
             });
     }
-    const double history_s = frame_history_s_;
-    for (const std::string& name : declare_parameter<std::vector<std::string>>(
-             "cameras",
-             std::vector<std::string>{ "camera" }))
+    for (CameraFeed& camera : cameras_)
     {
-        const auto prefix =
-            declare_parameter<std::string>("camera." + name + ".prefix", name + "/");
-        CameraFeed& camera = cameras_.emplace_back(
-            name,
-            declare_parameter<bool>("camera." + name + ".coverage", true),
-            history_s);
-        camera.depth_sub = create_subscription<sensor_msgs::msg::Image>(
+        const std::string& prefix = camera.prefix;
+        camera.depth_sub          = create_subscription<sensor_msgs::msg::Image>(
             prefix + "depth/image_raw",
             sensorQos(),
             [this, &camera](sensor_msgs::msg::Image::ConstSharedPtr depth) {
@@ -119,10 +193,6 @@ void WorldModelNode::subscribe()
             [&camera](sensor_msgs::msg::Image::ConstSharedPtr color) {
                 onColor(camera, std::move(color));
             });
-        // Reliable and deep: a keyframe dropped is a view never segmented.
-        camera.still_pub = create_publisher<sensor_msgs::msg::Image>(
-            "~/" + name + "/still_image",
-            rclcpp::QoS(rclcpp::KeepLast(keyframe_max_)).reliable());
         camera.info_sub = create_subscription<sensor_msgs::msg::CameraInfo>(
             prefix + "depth/camera_info",
             sensorQos(),
@@ -284,17 +354,69 @@ void WorldModelNode::startTimers()
     }
 }
 
-WorldModelNode::~WorldModelNode()
+void WorldModelNode::unsubscribe()
 {
-    if (!world_dir_.empty() && dirty_)
+    map_sub_.reset();
+    keepout_sub_.reset();
+    odometry_sub_.reset();
+    cloud_sub_.reset();
+    description_sub_.reset();
+    for (CameraFeed& camera : cameras_)
     {
-        const std::string failure = saveNow();
-        if (!failure.empty())
-        {
-            RCLCPP_WARN(get_logger(), "mapping since the last save is lost: %s", failure.c_str());
-        }
+        camera.depth_sub.reset();
+        camera.color_sub.reset();
+        camera.info_sub.reset();
+        camera.masks_sub.reset();
     }
 }
+
+void WorldModelNode::stopTimers()
+{
+    integrate_timer_.reset();
+    publish_timer_.reset();
+    describe_timer_.reset();
+    autosave_timer_.reset();
+    timing_timer_.reset();
+}
+
+void WorldModelNode::release()
+{
+    stopTimers();
+    unsubscribe();
+    cameras_.clear();
+    rooms_pub_.reset();
+    objects_pub_.reset();
+    coverage_pub_.reset();
+    walls_pub_.reset();
+    floor_plan_pub_.reset();
+    trail_pub_.reset();
+    markers_pub_.reset();
+    describe_pub_.reset();
+    timing_pub_.reset();
+    next_viewpoint_srv_.reset();
+    report_viewpoint_srv_.reset();
+    find_objects_srv_.reset();
+    approach_srv_.reset();
+    history_srv_.reset();
+    save_srv_.reset();
+    reload_srv_.reset();
+    clean_up_srv_.reset();
+}
+
+void WorldModelNode::saveIfDirty()
+{
+    if (world_dir_.empty() || !dirty_)
+    {
+        return;
+    }
+    const std::string failure = saveNow();
+    if (!failure.empty())
+    {
+        RCLCPP_WARN(get_logger(), "mapping since the last save is lost: %s", failure.c_str());
+    }
+}
+
+WorldModelNode::~WorldModelNode() { saveIfDirty(); }
 
 void WorldModelNode::onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& map)
 {
@@ -354,3 +476,5 @@ void WorldModelNode::updatePlanCells()
 }
 
 }  // namespace canopy
+
+RCLCPP_COMPONENTS_REGISTER_NODE(canopy::WorldModelNode)

@@ -9,9 +9,12 @@ find_package(canopy_msgs REQUIRED)
 find_package(canopy_perception REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(lifecycle_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
 find_package(rclcpp REQUIRED)
+find_package(rclcpp_components REQUIRED)
+find_package(rclcpp_lifecycle REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(tf2 REQUIRED)
@@ -87,11 +90,14 @@ target_link_libraries(canopy_node PUBLIC
   canopy_perception::canopy_perception_core
   opencv_imgcodecs
   rclcpp::rclcpp
+  rclcpp_components::component
+  rclcpp_lifecycle::rclcpp_lifecycle
   tf2_ros::tf2_ros
   tf2_eigen::tf2_eigen
   ${canopy_msgs_TARGETS}
   ${diagnostic_msgs_TARGETS}
   ${geometry_msgs_TARGETS}
+  ${lifecycle_msgs_TARGETS}
   ${nav_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
   ${std_srvs_TARGETS}
@@ -108,6 +114,9 @@ if(CANOPY_TRACING)
   target_compile_definitions(canopy_node PUBLIC CANOPY_TRACING)
   target_link_libraries(canopy_node PUBLIC PkgConfig::LTTNG_UST)
 endif()
+
+# Loadable into a component container, beside the sources it reads, as well as run on its own.
+rclcpp_components_register_nodes(canopy_node "canopy::WorldModelNode")
 
 add_executable(world_model src/node/world_model_main.cpp)
 canopy_target_defaults(world_model)
@@ -226,6 +235,8 @@ if(BUILD_TESTING)
   # A world edited by hand, taken by a running node: no simulator, the map comes from the test.
   find_package(launch_testing_ament_cmake REQUIRED)
   add_launch_test(test/test_world_edit.launch.py TARGET test_world_edit TIMEOUT 120)
+  # Configure, activate, deactivate and cleanup through the lifecycle services; no simulator.
+  add_launch_test(test/test_lifecycle.launch.py TARGET test_lifecycle TIMEOUT 120)
 
   canopy_add_lint_tests()
 endif()
