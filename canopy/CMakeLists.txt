@@ -69,6 +69,7 @@ add_library(canopy_core
   src/store/world_render.cpp
   src/store/world_save.cpp
   src/store/world_store.cpp
+  src/store/world_times.cpp
   src/world/world_snapshot.cpp
 )
 canopy_target_defaults(canopy_core)

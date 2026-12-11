@@ -142,7 +142,7 @@ queries wait for fusion.
 | Pub | `~/timing` | `diagnostic_msgs/DiagnosticArray` every `timing_period_s` (10 s): count, mean, p50, p90, p99 and maximum of the depth, mask, cloud, observations, state and plan work since the last |
 | Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: that camera's keyframes, one per view from a still base and camera (`keyframe.*`), while a detector with `still_frames` reads them; each is kept with its depth and poses until its masks come back, so a slow detector's masks still land |
 | Srv | `~/next_viewpoint`, `~/report_viewpoint` | the exploration loop |
-| Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them |
+| Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them; `searched_coverage` counts what the camera saw within `coverage.max_age_s` |
 | Srv | `~/object_history` | `canopy_msgs/ObjectHistory`: what happened to the objects a query names, oldest first: when each appeared, moved, went missing (looked at and not found), was seen again, removed or merged, and the object it may have become after a move |
 | Srv | `~/save` | `std_srvs/Trigger`: writes the world to `world_dir` (it also saves every minute), unless someone else changed it on disk since |
 | Srv | `~/reload` | `std_srvs/Trigger`: takes the world in `world_dir` as it is on disk now, e.g. after the map editor |
@@ -166,12 +166,16 @@ queries wait for fusion.
 | `map.pgm`, `map.yaml` | The floor plan, as `map_saver` writes it: SLAM's map with every room closed and furniture solid. |
 | `semantic_map.png` | That plan with rooms tinted and named, and every object's box and label. |
 | `world.yaml` | Rooms and objects in plain text: ids, names, types, boxes, what rests on what, and the newest `max_events` of what happened to them. |
-| `objects.bin`, `coverage.bin`, `crops/` | Object voxels, what the camera has seen with the map SLAM made, and each object's best view. |
+| `objects.bin`, `coverage.bin`, `crops/` | Object voxels, what the camera has seen with the map SLAM made and when, and each object's best view. |
 | `wall_hits.png` | The LiDAR's returns at wall height, to rebuild the floor plan offline. |
 
 A later run with the same `world_dir` on the same map picks all of it up and carries on. What an
 operator fixed with the [map editor](../editor) stays fixed: their labels, boxes and room types
 win over later votes, the room typer and the describer.
+
+Saved times go on in the loading run's clock. A simulation's clock starts again with each run, so
+the saved stamps move back by the wall-clock time since the save (`world.yaml`'s `saved`): beliefs
+then decay over that time, and an object moved between runs keeps its id.
 
 `objects.bin` and `coverage.bin` start with the magic `CNPY`. A world saved in the retired
 `G1WM` format is refused with a message; `scripts/upgrade_world.py <world_dir>` rewrites it

@@ -40,6 +40,7 @@ CoverageParams coverageParams(rclcpp_lifecycle::LifecycleNode& node)
     declareInto(node, "coverage.max_range", coverage.max_range);
     declareInto(node, "coverage.well_seen", coverage.well_seen);
     declareInto(node, "coverage.face_redraw_reach", coverage.face_redraw_reach);
+    declareInto(node, "coverage.max_age_s", coverage.max_age_s);
     declareInto(node, "coverage.pixel_stride", coverage.pixel_stride);
     declareInto(node, "coverage.floor_incidence_limit", coverage.floor_incidence_limit);
     declareInto(node, "coverage.face_incidence_limit", coverage.face_incidence_limit);

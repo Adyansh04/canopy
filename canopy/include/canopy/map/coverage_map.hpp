@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <opencv2/core.hpp>
 #include <optional>
@@ -58,6 +59,9 @@ struct CoverageParams
     double surface_incidence_limit = 1.48;
     double well_seen               = 0.35;  ///< Quality at which a target counts as seen.
     int    pixel_stride            = 4;     ///< Every n-th pixel in each direction is sampled.
+    /// Seen longer ago than this, a target counts as unseen again to a search that asks, s; 0
+    /// never ages.
+    double max_age_s = 86400.0;
 };
 
 /// Pinhole intrinsics of the depth image, in pixels.
@@ -161,11 +165,12 @@ public:
      * @param depth           The frame, in metres.
      * @param intrinsics      Its pinhole model.
      * @param map_from_camera Pose of the optical frame (z forward, x right, y down) in the map.
+     * @param stamp_s         When the frame was taken, s: what it sees well is seen as of then.
      * @return Targets whose quality improved.
      */
     std::size_t integrate(
         const DepthImage& depth, const Intrinsics& intrinsics,
-        const Eigen::Isometry3d& map_from_camera);
+        const Eigen::Isometry3d& map_from_camera, double stamp_s = 0.0);
 
     /**
      * @brief The quality of one view of a target; the measure prediction and measurement share.
@@ -282,8 +287,25 @@ public:
      * Targets written off unseen are left out of the floor, face and surface counts, which are
      * therefore of what can be seen. `unobservable` counts every target written off, seen after
      * all or not.
+     *
+     * @param now_s With `max_age_s` set, targets last seen well more than that before @p now_s
+     *              count as unseen; NaN (the default) counts every well-seen target.
      */
-    [[nodiscard]] std::vector<CoverageTally> tally(const cv::Mat& labels, int count) const;
+    [[nodiscard]] std::vector<CoverageTally> tally(
+        const cv::Mat& labels, int count,
+        double now_s = std::numeric_limits<double>::quiet_NaN()) const;
+
+    /// When the target at @p index was last seen well, s; minus infinity if never.
+    [[nodiscard]] double seenAt(int index) const
+    {
+        return origin_s_ + seen_at_[static_cast<std::size_t>(index)];
+    }
+
+    /// When the surface at @p index was last seen well, s; minus infinity if never.
+    [[nodiscard]] double surfaceSeenAt(int index) const
+    {
+        return origin_s_ + surface_seen_at_[static_cast<std::size_t>(index)];
+    }
 
     /// The room label a target counts for: its cell's, or for a face the cell's it faces, since
     /// faces sit in occupied cells outside every room. Surfaces take @p index minus cellCount().
@@ -351,11 +373,31 @@ public:
         const std::vector<std::uint8_t>& quality, const std::vector<std::uint8_t>& surface_quality,
         const std::vector<std::uint8_t>& flags);
 
+    /// When each target and surface was last seen well, as offsets from seenOrigin(), s, for
+    /// persistence.
+    [[nodiscard]] std::array<const std::vector<float>*, 2> seenLayers() const
+    {
+        return { &seen_at_, &surface_seen_at_ };
+    }
+    [[nodiscard]] double seenOrigin() const { return origin_s_; }
+
+    /**
+     * @brief Restores when targets were last seen, after restoreLayers().
+     * @details Empty layers, from a world saved without them, have every well-seen target seen at
+     * @p origin_s.
+     * @return False on a size mismatch.
+     */
+    bool restoreSeen(
+        double origin_s, const std::vector<float>& seen_at,
+        const std::vector<float>& surface_seen_at);
+
 private:
     static constexpr std::uint8_t kUnobservableFlag        = 0x01U;
     static constexpr int          kAttemptShift            = 1;  ///< 3 bits: 0x0E.
     static constexpr std::uint8_t kSurfaceUnobservableFlag = 0x10U;
     static constexpr int          kSurfaceAttemptShift     = 5;  ///< 3 bits: 0xE0.
+
+    static constexpr float kNeverSeen = -std::numeric_limits<float>::infinity();
 
     int  bumpAttempts(int index, int shift);
     void note(CoverageJournal::Mark mark, int index)
@@ -378,7 +420,7 @@ private:
     };
 
     void rebuildRays(const Intrinsics& intrinsics);
-    void credit(std::size_t index, float quality);
+    void credit(std::size_t index, float quality, float seen_at);
     void rebuildNearestFaces();
     /// The face a wall sample belongs to: the nearest one that faces the camera, or -1.
     [[nodiscard]] int faceFacing(
@@ -388,10 +430,16 @@ private:
     GridGeometry   geometry_;
     cv::Mat        cells_;
 
-    std::vector<std::uint8_t>      kind_;
-    std::vector<std::uint8_t>      quality_;
-    std::vector<std::uint8_t>      surface_quality_;
-    std::vector<std::uint8_t>      flags_;
+    std::vector<std::uint8_t> kind_;
+    std::vector<std::uint8_t> quality_;
+    std::vector<std::uint8_t> surface_quality_;
+    std::vector<std::uint8_t> flags_;
+    // When each target and surface was last seen well, s after origin_s_; float keeps the
+    // layers small, and a session's offsets stay well within its precision.
+    std::vector<float>             seen_at_;
+    std::vector<float>             surface_seen_at_;
+    double                         origin_s_   = 0.0;
+    bool                           origin_set_ = false;  // Set by the first frame or a restore.
     std::vector<std::uint8_t>      planned_;  // From the last plan, for display; empty before one.
     std::uint64_t                  revision_ = 0;
     std::uint64_t                  version_  = 0;

@@ -117,6 +117,9 @@
       # A face SLAM redraws this near an old one facing the same way keeps its credit, m: loop
       # closures move walls a cell or two, and without it the credit stays on the old cells.
       face_redraw_reach: 0.1
+      # Seen longer ago than this (s), a target counts as unsearched to find_objects again: a
+      # "not in the kitchen" from a day-old look is no answer. Exploration's goals do not age.
+      max_age_s: 86400.0
 
     # A keep-out mask (nav_msgs/OccupancyGrid, latched, cells at 100 kept out), such as a site's
     # boundary laid for Nav2's keepout filter: frontiers, the camera pass's viewpoints and the

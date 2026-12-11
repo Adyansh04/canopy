@@ -65,9 +65,11 @@ void WorldModelNode::onFindObjects(
     response->found = !matches.empty() && matches.front().score >= search_.found_score;
 
     // What share of the searched rooms the camera has seen: a "no" is only as good as this.
+    // What was seen longer ago than coverage.max_age_s may have changed: it counts as unsearched.
     const std::vector<CoverageTally> tallies = snapshot->coverage->tally(
         snapshot->rooms->labels(),
-        static_cast<int>(snapshot->rooms->rooms().size()));
+        static_cast<int>(snapshot->rooms->rooms().size()),
+        now().seconds());
     const Room* in_room = request->room.empty() ? nullptr : snapshot->rooms->byText(request->room);
     double      seen    = 0.0;
     double      total   = 0.0;
@@ -357,7 +359,7 @@ canopy_msgs::msg::ObjectEvent
 WorldModelNode::eventMessage(const ObjectEvent& event, const RoomModel& rooms)
 {
     canopy_msgs::msg::ObjectEvent out;
-    out.stamp      = rclcpp::Time(static_cast<std::int64_t>(event.stamp * 1e9));
+    out.stamp      = detail::stampOf(event.stamp);
     out.id         = objectId(event.id);
     out.label      = event.label;
     out.kind       = std::string(kindName(event.kind));

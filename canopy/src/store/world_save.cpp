@@ -8,6 +8,7 @@
 #include <charconv>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 
 #include "canopy/objects/object_search.hpp"
@@ -98,6 +99,10 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
     yaml << YAML::Key << "next_room" << YAML::Value << world.next_room;
     yaml << YAML::Key << "next_object" << YAML::Value << world.next_object;
     yaml << YAML::Key << "voxel" << YAML::Value << world.voxel;
+    yaml << YAML::Key << "saved" << YAML::Value << YAML::Flow << YAML::BeginMap;
+    yaml << YAML::Key << "stamp" << YAML::Value << world.saved_stamp_s;
+    yaml << YAML::Key << "wall" << YAML::Value << world.saved_wall_s;
+    yaml << YAML::EndMap;
     yaml << YAML::Key << "rooms" << YAML::Value << YAML::BeginSeq;
     for (const RoomRecord& room : world.rooms)
     {
@@ -226,6 +231,16 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
             return "coverage layers differ in size";
         }
         putLayer(coverage, *layer);
+    }
+    put(coverage, world.seen_origin_s);
+    const std::vector<float> never(world.cells.size(), -std::numeric_limits<float>::infinity());
+    for (const auto* layer : { &world.seen_at, &world.surface_seen_at })
+    {
+        if (!layer->empty() && layer->size() != world.cells.size())
+        {
+            return "coverage layers differ in size";
+        }
+        putLayer(coverage, layer->empty() ? never : *layer);
     }
 
     // world.yaml last: it names the objects, so a save cut short leaves the old names over new

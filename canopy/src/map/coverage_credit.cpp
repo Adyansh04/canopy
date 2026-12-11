@@ -74,11 +74,15 @@ void CoverageMap::rebuildRays(const Intrinsics& intrinsics)
     rays_stride_ = stride;
 }
 
-void CoverageMap::credit(std::size_t index, float quality)
+void CoverageMap::credit(std::size_t index, float quality, float seen_at)
 {
     const auto scaled =
         static_cast<std::uint8_t>(std::lround(std::clamp(quality, 0.0F, 1.0F) * 255.0F));
     quality_[index] = std::max(quality_[index], scaled);
+    if (quality >= params_.well_seen)
+    {
+        seen_at_[index] = std::max(seen_at_[index], seen_at);
+    }
 }
 
 int CoverageMap::faceFacing(
@@ -120,7 +124,8 @@ int CoverageMap::faceFacing(
 }
 
 std::size_t CoverageMap::integrate(
-    const DepthImage& depth, const Intrinsics& intrinsics, const Eigen::Isometry3d& map_from_camera)
+    const DepthImage& depth, const Intrinsics& intrinsics, const Eigen::Isometry3d& map_from_camera,
+    double stamp_s)
 {
     ++version_;
     if (cells_.empty() || depth.data == nullptr || depth.width != intrinsics.width ||
@@ -133,6 +138,12 @@ std::size_t CoverageMap::integrate(
         rebuildRays(intrinsics);
     }
 
+    if (!origin_set_)
+    {
+        origin_s_   = stamp_s;
+        origin_set_ = true;
+    }
+    const auto            seen_at  = static_cast<float>(stamp_s - origin_s_);
     const Eigen::Matrix3d rotation = map_from_camera.linear();
     const Eigen::Vector3d origin   = map_from_camera.translation();
     std::size_t           improved = 0;
@@ -175,7 +186,7 @@ std::size_t CoverageMap::integrate(
             {
                 const std::uint8_t old = before(index, false);
                 const float quality = viewQuality(range, towards.z(), ray.edge, TargetKind::kFloor);
-                credit(index, quality);
+                credit(index, quality, seen_at);
                 improved += static_cast<std::size_t>(quality_[index] > old);
             }
             continue;
@@ -190,6 +201,10 @@ std::size_t CoverageMap::integrate(
             const auto scaled =
                 static_cast<std::uint8_t>(std::lround(std::clamp(quality, 0.0F, 1.0F) * 255.0F));
             surface_quality_[index] = std::max(surface_quality_[index], scaled);
+            if (quality >= params_.well_seen)
+            {
+                surface_seen_at_[index] = std::max(surface_seen_at_[index], seen_at);
+            }
             improved += static_cast<std::size_t>(surface_quality_[index] > old);
             continue;
         }
@@ -210,7 +225,7 @@ std::size_t CoverageMap::integrate(
         const double cos_incidence =
             std::max((towards.x() * normal[0]) + (towards.y() * normal[1]), towards.z());
         const std::uint8_t old = before(face_index, false);
-        credit(face_index, viewQuality(range, cos_incidence, ray.edge, TargetKind::kFace));
+        credit(face_index, viewQuality(range, cos_incidence, ray.edge, TargetKind::kFace), seen_at);
         improved += static_cast<std::size_t>(quality_[face_index] > old);
     }
     return improved;

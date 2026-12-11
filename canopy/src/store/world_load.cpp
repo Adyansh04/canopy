@@ -123,6 +123,11 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
                                          grid["width"].as<int>(),
                                          grid["height"].as<int>() };
         const GridGeometry& geometry = world.geometry;
+        if (const YAML::Node saved = yaml["saved"])
+        {
+            world.saved_stamp_s = saved["stamp"].as<double>(0.0);
+            world.saved_wall_s  = saved["wall"].as<double>(0.0);
+        }
         if (!std::isfinite(geometry.resolution) || geometry.resolution <= 0.0 ||
             !std::isfinite(geometry.origin_x) || !std::isfinite(geometry.origin_y) ||
             geometry.width <= 0 || geometry.height <= 0 ||
@@ -306,7 +311,7 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
     std::ifstream coverage(root / "coverage.bin", std::ios::binary);
     std::uint32_t cells = 0;
     if (!get(coverage, magic) || !get(coverage, version) || !get(coverage, cells) ||
-        magic != kMagic || (version != 1 && version != kCoverageVersion))
+        magic != kMagic || version < 1 || version > kCoverageVersion)
     {
         error = magic == kRetiredMagic ? std::string("coverage.bin") + kRetiredFormat :
                                          "coverage.bin is missing or not a world file";
@@ -330,6 +335,12 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
         }
         getLayer(coverage, world.structure_hits, cells);
         getLayer(coverage, world.band_clear, cells);
+    }
+    if (version >= 3)
+    {
+        get(coverage, world.seen_origin_s);
+        getLayer(coverage, world.seen_at, cells);
+        getLayer(coverage, world.surface_seen_at, cells);
     }
     if (!coverage)
     {

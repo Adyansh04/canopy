@@ -40,6 +40,8 @@ void CoverageMap::setMap(const cv::Mat& cells, const GridGeometry& geometry)
         old_normal       = remapLayer<cv::Vec2f>(normal_, from, geometry, cv::Vec2f(0.0F, 0.0F));
         quality_         = remapLayer<std::uint8_t>(quality_, from, geometry, 0);
         surface_quality_ = remapLayer<std::uint8_t>(surface_quality_, from, geometry, 0);
+        seen_at_         = remapLayer<float>(seen_at_, from, geometry, kNeverSeen);
+        surface_seen_at_ = remapLayer<float>(surface_seen_at_, from, geometry, kNeverSeen);
         flags_           = remapLayer<std::uint8_t>(flags_, from, geometry, 0);
         surface_at_.assign(count, -1);
         surface_height_.clear();
@@ -100,8 +102,9 @@ void CoverageMap::setMap(const cv::Mat& cells, const GridGeometry& geometry)
     // face beside it facing the same way, so a redraw does not send the camera back to faces it
     // has already seen.
     const int reach = std::max(1, geometry.cellsFor(params_.face_redraw_reach));
-    const std::vector<std::uint8_t> before = quality_;
-    const auto                      face   = static_cast<std::uint8_t>(TargetKind::kFace);
+    const std::vector<std::uint8_t> before      = quality_;
+    const std::vector<float>        before_seen = seen_at_;
+    const auto                      face        = static_cast<std::uint8_t>(TargetKind::kFace);
     // A cell that changed kind keeps nothing it earned as the other kind: floor seen from above
     // says nothing of the side of a box set down on it.
     const auto own_flags = static_cast<std::uint8_t>(kUnobservableFlag | (0x07U << kAttemptShift));
@@ -110,6 +113,7 @@ void CoverageMap::setMap(const cv::Mat& cells, const GridGeometry& geometry)
         if (kind_[index] != old_kind[index])
         {
             quality_[index] = 0;
+            seen_at_[index] = kNeverSeen;
             flags_[index] &= static_cast<std::uint8_t>(~own_flags);
         }
     }
@@ -135,6 +139,7 @@ void CoverageMap::setMap(const cv::Mat& cells, const GridGeometry& geometry)
                         old_normal[other].dot(normal_[index]) >= kSameFacing)
                     {
                         quality_[index] = std::max(quality_[index], before[other]);
+                        seen_at_[index] = std::max(seen_at_[index], before_seen[other]);
                     }
                 }
             }
@@ -195,6 +200,7 @@ void CoverageMap::setSurfaces(const std::vector<Surface>& surfaces)
                     if (rose)
                     {
                         surface_quality_[index] = 0;
+                        surface_seen_at_[index] = kNeverSeen;
                     }
                 }
             }
@@ -205,6 +211,7 @@ void CoverageMap::setSurfaces(const std::vector<Surface>& surfaces)
         if (surface_at_[index] < 0)
         {
             surface_quality_[index] = 0;
+            surface_seen_at_[index] = kNeverSeen;
         }
     }
 }
@@ -298,8 +305,12 @@ int CoverageMap::bumpAttempts(int index, int shift)
     return attempts;
 }
 
-std::vector<CoverageTally> CoverageMap::tally(const cv::Mat& labels, int count) const
+std::vector<CoverageTally> CoverageMap::tally(const cv::Mat& labels, int count, double now_s) const
 {
+    // Seen before this, a target is old news to a search.
+    const double               since = std::isfinite(now_s) && params_.max_age_s > 0.0 ?
+                                           now_s - params_.max_age_s :
+                                           -std::numeric_limits<double>::infinity();
     std::vector<CoverageTally> tallies(static_cast<std::size_t>(std::max(count, 0)) + 1);
     if (labels.empty() || labels.rows != geometry_.height || labels.cols != geometry_.width)
     {
@@ -313,7 +324,7 @@ std::vector<CoverageTally> CoverageMap::tally(const cv::Mat& labels, int count) 
             const int      owner = std::clamp(roomOf(index, labels), 0, count);
             CoverageTally& t     = tallies[static_cast<std::size_t>(owner)];
             // Shares are of what can be seen: a written-off target counts only if seen after all.
-            const bool seen = wellSeen(index);
+            const bool seen = wellSeen(index) && seenAt(index) >= since;
             if (seen || !unobservable(index))
             {
                 switch (kind(index))
@@ -330,7 +341,7 @@ std::vector<CoverageTally> CoverageMap::tally(const cv::Mat& labels, int count) 
                         break;
                 }
             }
-            const bool surface_seen = surfaceWellSeen(index);
+            const bool surface_seen = surfaceWellSeen(index) && surfaceSeenAt(index) >= since;
             if (surfaceAt(index) >= 0 && (surface_seen || !surfaceUnobservable(index)))
             {
                 ++t.surface;
@@ -399,6 +410,33 @@ bool CoverageMap::restoreLayers(
     quality_         = quality;
     surface_quality_ = surface_quality;
     flags_           = flags;
+    return true;
+}
+
+bool CoverageMap::restoreSeen(
+    double origin_s, const std::vector<float>& seen_at, const std::vector<float>& surface_seen_at)
+{
+    ++version_;
+    const std::size_t count = geometry_.cellCount();
+    if (seen_at.empty() && surface_seen_at.empty())
+    {
+        origin_s_   = origin_s;
+        origin_set_ = true;
+        for (std::size_t index = 0; index < count; ++index)
+        {
+            seen_at_[index]         = wellSeen(static_cast<int>(index)) ? 0.0F : kNeverSeen;
+            surface_seen_at_[index] = surfaceWellSeen(static_cast<int>(index)) ? 0.0F : kNeverSeen;
+        }
+        return true;
+    }
+    if (seen_at.size() != count || surface_seen_at.size() != count)
+    {
+        return false;
+    }
+    origin_s_        = origin_s;
+    origin_set_      = true;
+    seen_at_         = seen_at;
+    surface_seen_at_ = surface_seen_at;
     return true;
 }
 

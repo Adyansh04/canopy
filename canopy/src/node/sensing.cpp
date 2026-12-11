@@ -319,7 +319,7 @@ void WorldModelNode::integratePending()
                 ++depth_tally_.no_pose;
                 continue;
             }
-            if (coverage_.integrate(*view, *camera.intrinsics, *pose) > 0)
+            if (coverage_.integrate(*view, *camera.intrinsics, *pose, stamp) > 0)
             {
                 dirty_ = true;
             }
