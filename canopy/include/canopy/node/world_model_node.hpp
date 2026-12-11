@@ -20,6 +20,7 @@
 #include <canopy_msgs/msg/describe_request.hpp>
 #include <canopy_msgs/msg/description.hpp>
 #include <canopy_msgs/msg/instance_mask_array.hpp>
+#include <canopy_msgs/msg/object_event.hpp>
 #include <canopy_msgs/msg/room_array.hpp>
 #include <canopy_msgs/msg/world_object_array.hpp>
 #include <canopy_msgs/srv/find_objects.hpp>
@@ -247,6 +248,11 @@ private:
     void answer(const char* name, Response& response, Work&& work) const;
     /// Publishes a snapshot of the layers if one changed since the last; the fusing thread's.
     void publishSnapshot();
+    /// Publishes what a fusion step did to objects on ~/object_events, rooms as they are now.
+    void publishEvents(const std::vector<ObjectEvent>& events);
+    /// An event as a message, its room looked up in @p rooms.
+    [[nodiscard]] static canopy_msgs::msg::ObjectEvent
+    eventMessage(const ObjectEvent& event, const RoomModel& rooms);
     /// The latest snapshot, for any thread; nullptr while inactive.
     [[nodiscard]] std::shared_ptr<const WorldSnapshot> world() const
     {
@@ -344,6 +350,8 @@ private:
     [[nodiscard]] nav_msgs::msg::OccupancyGrid gridMessage(const cv::Mat& cells) const;
 
     [[nodiscard]] bool wasStill(double stamp) const;
+    /// Whether a frame taken while moving was steady enough to show absence and new candidates.
+    [[nodiscard]] bool wasSteady(double stamp) const;
     /// Whether the camera of @p frame held its view (TF in the map) over settle_s before @p stamp:
     /// a body tilting for a posture is still to the odometry but not to the camera.
     [[nodiscard]] bool viewStill(const std::string& frame, double stamp) const;
@@ -416,11 +424,13 @@ private:
     std::string  map_frame_  = "map";
     std::string  base_frame_ = "base_footprint";
     std::string  world_dir_;
-    bool         require_stillness_ = true;
-    double       still_linear_      = 0.05;
-    double       still_angular_     = 0.05;
-    double       settle_s_          = 1.0;
-    double       still_view_rad_    = 0.05;
+    bool         require_stillness_    = true;
+    double       moving_max_turn_rate_ = 0.3;   // rad/s, at every odometry sample of settle_s_.
+    double       moving_max_tf_age_s_  = 0.05;  // Nearest odometry sample to a moving frame, s.
+    double       still_linear_         = 0.05;
+    double       still_angular_        = 0.05;
+    double       settle_s_             = 1.0;
+    double       still_view_rad_       = 0.05;
     KeyframeRule keyframe_rule_;
     std::size_t  keyframe_max_       = 80;
     double       keyframe_max_age_s_ = 180.0;
@@ -568,7 +578,8 @@ private:
         markers_pub_;
     rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::DescribeRequest>::SharedPtr describe_pub_;
     rclcpp_lifecycle::LifecyclePublisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
-        timing_pub_;
+                                                                                   timing_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::ObjectEvent>::SharedPtr events_pub_;
 
     rclcpp::Service<canopy_msgs::srv::NextViewpoint>::SharedPtr   next_viewpoint_srv_;
     rclcpp::Service<canopy_msgs::srv::ReportViewpoint>::SharedPtr report_viewpoint_srv_;

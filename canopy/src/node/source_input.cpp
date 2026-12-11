@@ -66,12 +66,23 @@ void WorldModelNode::createSources()
 {
     SourceRegistry registry;
     registerBuiltinSources(registry);
+    std::vector<SensorReliability> reliabilities;
     for (std::size_t index = 0; index < source_names_.size(); ++index)
     {
         const std::string& name   = source_names_[index];
         const auto         source = static_cast<SourceId>(index);
         const Params       params = sourceParams(name);
         const auto         type   = params.require<std::string>("type");
+        // What its detections and absences are worth to the objects' beliefs, any type.
+        const SensorReliability reliability{ .p_miss  = params.get("p_miss", 0.1),
+                                             .p_false = params.get("p_false", 0.05) };
+        const bool              valid = reliability.p_miss >= 0.0 && reliability.p_miss < 1.0 &&
+                           reliability.p_false >= 0.0 && reliability.p_false < 1.0;
+        if (!valid)
+        {
+            throw ConfigError(std::format("source.{}: p_miss and p_false must be in [0, 1)", name));
+        }
+        reliabilities.push_back(reliability);
         if (type == "camera_masks")
         {
             // RealSense's topic names under the source's name unless set; remapped by a launch.
@@ -106,6 +117,7 @@ void WorldModelNode::createSources()
                 std::format("source.{} has keys a {} source does not read: {}", name, type, keys));
         }
     }
+    objects_.setReliabilities(std::move(reliabilities));
 }
 
 void WorldModelNode::drainSources()
@@ -144,6 +156,7 @@ void WorldModelNode::drainSources()
         static_cast<std::uint32_t>(batch_.observations().size()),
         static_cast<std::uint32_t>(fused.changed_ids.size()));
     dirty_ = true;
+    publishEvents(fused.events);
     for (const std::string& label : objects_.takeDropped())
     {
         RCLCPP_INFO(get_logger(), "dropped a '%s' nothing confirmed", label.c_str());

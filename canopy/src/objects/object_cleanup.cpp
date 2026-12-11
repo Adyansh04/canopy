@@ -165,7 +165,8 @@ int ObjectMap::mergeDuplicates()
                          .label  = gone.label(),
                          .at     = gone.box_centre,
                          .other  = (keep_a ? a : b).id,
-                         .detail = {} });
+                         .detail = {},
+                         .from   = std::nullopt });
             }
             mergeInto(keep_a ? a : b, keep_a ? b : a);
             objects_.erase(objects_.begin() + static_cast<std::ptrdiff_t>(keep_a ? j : i));

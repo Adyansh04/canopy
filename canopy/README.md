@@ -74,7 +74,17 @@ Along the way:
 - **Two sightings confirm an object.** Two cameras catching the same instant count once; until the
   second sighting the object is hidden, and the camera pass goes back to look again.
 - Parts of one object seen from different sides merge when they touch.
-- An object the camera should see but does not collects misses: stale, then removed.
+- Whether an object is still there is a belief, a persistence filter: detections raise it, a
+  view that sees through where it stood lowers it, and time wears it down by its label's mean
+  lifetime (`objects.existence.*`). Below `stale_below` the object is stale, below `remove_below`
+  removed.
+- A still view clears the voxels it sees more than `objects.miss_margin` past, so a box shrinks
+  where part of an object went. An object it occludes keeps its voxels and its belief.
+- An object found elsewhere after it went missing keeps its id when it has the same label (or
+  embedding) and is in the same room: a `moved` event records both places. Without the absence at
+  the old place, both stay, as two tables would.
+- A frame taken while the base moves only shows what is gone and seeds candidates; confirming an
+  object, its box, its crop and coverage need still frames (`moving.*`).
 - Furniture boxes snap to the outline the map shows under them, so an approach pose is computed
   from where the sofa really is. It stands square to a side, as near its middle as a short walk
   allows, and at a corner only when no side is clear (`approach.*` in `config/canopy.yaml`).
@@ -128,6 +138,7 @@ queries wait for fusion.
 | Pub | `~/trail` | `nav_msgs/Path` (latched): where the robot has walked |
 | Pub | `~/markers` | `visualization_msgs/MarkerArray` for RViz: rooms, doorways, objects, viewpoints, the cameras' view on the floor |
 | Pub | `~/describe_requests` | `canopy_msgs/DescribeRequest`, with `describe:=true` |
+| Pub | `~/object_events` | `canopy_msgs/ObjectEvent`, reliable, keep last 200: each change to an object as it is fused (appeared, moved with where from, missing, seen again, removed, merged) |
 | Pub | `~/timing` | `diagnostic_msgs/DiagnosticArray` every `timing_period_s` (10 s): count, mean, p50, p90, p99 and maximum of the depth, mask, cloud, observations, state and plan work since the last |
 | Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: that camera's keyframes, one per view from a still base and camera (`keyframe.*`), while a detector with `still_frames` reads them; each is kept with its depth and poses until its masks come back, so a slow detector's masks still land |
 | Srv | `~/next_viewpoint`, `~/report_viewpoint` | the exploration loop |

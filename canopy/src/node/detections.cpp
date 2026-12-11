@@ -135,6 +135,7 @@ void WorldModelNode::integrateMasks(
     sensor_msgs::msg::Image::ConstSharedPtr color;
     std::optional<Eigen::Isometry3d>        pose;
     std::optional<Eigen::Isometry3d>        base;
+    FrameMotion                             motion = FrameMotion::kStill;
     // A keyframe's masks use the depth and poses kept with it, however late they come back.
     const auto keyframe = std::ranges::find_if(camera.keyframes, [stamp](const Keyframe& kept) {
         return std::abs(kept.stamp_s - stamp) < 1e-4;
@@ -151,8 +152,13 @@ void WorldModelNode::integrateMasks(
     {
         if (!wasStill(stamp))
         {
-            ++mask_tally_.moving;
-            return;  // Masks cut from a frame taken mid-turn would land the objects out of place.
+            // Too loose in pose to place what it sees, it still shows what is gone and what is new.
+            if (!wasSteady(stamp))
+            {
+                ++mask_tally_.moving;
+                return;
+            }
+            motion = FrameMotion::kMoving;
         }
         depth = camera.depth_history.at(stamp);
         if (depth == nullptr)
@@ -211,6 +217,7 @@ void WorldModelNode::integrateMasks(
             continue;
         }
         observation->source = camera.source;
+        observation->motion = motion;
         observation->crop   = CropView{ .x            = inputs[slot].x,
                                         .y            = inputs[slot].y,
                                         .width        = inputs[slot].width,
@@ -227,10 +234,11 @@ void WorldModelNode::integrateMasks(
                                       .depth            = *view,
                                       .intrinsics       = k,
                                       .map_from_camera  = *pose,
-                                      .motion           = FrameMotion::kStill,
+                                      .motion           = motion,
                                       .credits_coverage = false } });
     const FusionOutcome fused = objects_.integrate(batch_, stamp);
     dirty_                    = true;
+    publishEvents(fused.events);
     for (const std::string& label : objects_.takeDropped())
     {
         RCLCPP_INFO(get_logger(), "dropped a '%s' nothing confirmed", label.c_str());

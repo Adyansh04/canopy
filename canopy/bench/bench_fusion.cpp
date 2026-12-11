@@ -163,6 +163,11 @@ void checkAbsenceOfMissingObjects(benchmark::State& state)
                                         .intrinsics      = bare.intrinsics,
                                         .map_from_camera = bare.pose };
     state.counters["objects"] = static_cast<double>(warm.objects().size());
+    std::int64_t voxels       = 0;
+    for (const MappedObject& object : warm.objects())
+    {
+        voxels += static_cast<std::int64_t>(object.voxels.size());
+    }
     ObservationBatch batch;
     for (auto _ : state)
     {
@@ -171,8 +176,26 @@ void checkAbsenceOfMissingObjects(benchmark::State& state)
         state.ResumeTiming();
         benchmark::DoNotOptimize(fuseFrame(map, none, frame, batch));
     }
+    // Items are voxels tested against the depth.
+    state.SetItemsProcessed(state.iterations() * voxels);
 }
 BENCHMARK(checkAbsenceOfMissingObjects)->Unit(benchmark::kMillisecond);
+
+/// One belief update, detections and absences in turn.
+void updateABelief(benchmark::State& state)
+{
+    ExistenceBelief belief({}, 0.0);
+    double          stamp    = 0.0;
+    bool            detected = false;
+    for (auto _ : state)
+    {
+        stamp += 0.1;
+        detected = !detected;
+        belief.observe(stamp, detected, SensorReliability{});
+        benchmark::DoNotOptimize(belief.probability(stamp));
+    }
+}
+BENCHMARK(updateABelief);
 
 /// L2-normalised Gaussian vectors, the shape of SigLIP 2's 1152-wide embeddings.
 std::vector<float> randomEmbedding(std::mt19937& random)

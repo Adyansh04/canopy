@@ -98,14 +98,16 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
                    .label  = "dustbin",
                    .at     = { 1.0, 2.0 },
                    .other  = 9,
-                   .detail = {} },
+                   .detail = {},
+                   .from   = std::nullopt },
         { .stamp  = 99.0,
                    .id     = 12,
                    .kind   = ObjectEvent::Kind::kRemoved,
                    .label  = "trash can",
                    .at     = { 1.1, 2.0 },
                    .other  = 0,
-                   .detail = "clean-up: the floor" },
+                   .detail = "clean-up: the floor",
+                   .from   = std::nullopt },
     };
 
     const std::string directory =

@@ -62,7 +62,7 @@ struct WorldSnapshot
     /// Seen often enough to be real rather than a glimpse still waiting to be confirmed.
     [[nodiscard]] bool confirmed(const MappedObject& object) const
     {
-        return object.observations >= min_observations;
+        return object.observations >= min_observations && object.still_seen;
     }
 
     /// Confirmed and not removed: what queries and the published objects list.

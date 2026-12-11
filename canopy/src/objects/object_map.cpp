@@ -64,6 +64,40 @@ Eigen::Vector3d ObjectMap::centreOf(std::uint64_t key) const
     return VoxelGrid(params_.voxel).centre(key);
 }
 
+SurvivalPrior ExistenceParams::priorFor(std::string_view label) const
+{
+    for (std::size_t i = 0; i < labels.size() && i < mean_life_s.size(); ++i)
+    {
+        if (labels[i] == label)
+        {
+            return { .mean_life_s = mean_life_s[i] };
+        }
+    }
+    return { .mean_life_s = default_mean_life_s };
+}
+
+void ObjectMap::setReliabilities(std::vector<SensorReliability> reliabilities)
+{
+    reliabilities_ = std::move(reliabilities);
+}
+
+SensorReliability ObjectMap::reliabilityOf(SourceId source) const
+{
+    return source < reliabilities_.size() ? reliabilities_[source] : SensorReliability{};
+}
+
+void ObjectMap::settle(MappedObject& object, double now) const
+{
+    if (object.state == ObjectState::kRemoved)
+    {
+        return;  // Gone for good, unless an operator brings it back.
+    }
+    const double belief = object.existence.probability(now);
+    object.state        = belief < params_.existence.remove_below ? ObjectState::kRemoved :
+                          belief < params_.existence.stale_below  ? ObjectState::kStale :
+                                                                    ObjectState::kActive;
+}
+
 LiftParams ObjectMap::liftParams() const
 {
     return { .voxel      = params_.voxel,
@@ -290,6 +324,8 @@ void ObjectMap::restore(std::vector<MappedObject> objects, int next_id)
         next_id_ = std::max(next_id_, object.id + 1);
         std::sort(object.voxels.begin(), object.voxels.end());
         refreshShape(object);
+        // Lifetimes are configuration, not saved: each belief takes its label's.
+        object.existence.setPrior(params_.existence.priorFor(object.label()));
     }
     // What rests on what is not saved: re-derived here, as integrate() would on the next frame.
     relateSupports();

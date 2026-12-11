@@ -187,7 +187,8 @@ inline const Box kWall{ "wall", { -1.0, 5.0, 0.0 }, { 8.0, 5.2, 2.5 } };
 
 /// Fuses a rendered frame as the node's camera path does: each mask lifted through the frame's
 /// depth, then the frame itself, which shows what is gone.
-inline FusionOutcome fuse(ObjectMap& map, const Frame& frame)
+inline FusionOutcome
+fuse(ObjectMap& map, const Frame& frame, FrameMotion motion = FrameMotion::kStill)
 {
     ObservationBatch  batch(std::size_t{ 1 } << 20, std::size_t{ 1 } << 20);
     const Intrinsics& k = frame.input.intrinsics;
@@ -199,20 +200,22 @@ inline FusionOutcome fuse(ObjectMap& map, const Frame& frame)
         {
             continue;
         }
-        observation->crop = CropView{ .x            = mask.x,
-                                      .y            = mask.y,
-                                      .width        = mask.width,
-                                      .height       = mask.height,
-                                      .image_width  = k.width,
-                                      .image_height = k.height,
-                                      .cx           = static_cast<float>(k.cx),
-                                      .cy           = static_cast<float>(k.cy) };
+        observation->motion = motion;
+        observation->crop   = CropView{ .x            = mask.x,
+                                        .y            = mask.y,
+                                        .width        = mask.width,
+                                        .height       = mask.height,
+                                        .image_width  = k.width,
+                                        .image_height = k.height,
+                                        .cx           = static_cast<float>(k.cx),
+                                        .cy           = static_cast<float>(k.cy) };
         batch.add(*observation);
     }
     batch.add(SourceView{ DepthView{ .stamp           = frame.input.stamp,
                                      .depth           = frame.input.depth,
                                      .intrinsics      = k,
-                                     .map_from_camera = frame.input.map_from_camera } });
+                                     .map_from_camera = frame.input.map_from_camera,
+                                     .motion          = motion } });
     return map.integrate(batch, frame.input.stamp);
 }
 

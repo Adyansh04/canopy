@@ -1,0 +1,93 @@
+/**
+ * @file object_moves.cpp
+ * @brief An object found somewhere new after it went missing from its old place keeps its id.
+ */
+
+#include <algorithm>
+#include <iterator>
+#include <utility>
+
+#include "canopy/objects/object_map.hpp"
+
+namespace canopy
+{
+
+MappedObject* ObjectMap::movedFrom(const MappedObject& fresh)
+{
+    MappedObject* found = nullptr;
+    for (MappedObject& old : objects_)
+    {
+        const double gap = fresh.first_seen - old.last_seen;
+        // Seen through at its place since it was last detected; never one an operator or a
+        // clean-up removed.
+        const bool missing = old.existence.missedSinceDetected() && old.removed_by.empty();
+        if (old.id == fresh.id || !missing || !confirmed(old) || gap < 0.0 || gap > params_.relink_s)
+        {
+            continue;
+        }
+        const bool kin = old.label() == fresh.label() ||
+                         similarity(old.embedding, fresh.embedding) >= params_.kin_similarity;
+        const bool same_room = !room_of_ || room_of_(old.box_centre) == room_of_(fresh.box_centre);
+        if (kin && same_room && (found == nullptr || old.last_seen > found->last_seen))
+        {
+            found = &old;
+        }
+    }
+    return found;
+}
+
+std::vector<std::pair<int, int>> ObjectMap::linkMoves(double now)
+{
+    std::vector<std::pair<int, int>> moved;
+    for (auto fresh = objects_.begin(); fresh != objects_.end();)
+    {
+        // Only one just confirmed: the history has not taken it in yet.
+        if (fresh->state != ObjectState::kActive || !confirmed(*fresh) || noted_.contains(fresh->id))
+        {
+            ++fresh;
+            continue;
+        }
+        MappedObject* old = movedFrom(*fresh);
+        if (old == nullptr)
+        {
+            ++fresh;
+            continue;
+        }
+        const Eigen::Vector2d from = old->box_centre;
+        // The id stays; where it is, what it looks like and the belief are the new sighting's.
+        old->voxels          = std::move(fresh->voxels);
+        old->sighting_stamps = std::move(fresh->sighting_stamps);
+        old->observations += fresh->observations;
+        for (const auto& [label, weight] : fresh->votes)
+        {
+            old->votes[label] += weight;
+        }
+        if (!fresh->embedding.empty())
+        {
+            old->embedding       = std::move(fresh->embedding);
+            old->embedding_count = fresh->embedding_count;
+        }
+        old->last_seen       = fresh->last_seen;
+        old->seen_from       = fresh->seen_from;
+        old->top_seen        = fresh->top_seen;
+        old->best_view_score = fresh->best_view_score;
+        old->existence       = fresh->existence;
+        old->state           = ObjectState::kActive;
+        refreshShape(*old);
+        record({ .stamp  = now,
+                 .id     = old->id,
+                 .kind   = ObjectEvent::Kind::kMoved,
+                 .label  = old->label(),
+                 .at     = old->box_centre,
+                 .other  = 0,
+                 .detail = {},
+                 .from   = from });
+        noted_[old->id] = Noted{ ObjectState::kActive, old->box_centre };
+        moved.emplace_back(fresh->id, old->id);
+        // Erasing shifts what follows, the old object perhaps: nothing is held across it.
+        fresh = objects_.erase(fresh);
+    }
+    return moved;
+}
+
+}  // namespace canopy

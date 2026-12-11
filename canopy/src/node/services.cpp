@@ -150,20 +150,7 @@ void WorldModelNode::onObjectHistory(
     }
     for (const ObjectEvent& event : events)
     {
-        canopy_msgs::msg::ObjectEvent out;
-        out.stamp      = rclcpp::Time(static_cast<std::int64_t>(event.stamp * 1e9));
-        out.id         = objectId(event.id);
-        out.label      = event.label;
-        out.kind       = std::string(kindName(event.kind));
-        out.position.x = event.at.x();
-        out.position.y = event.at.y();
-        if (const Room* room = snapshot->roomAt(event.at.x(), event.at.y()))
-        {
-            out.room_id = room->id;
-        }
-        out.other_id = event.other != 0 ? objectId(event.other) : std::string{};
-        out.detail   = event.detail;
-        response->events.push_back(std::move(out));
+        response->events.push_back(eventMessage(event, *snapshot->rooms));
     }
     if (response->events.empty())
     {
@@ -364,6 +351,35 @@ void WorldModelNode::onSave(const std::shared_ptr<rmw_request_id_t>& header)
     requestSave([this, reply](const std::string& failure) {
         reply(failure.empty(), failure.empty() ? "saved to " + world_dir_ : failure);
     });
+}
+
+canopy_msgs::msg::ObjectEvent
+WorldModelNode::eventMessage(const ObjectEvent& event, const RoomModel& rooms)
+{
+    canopy_msgs::msg::ObjectEvent out;
+    out.stamp      = rclcpp::Time(static_cast<std::int64_t>(event.stamp * 1e9));
+    out.id         = objectId(event.id);
+    out.label      = event.label;
+    out.kind       = std::string(kindName(event.kind));
+    out.position.x = event.at.x();
+    out.position.y = event.at.y();
+    if (const Room* room = rooms.byLabel(rooms.labelAt(event.at.x(), event.at.y())))
+    {
+        out.room_id = room->id;
+    }
+    out.other_id = event.other != 0 ? objectId(event.other) : std::string{};
+    out.detail   = event.from && event.detail.empty() ?
+                       std::format("from {:.2f}, {:.2f}", event.from->x(), event.from->y()) :
+                       event.detail;
+    return out;
+}
+
+void WorldModelNode::publishEvents(const std::vector<ObjectEvent>& events)
+{
+    for (const ObjectEvent& event : events)
+    {
+        events_pub_->publish(eventMessage(event, rooms_));
+    }
 }
 
 }  // namespace canopy

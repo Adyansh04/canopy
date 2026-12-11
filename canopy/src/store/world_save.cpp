@@ -142,8 +142,14 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
         yaml << YAML::Key << "observations" << YAML::Value << object.observations;
         yaml << YAML::Key << "first_seen" << YAML::Value << object.first_seen;
         yaml << YAML::Key << "last_seen" << YAML::Value << object.last_seen;
-        yaml << YAML::Key << "misses" << YAML::Value << object.misses;
+        const ExistenceBelief::State belief = object.existence.state();
+        yaml << YAML::Key << "existence" << YAML::Value << YAML::Flow << YAML::BeginMap << YAML::Key
+             << "probability" << YAML::Value << belief.probability << YAML::Key << "updated"
+             << YAML::Value << belief.updated << YAML::Key << "last_detected" << YAML::Value
+             << belief.last_detected << YAML::Key << "last_absent" << YAML::Value
+             << belief.last_absent << YAML::EndMap;
         yaml << YAML::Key << "top_seen" << YAML::Value << object.top_seen;
+        yaml << YAML::Key << "still_seen" << YAML::Value << object.still_seen;
         yaml << YAML::Key << "state" << YAML::Value << stateName(object.state);
         yaml << YAML::Key << "best_view_score" << YAML::Value << object.best_view_score;
         yaml << YAML::Key << "operator_label" << YAML::Value << YAML::DoubleQuoted
@@ -172,6 +178,11 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
         if (!event.detail.empty())
         {
             yaml << YAML::Key << "detail" << YAML::Value << YAML::DoubleQuoted << event.detail;
+        }
+        if (event.from)
+        {
+            yaml << YAML::Key << "from" << YAML::Value << YAML::BeginSeq << event.from->x()
+                 << event.from->y() << YAML::EndSeq;
         }
         yaml << YAML::EndMap;
     }

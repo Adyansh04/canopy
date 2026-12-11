@@ -300,6 +300,10 @@ void WorldModelNode::advertise()
     timing_pub_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
         "~/timing",
         rclcpp::QoS(rclcpp::KeepLast(1)).reliable());
+    // Reliable and deep: a listener that keeps its own history must not miss one.
+    events_pub_ = create_publisher<canopy_msgs::msg::ObjectEvent>(
+        "~/object_events",
+        rclcpp::QoS(rclcpp::KeepLast(200)).reliable());
 
     using NextViewpointSrv   = canopy_msgs::srv::NextViewpoint;
     using ReportViewpointSrv = canopy_msgs::srv::ReportViewpoint;
@@ -468,6 +472,7 @@ void WorldModelNode::release()
     markers_pub_.reset();
     describe_pub_.reset();
     timing_pub_.reset();
+    events_pub_.reset();
     next_viewpoint_srv_.reset();
     report_viewpoint_srv_.reset();
     find_objects_srv_.reset();

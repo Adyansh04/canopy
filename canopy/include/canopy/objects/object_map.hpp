@@ -9,9 +9,10 @@
  * to the mapped objects near it on geometric overlap and on what it was called (label votes, or
  * embeddings when both sides have them). A same-label detection a few decimetres off still
  * matches, since the map drifts by that much between visits. Overlap is measured from the
- * detection's side, so a mug on a table is not swallowed by the table. An object whose place is
- * seen through, depth reaching well past where it stood, collects misses until it is marked
- * stale and then removed. After ConceptGraphs and DynaMem.
+ * detection's side, so a mug on a table is not swallowed by the table. Whether an object is
+ * still there is a belief (ExistenceBelief): detections raise it, views that see through its place
+ * lower it, and time wears it down by its label's lifetime; below a threshold it is stale, then
+ * removed. After ConceptGraphs and DynaMem.
  *
  * @see ConceptGraphs: https://github.com/concept-graphs/concept-graphs
  * @see DynaMem: https://github.com/hello-robot/stretch_ai
@@ -20,6 +21,7 @@
 #include <Eigen/Geometry>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -30,11 +32,26 @@
 #include <vector>
 
 #include "canopy/map/coverage_map.hpp"
+#include "canopy/objects/existence_belief.hpp"
 #include "canopy/observations/camera_lift.hpp"
 #include "canopy/observations/observation.hpp"
 
 namespace canopy
 {
+
+/// How long objects stay put, and how unsure the map may get before it lets them go.
+struct ExistenceParams
+{
+    double stale_below         = 0.3;       ///< Below this belief an object is stale.
+    double remove_below        = 0.05;      ///< Below this it is removed.
+    double default_mean_life_s = 259200.0;  ///< A label's lifetime unless listed, s (72 h).
+    /// Lifetimes by label, as two lists of one length: a cup moves within hours, a table rarely.
+    std::vector<std::string> labels;
+    std::vector<double>      mean_life_s;  ///< s.
+
+    /// The prior for an object called @p label.
+    [[nodiscard]] SurvivalPrior priorFor(std::string_view label) const;
+};
 
 struct ObjectMapParams
 {
@@ -64,18 +81,20 @@ struct ObjectMapParams
     double top_layer_share    = 0.2;   ///< Of the densest layer's voxels, the top layer has this...
     double top_clutter_height = 0.3;   ///< ...among those this far below the highest voxel, m.
     double max_merged_extent  = 3.5;   ///< The support gap joins nothing longer, m.
-    double housekeeping_period_s = 5.0;    ///< Between merging and pruning passes, s.
-    int    max_voxels            = 20000;  ///< Per object; big furniture is thinned beyond it.
-    int    stale_after           = 4;      ///< Misses before an object is stale.
-    int    remove_after          = 10;     ///< And removed.
-    int    min_observations      = 2;  ///< Fewer, this long after the first: a fragment, dropped.
-    double confirm_s             = 120.0;  ///< s.
-    double sighting_gap_s        = 0.05;   ///< Detections closer in time are one sighting, s.
-    double box_trim              = 0.02;   ///< Share of footprint points left off each box side.
-    double turned_area_ratio     = 0.7;    ///< A box leaves the walls only this much tighter.
-    double miss_margin           = 0.30;   ///< Depth this far behind an object sees through it, m;
-                                           ///< less for small objects, down to one voxel.
-    double miss_range     = 3.5;     ///< Farther from the camera, an object collects no miss, m.
+    double housekeeping_period_s = 5.0;  ///< Between merging and pruning passes, s.
+    ExistenceParams existence;
+    int             max_voxels = 20000;  ///< Per object; big furniture is thinned beyond it.
+    int    min_observations    = 2;      ///< Fewer, this long after the first: a fragment, dropped.
+    double confirm_s           = 120.0;  ///< s.
+    double sighting_gap_s      = 0.05;   ///< Detections closer in time are one sighting, s.
+    double box_trim            = 0.02;   ///< Share of footprint points left off each box side.
+    double turned_area_ratio   = 0.7;    ///< A box leaves the walls only this much tighter.
+    double miss_margin         = 0.30;   ///< Depth this far behind an object sees through it, m;
+                                         ///< less for small objects, down to one voxel.
+    double miss_range = 3.5;  ///< Farther from the camera, an object collects no miss, m.
+    /// How far a view taken while moving may be turned from its pose: it shows an object gone only
+    /// where every pixel this far around sees through, rad.
+    double moving_pose_error_rad = 0.02;
     double support_below  = 0.08;    ///< A bottom this far below a support's top rests on it, m...
     double support_above  = 0.10;    ///< ...and this far above it, m...
     double support_margin = 0.05;    ///< ...within this of its sides, m.
@@ -126,6 +145,8 @@ struct ObjectEvent
     Eigen::Vector2d at    = Eigen::Vector2d::Zero();  ///< Its footprint's centre then, map frame.
     int             other = 0;
     std::string     detail;
+    /// Where it was before, for kMoved: its footprint's centre then, map frame.
+    std::optional<Eigen::Vector2d> from;
 
     friend bool operator==(const ObjectEvent&, const ObjectEvent&) = default;
 };
@@ -174,12 +195,14 @@ struct MappedObject
     /// as high as a camera looked.
     bool top_seen = false;
 
-    int         observations = 0;  ///< Sightings: instants, not the frames or cameras in one.
-    double      first_seen   = 0.0;
-    double      last_seen    = 0.0;
-    int         misses       = 0;
-    ObjectState state        = ObjectState::kActive;
-    int         support      = 0;  ///< Id of the object it rests on, 0 if none.
+    int             observations = 0;  ///< Sightings: instants, not the frames or cameras in one.
+    double          first_seen   = 0.0;
+    double          last_seen    = 0.0;
+    ExistenceBelief existence;  ///< Whether it is still there.
+    /// Seen at least once by a still sensor: frames taken while moving only seed candidates.
+    bool        still_seen = true;
+    ObjectState state      = ObjectState::kActive;
+    int         support    = 0;  ///< Id of the object it rests on, 0 if none.
     /// Stamps of the latest counted sightings, oldest first, s: a mask that comes back late counts
     /// against these, not only against the newest.
     std::vector<double> sighting_stamps;
@@ -227,7 +250,7 @@ struct FusionOutcome
 {
     std::vector<ObservationOutcome> outcomes;  ///< One per observation, in the batch's order.
     std::vector<ObjectEvent>        events;    ///< Added to the history, in time order.
-    std::vector<int> changed_ids;  ///< Objects whose geometry, labels or misses changed.
+    std::vector<int> changed_ids;  ///< Objects whose geometry, labels or belief changed.
 };
 
 /// What cleanUp() removes once exploring is over: objects that are the floor, and fragments
@@ -263,11 +286,31 @@ public:
      */
     FusionOutcome integrate(const ObservationBatch& batch, double now);
 
-    /// Objects whose place @p view sees through collect a miss; those in @p matched are left alone.
-    void checkAbsence(const DepthView& view, std::span<const int> matched);
+    /**
+     * @brief What a depth view shows of the objects in it: free space, and what is gone.
+     * @details Each voxel is tested along its pixel's ray. A still view removes voxels it sees
+     * more than `miss_margin` past (never an object's base), from objects it detected too. An
+     * object in @p matched aside, one the view mostly sees through, by a margin that shrinks with
+     * its size, keeps its voxels and takes an absence into its belief; a moving view counts that
+     * only where every pixel within `moving_pose_error_rad` sees through. Occluded voxels, with
+     * depth short of them, are left as they are.
+     */
+    void clearView(const DepthView& view, std::span<const int> matched);
 
     /// How a camera lifts its masks for this map: its voxels and depth limits.
     [[nodiscard]] LiftParams liftParams() const;
+
+    /// Tells which room a point of the map is in, 0 outside every room: a moved object is looked
+    /// for in its own room. Without one, any room will do.
+    void setRoomLookup(std::function<int(const Eigen::Vector2d&)> room_of)
+    {
+        room_of_ = std::move(room_of);
+    }
+
+    /// What each source's detections and absences are worth, by SourceId; unlisted sources get
+    /// the defaults.
+    void                            setReliabilities(std::vector<SensorReliability> reliabilities);
+    [[nodiscard]] SensorReliability reliabilityOf(SourceId source) const;
 
     /// Merges duplicates: objects close together that overlap and agree on what they are.
     int mergeDuplicates();
@@ -275,10 +318,11 @@ public:
     /// Drops objects seen fewer than min_observations times in the confirm_s after the first.
     int pruneUnconfirmed(double now);
 
-    /// Seen often enough to be real rather than a glimpse still waiting to be confirmed.
+    /// Seen often enough, once from a still camera, to be real rather than a glimpse still
+    /// waiting to be confirmed.
     [[nodiscard]] bool confirmed(const MappedObject& object) const
     {
-        return object.observations >= params_.min_observations;
+        return object.observations >= params_.min_observations && object.still_seen;
     }
 
     /// Unconfirmed objects, less pieces of a confirmed one of their label (those merge into it):
@@ -369,7 +413,16 @@ private:
     void absorbView(
         MappedObject& object, const Observation& observation, ObservationOutcome& outcome) const;
     void refreshShape(MappedObject& object) const;
-    void mergeInto(MappedObject& keep, MappedObject& drop) const;
+    /// Sets an object's state from its belief at @p now: stale or removed below the thresholds.
+    void settle(MappedObject& object, double now) const;
+    /// Newly confirmed objects that are a missing one moved: each hands its geometry to that
+    /// object's id and is dropped. Returns each dropped id with the id it moved to.
+    std::vector<std::pair<int, int>> linkMoves(double now);
+    /// The object @p fresh may be, moved: confirmed, of its label or embedding, seen through at its
+    /// own place since its last detection, last seen before @p fresh appeared and within relink_s,
+    /// in its room; nullptr if none.
+    [[nodiscard]] MappedObject* movedFrom(const MappedObject& fresh);
+    void                        mergeInto(MappedObject& keep, MappedObject& drop) const;
 
     /// What the history last said of an object.
     struct Noted
@@ -384,16 +437,18 @@ private:
     /// it appeared, the most recent; 0 if none.
     [[nodiscard]] int missingKin(const MappedObject& object) const;
 
-    ObjectMapParams           params_;
-    std::vector<MappedObject> objects_;
-    std::vector<std::string>  dropped_;
-    std::map<int, Noted>      noted_;
-    std::deque<ObjectEvent>   events_;
-    std::uint64_t             version_ = 0;
-    int                       next_id_ = 1;
-    std::optional<double>     last_housekeeping_;  // When merging and pruning last ran, s.
-    std::vector<Detection>    detections_;         // Per observation, reused between batches.
-    double                    frame_yaw_ = 0.0;
+    ObjectMapParams                params_;
+    std::vector<MappedObject>      objects_;
+    std::vector<std::string>       dropped_;
+    std::map<int, Noted>           noted_;
+    std::deque<ObjectEvent>        events_;
+    std::uint64_t                  version_ = 0;
+    int                            next_id_ = 1;
+    std::optional<double>          last_housekeeping_;    // When merging and pruning last ran, s.
+    std::vector<SensorReliability> reliabilities_;        // By SourceId.
+    std::function<int(const Eigen::Vector2d&)> room_of_;  // Room label at a point; 0 outside.
+    std::vector<Detection> detections_;  // Per observation, reused between batches.
+    double                 frame_yaw_ = 0.0;
 };
 
 struct MapFitParams
