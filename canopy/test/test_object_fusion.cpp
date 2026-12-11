@@ -13,6 +13,7 @@
 
 #include "canopy/objects/object_map.hpp"
 #include "canopy/observations/box_sampling.hpp"
+#include "canopy/observations/voxel_keys.hpp"
 #include "object_scene.hpp"
 
 namespace canopy
@@ -474,6 +475,49 @@ TEST(ObjectFusion, ABoxOnlyDetectionBecomesAnObjectOfThatBox)
     EXPECT_NEAR(desk->box_centre.y(), -1.0, 0.05);
     EXPECT_NEAR(std::max(desk->box_size.x(), desk->box_size.y()), 1.2, 0.1);
     EXPECT_NEAR(desk->z_max, 0.8, 0.05);
+}
+
+TEST(ObjectFusion, AMugStandsOnItsTableDespiteTheTableBleedingIntoItsMask)
+{
+    const ObjectMapParams params;
+    const VoxelGrid       grid(params.voxel);
+    // Every voxel centre between the two corners, counted in whole voxels.
+    const auto filled =
+        [&](MappedObject& object, const Eigen::Vector3d& low, const Eigen::Vector3d& high) {
+            const Eigen::Vector3i steps = ((high - low) / params.voxel).array().round().cast<int>();
+            for (int i = 0; i <= steps.x(); ++i)
+            {
+                for (int j = 0; j <= steps.y(); ++j)
+                {
+                    for (int k = 0; k <= steps.z(); ++k)
+                    {
+                        object.voxels.push_back(
+                            grid.key(low + (params.voxel * Eigen::Vector3d(i, j, k))));
+                    }
+                }
+            }
+        };
+    MappedObject table;
+    table.id             = 1;
+    table.votes["table"] = 1.0F;
+    table.observations   = 3;
+    table.top_seen       = true;  // Seen from above, as fusion marks a table it looked down on.
+    filled(table, { 0.0, 0.0, 0.70 }, { 1.2, 0.8, 0.74 });    // Its top, at 0.75 m.
+    filled(table, { 0.0, 0.0, 0.02 }, { 0.05, 0.05, 0.70 });  // A leg.
+    MappedObject mug;
+    mug.id           = 2;
+    mug.votes["mug"] = 1.0F;
+    mug.observations = 3;
+    filled(mug, { 0.50, 0.40, 0.78 }, { 0.58, 0.48, 0.86 });
+    // A mask's edge takes in a little of the tabletop and the floor under the table's edge.
+    mug.voxels.push_back(grid.key({ 0.50, 0.40, 0.62 }));
+    mug.voxels.push_back(grid.key({ 0.54, 0.40, 0.66 }));
+    ObjectMap map(params);
+    map.restore({ table, mug }, 3);
+    const MappedObject* rested = std::as_const(map).find(2);
+    ASSERT_NE(rested, nullptr);
+    EXPECT_LT(rested->z_min, 0.70);  // Its lowest voxel is below the tabletop...
+    EXPECT_EQ(rested->support, 1);   // ...and it still rests on the table.
 }
 
 }  // namespace
