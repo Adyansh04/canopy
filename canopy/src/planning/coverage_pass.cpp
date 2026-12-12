@@ -3,6 +3,7 @@
  * @brief The camera pass: the next viewpoint, and the end of the pass once none is worth the walk.
  */
 
+#include <format>
 #include <optional>
 #include <string>
 #include <utility>
@@ -91,6 +92,54 @@ std::optional<Plan> ViewpointPlanner::planCoverage(
     plan = std::move(choice.plan);
     // Greedy by gain per second zigzags across a room: of the few viewpoints that together see
     // the most, go to the first on the shortest walk through them.
+    if (auto first = round.tourStart(std::move(choice.options)))
+    {
+        plan.viewpoint = std::move(*first);
+    }
+    coverage.setPlanned(round.predictedAny());
+    plan.viewpoint.coverage = true;
+    issue(plan.viewpoint);
+    return plan;
+}
+
+Plan ViewpointPlanner::nextCoverageInRoom(
+    CoverageMap& coverage, const cv::Mat& room_labels, const Pose2D& robot, int room,
+    const cv::Mat& walkable)
+{
+    Plan           plan;
+    const cv::Mat& cells = coverage.cells();
+    if (cells.empty())
+    {
+        plan.reason = "no map yet";
+        return plan;
+    }
+    if (stuck(robot, plan))
+    {
+        return plan;
+    }
+    if (cameras_.empty())
+    {
+        plan.reason = "no camera yet";
+        return plan;
+    }
+    const cv::Mat& floor = walkable.size() == cells.size() ? walkable : cells;
+    field_.compute(floor, coverage.geometry(), params_.walkClearance(), robot.x, robot.y);
+    detail::CoverageRound round(*this, coverage, room_labels, robot, floor, room);
+    if (!round.anyPending())
+    {
+        plan.status = PlanStatus::kDone;
+        plan.reason = std::format("room {} has nothing left to see", room);
+        return plan;
+    }
+    round.prepare();
+    detail::CoverageRound::Choice choice = round.choose();
+    if (choice.gain < params_.min_viewpoint_gain)
+    {
+        plan.status = PlanStatus::kDone;
+        plan.reason = std::format("no viewpoint in room {} adds enough", room);
+        return plan;
+    }
+    plan = std::move(choice.plan);
     if (auto first = round.tourStart(std::move(choice.options)))
     {
         plan.viewpoint = std::move(*first);

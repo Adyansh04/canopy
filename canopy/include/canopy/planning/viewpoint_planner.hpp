@@ -95,18 +95,30 @@ struct PlannerParams
     [[nodiscard]] double standClearance() const { return robot_radius + clearance_margin; }
 };
 
+/// What a viewpoint is for.
+enum class ViewpointKind : std::uint8_t
+{
+    kFrontier,    ///< Closes the map at a frontier.
+    kCoverage,    ///< Lets the cameras see what the map holds.
+    kLookAround,  ///< Turns round where the robot stands, on entering a room.
+    kVerify,      ///< Looks again at an object or at glimpses, to confirm them.
+    kReverify,    ///< Looks again at what was seen long ago or is now in doubt.
+};
+
 struct Viewpoint
 {
     std::uint32_t       id = 0;
     double              x  = 0.0;  ///< Map frame, m.
     double              y  = 0.0;
-    std::vector<double> headings;    ///< Map-frame yaws, in the order to face them, rad.
-    int                 room = 0;    ///< Room label at the position, 0 if none.
-    double              gain = 0.0;  ///< Weighted targets predicted to be seen.
-    double              cost = 0.0;  ///< Predicted time, s.
-    std::vector<int>    predicted;   ///< Target cells it should see; surfaces offset by cells.
-    GridGeometry        grid;        ///< The grid `predicted` indexes.
+    std::vector<double> headings;      ///< Map-frame yaws, in the order to face them, rad.
+    int                 room   = 0;    ///< Room label at the position, 0 if none.
+    int                 target = 0;    ///< The object a verify look is about; 0 for none.
+    double              gain   = 0.0;  ///< Weighted targets predicted to be seen.
+    double              cost   = 0.0;  ///< Predicted time, s.
+    std::vector<int>    predicted;     ///< Target cells it should see; surfaces offset by cells.
+    GridGeometry        grid;          ///< The grid `predicted` indexes.
     bool                coverage = false;  ///< Of the camera pass, whose outcomes rooms count.
+    ViewpointKind       kind     = ViewpointKind::kCoverage;
 };
 
 enum class PlanStatus : std::uint8_t
@@ -199,6 +211,20 @@ public:
      */
     [[nodiscard]] Plan nextCoverage(
         CoverageMap& coverage, const cv::Mat& room_labels, const Pose2D& robot,
+        const cv::Mat& walkable = {});
+
+    /**
+     * @brief The next camera viewpoint inside one room: only its targets count, only its floor
+     *        is stood on.
+     *
+     * Unlike nextCoverage(), done here is the room's alone: the building's coverage, and its
+     * focus on rooms short of their share, are left as they were.
+     *
+     * @param room The room's label in @p room_labels.
+     * @return kDone once no viewpoint in the room adds min_viewpoint_gain.
+     */
+    [[nodiscard]] Plan nextCoverageInRoom(
+        CoverageMap& coverage, const cv::Mat& room_labels, const Pose2D& robot, int room,
         const cv::Mat& walkable = {});
 
     /**

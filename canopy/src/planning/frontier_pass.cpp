@@ -128,6 +128,7 @@ Plan ViewpointPlanner::nextFrontier(
             plan.viewpoint.headings = headings;
             plan.viewpoint.gain     = gain;
             plan.viewpoint.cost     = cost;
+            plan.viewpoint.kind     = ViewpointKind::kFrontier;
             best_target_x           = target_x;
             best_target_y           = target_y;
         }

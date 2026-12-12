@@ -21,21 +21,26 @@ namespace canopy::detail
 
 CoverageRound::CoverageRound(
     ViewpointPlanner& planner, CoverageMap& coverage, const cv::Mat& room_labels,
-    const Pose2D& robot, const cv::Mat& floor)
+    const Pose2D& robot, const cv::Mat& floor, int only_room)
   : planner_(&planner)
-  , params_(planner.params_)
   , coverage_(&coverage)
+  , robot_(robot)
   , geometry_(coverage.geometry())
   , room_labels_(room_labels)
   , floor_(floor)
-  , robot_(robot)
-  , count_(static_cast<int>(geometry_.cellCount()))
-  , has_rooms_(!room_labels.empty() && room_labels.size() == coverage.cells().size())
   , pending_(coverage.cells().size(), CV_8UC1, cv::Scalar(0))
+  , params_(planner.params_)
+  , count_(static_cast<int>(geometry_.cellCount()))
+  , only_room_(!room_labels.empty() && room_labels.size() == coverage.cells().size() ? only_room : 0)
+  , has_rooms_(!room_labels.empty() && room_labels.size() == coverage.cells().size())
 {
+    const auto in_room = [&](int target) {
+        return only_room_ == 0 || coverage.roomOf(target, room_labels_) == only_room_;
+    };
     for (int index = 0; index < count_; ++index)
     {
-        if (coverage.pending(index) || coverage.surfacePending(index))
+        if ((coverage.pending(index) && in_room(index)) ||
+            (coverage.surfacePending(index) && in_room(index + count_)))
         {
             pending_.ptr<std::uint8_t>(0)[index] = 255;
             ++pending_count_;
@@ -128,7 +133,8 @@ void CoverageRound::sampleCandidates()
             }
             // The rest only feeds the write-off, so that where the robot happens to be never
             // decides what exists.
-            const bool reachable = field.reachable(index) && !givenUp(roomAt(x, y));
+            const bool reachable = field.reachable(index) && !givenUp(roomAt(x, y)) &&
+                                   (only_room_ == 0 || roomAt(x, y) == only_room_);
             (reachable ? candidates_ : rest_).push_back({ index, 0.0 });
         }
     }
@@ -245,6 +251,10 @@ bool CoverageRound::castAll(double x, double y)
 
 double CoverageRound::counts(int target) const
 {
+    if (only_room_ > 0)
+    {
+        return coverage_->roomOf(target, room_labels_) == only_room_ ? 1.0 : 0.0;
+    }
     if (!planner_->focusing_)
     {
         return 1.0;
@@ -255,67 +265,25 @@ double CoverageRound::counts(int target) const
                0.0;
 }
 
-double CoverageRound::weight(TargetKind kind) const
-{
-    switch (kind)
-    {
-        case TargetKind::kFace:
-            return params_.face_weight;
-        case TargetKind::kSurface:
-            return params_.surface_weight;
-        default:
-            return 1.0;
-    }
-}
+double CoverageRound::weight(TargetKind kind) const { return targetWeight(kind, params_); }
 
 double CoverageRound::headingGain(int heading, bool commit, std::vector<int>* seen)
 {
-    // Locals, so the stores into the marks cannot make the compiler reload them.
-    const std::uint32_t  heading_value = ++planner_->heading_value_;
-    const std::uint32_t  chosen_value  = planner_->chosen_value_;
-    std::uint32_t* const heading_mark  = planner_->heading_mark_.data();
-    std::uint32_t* const chosen_mark   = planner_->chosen_mark_.data();
-    std::uint8_t* const  predicted_any = predicted_any_.data();
-    const int            ray_count     = params_.ray_count;
-    const float          well_seen     = well_seen_;
-    double               gain          = 0.0;
-    for (const CameraRays& view : views_)
-    {
-        for (int slot = 0; slot <= 2 * view.half_rays; ++slot)
-        {
-            const int   turned = (heading * per_heading_) + view.yaw_rays + slot - view.half_rays;
-            const int   ray    = ((turned % ray_count) + ray_count) % ray_count;
-            const float horizontal = std::abs(view.rho_h[static_cast<std::size_t>(slot)]);
-            for (int h = view.offsets[static_cast<std::size_t>(ray)];
-                 h < view.offsets[static_cast<std::size_t>(ray) + 1];
-                 ++h)
-            {
-                const ViewpointPlanner::Hit& hit  = view.hits[static_cast<std::size_t>(h)];
-                const float                  edge = CoverageMap::edgeWeight(horizontal, hit.rho_v);
-                if (hit.base * edge < well_seen)
-                {
-                    continue;
-                }
-                const auto target     = static_cast<std::size_t>(hit.target);
-                predicted_any[target] = 1;
-                if (chosen_mark[target] == chosen_value || heading_mark[target] == heading_value)
-                {
-                    continue;
-                }
-                heading_mark[target] = heading_value;
-                gain += weight(hit.kind) * counts(hit.target);
-                if (commit)
-                {
-                    chosen_mark[target] = chosen_value;
-                    if (seen != nullptr)
-                    {
-                        seen->push_back(hit.target);
-                    }
-                }
-            }
-        }
-    }
-    return gain;
+    GainMarks marks{ .heading_mark  = planner_->heading_mark_.data(),
+                     .chosen_mark   = planner_->chosen_mark_.data(),
+                     .heading_value = ++planner_->heading_value_,
+                     .chosen_value  = planner_->chosen_value_,
+                     .predicted_any = predicted_any_.data() };
+    return detail::headingGain(
+        views_,
+        heading,
+        per_heading_,
+        params_.ray_count,
+        well_seen_,
+        marks,
+        commit,
+        seen,
+        [this](TargetKind kind, int target) { return weight(kind) * counts(target); });
 }
 
 std::optional<Viewpoint> CoverageRound::evaluate(const Candidate& candidate)
@@ -369,15 +337,14 @@ std::optional<Viewpoint> CoverageRound::evaluate(const Candidate& candidate)
 
     const double travel_time = planner_->field_.travelTo(candidate.index) / params_.travel_speed;
     const double arrival     = arrivalYaw(robot_, x, y);
-    double       cost        = travel_time + planner_->turnTime(arrival, headings) +
-                  (static_cast<double>(headings.size()) * params_.dwell_time) +
-                  params_.goal_overhead;
-    cost *= factor;
-    const int room = roomAt(cx, cy);
-    if (room_has_work_ && room != current_room_)
-    {
-        cost *= params_.room_switch_factor;
-    }
+    const int    room        = roomAt(cx, cy);
+    const double cost        = viewpointCost(
+        travel_time,
+        planner_->turnTime(arrival, headings),
+        headings.size(),
+        factor,
+        room_has_work_ && room != current_room_,
+        params_);
     Viewpoint here;
     here.x         = x;
     here.y         = y;
@@ -392,41 +359,16 @@ std::optional<Viewpoint> CoverageRound::evaluate(const Candidate& candidate)
 
 CoverageRound::Choice CoverageRound::choose()
 {
-    Choice choice;
+    std::vector<Viewpoint> evaluated;
+    evaluated.reserve(candidates_.size());
     for (const Candidate& candidate : candidates_)
     {
-        std::optional<Viewpoint> here = evaluate(candidate);
-        if (!here)
+        if (std::optional<Viewpoint> here = evaluate(candidate))
         {
-            continue;
-        }
-        const double utility = here->gain / here->cost;
-        choice.gain          = std::max(choice.gain, here->gain);
-        if (here->gain >= params_.min_viewpoint_gain)
-        {
-            choice.options.push_back(*here);
-        }
-        if (utility > choice.utility)
-        {
-            choice.utility        = utility;
-            choice.plan.status    = PlanStatus::kViewpoint;
-            choice.plan.viewpoint = std::move(*here);
+            evaluated.push_back(std::move(*here));
         }
     }
-    // The room the robot stands in keeps it while short of its share, or while a viewpoint there
-    // still pays the pass's rate: leaving either way means walking back for it later.
-    const auto in_room = [this](const Viewpoint& option) { return option.room == current_room_; };
-    const auto rate    = [](const Viewpoint& option) { return option.gain / option.cost; };
-    const bool stay =
-        current_room_ > 0 && std::ranges::any_of(choice.options, [&](const Viewpoint& option) {
-            return in_room(option) && (room_short_ || rate(option) >= params_.min_viewpoint_rate);
-        });
-    if (stay)
-    {
-        std::erase_if(choice.options, [&](const Viewpoint& option) { return !in_room(option); });
-        choice.plan.viewpoint = *std::ranges::max_element(choice.options, {}, rate);
-    }
-    return choice;
+    return selectViewpoint(std::move(evaluated), current_room_, room_short_, params_);
 }
 
 bool CoverageRound::anyGivenUp() const

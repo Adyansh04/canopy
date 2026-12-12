@@ -144,6 +144,7 @@ WorldModelNode::on_configure(const rclcpp_lifecycle::State& /*previous*/)
         planner_worker_ = std::make_unique<detail::Worker>("canopy_planner", kPlannerQueue);
         saver_worker_   = std::make_unique<detail::Worker>("canopy_saver", kSaverQueue);
         createSources();
+        createStrategies();
         createCameraFeeds();
         advertise();
     }

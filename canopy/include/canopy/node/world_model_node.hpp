@@ -75,6 +75,7 @@
 #include "canopy/rooms/room_typing.hpp"
 #include "canopy/store/world_render.hpp"
 #include "canopy/store/world_store.hpp"
+#include "canopy/strategies/exploration_strategy.hpp"
 #include "canopy/world/world_snapshot.hpp"
 #include "canopy_perception/depth_history.hpp"
 
@@ -131,8 +132,15 @@ private:
      * @throws ConfigError On an unknown type, a missing value or a key nothing reads.
      */
     void createSources();
-    /// The parameters under source.<name>., as set at start.
-    [[nodiscard]] Params sourceParams(const std::string& name);
+    /// The parameters under @p scope, such as source.lidar, as set at start.
+    [[nodiscard]] Params scopedParams(const std::string& scope);
+    /**
+     * @brief Makes the configured strategies, each from strategy.<name>.type (the name when
+     *        unset) and its strategy.<name>.* values.
+     * @throws ConfigError On an unknown type, a key nothing reads, or a default_strategy that is
+     *         not among them.
+     */
+    void createStrategies();
     /// Creates a feed and its still-image publisher for each camera in camera_specs_.
     void createCameraFeeds();
     /// Fuses what the sources other than cameras sent, one batch per step.
@@ -396,19 +404,22 @@ private:
     /// What one plan needs, copied on the fusion thread so the planner's thread owns it.
     struct PlanJob
     {
-        bool                                 frontier = false;
-        Pose2D                               robot;
-        std::shared_ptr<const WorldSnapshot> world;
-        std::optional<SecondLook>            second_look;
-        cv::Mat                              floor_known;  // The camera pass's; none for frontiers.
-        std::uint64_t                        journals_applied = 0;
+        ExplorationStrategy*                  strategy = nullptr;  // Not null: one of strategies_.
+        Pose2D                                robot;
+        std::shared_ptr<const WorldSnapshot>  world;
+        std::optional<SecondLook>             second_look;
+        cv::Mat                               floor_known;  // For strategies with the camera pass.
+        std::string                           target;
+        std::string                           room_id;
+        double                                now_s            = 0.0;
+        std::uint64_t                         journals_applied = 0;
         std::chrono::steady_clock::time_point started;
     };
     /// A plan back from the planner's thread, with what it wrote on its copy of the coverage map.
     struct PlanOutcome
     {
         Plan                                  plan;
-        bool                                  frontier = false;
+        std::string                           pass;  // The strategy's pass that planned it.
         std::optional<SecondLook>             second_look;
         CoverageJournal                       journal;
         std::uint64_t                         journal_seq = 0;
@@ -527,7 +538,11 @@ private:
     nav_msgs::msg::Path      trail_;   // Where the robot has walked, for RViz.
     WallLayers               walls_;
     int                      structure_cells_segmented_ = 0;
-    std::vector<std::string> source_names_;                // The sources parameter.
+    std::vector<std::string> source_names_;    // The sources parameter.
+    std::vector<std::string> strategy_names_;  // The strategies parameter.
+    std::string              default_strategy_ = "room_by_room";
+    // Made at configure; next() runs on the planner's thread only.
+    std::map<std::string, std::unique_ptr<ExplorationStrategy>, std::less<>> strategies_;
     std::vector<std::unique_ptr<SourceAdapter>> sources_;  // Besides cameras, configure to cleanup.
 
     std::deque<CameraFeed>   cameras_;  // A deque: callbacks hold references into it.

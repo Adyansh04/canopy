@@ -1,0 +1,377 @@
+/**
+ * @file target_search.cpp
+ * @brief Looks for one thing: matches verified up close, matching glimpses looked at again, then
+ *        the rooms its kind is likeliest in, each looked around on entering, and frontiers last
+ *        for rooms not mapped yet.
+ */
+
+#include <algorithm>
+#include <cmath>
+#include <format>
+#include <limits>
+#include <map>
+#include <memory>
+#include <numbers>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "canopy/objects/object_search.hpp"
+#include "canopy/planning/approach_pose.hpp"
+#include "canopy/planning/travel_field.hpp"
+#include "canopy/strategies/detail/builtin_strategies.hpp"
+
+namespace canopy::detail
+{
+namespace
+{
+
+class TargetSearchStrategy final : public ExplorationStrategy
+{
+public:
+    explicit TargetSearchStrategy(const Params& params)
+      : verify_standoff_m_(params.get("verify_standoff_m", 0.8))
+      , verify_max_range_m_(params.get("verify_max_range_m", 2.5))
+      , found_belief_(params.get("found_belief", 0.8))
+      , reopen_area_share_(params.get("reopen_area_share", 0.2))
+      , entry_look_headings_(params.get("entry_look_headings", 4))
+    {
+        if (verify_standoff_m_ <= 0.0 || verify_max_range_m_ <= verify_standoff_m_ ||
+            found_belief_ <= 0.0 || found_belief_ >= 1.0 || entry_look_headings_ < 1 ||
+            entry_look_headings_ > 16 || reopen_area_share_ <= 0.0)
+        {
+            throw ConfigError(std::format(
+                "{}: verify_standoff_m must be above 0 and below verify_max_range_m, found_belief "
+                "between 0 and 1, entry_look_headings 1 to 16 and reopen_area_share above 0",
+                params.scope()));
+        }
+    }
+
+    [[nodiscard]] StrategyNeeds needs() const override
+    {
+        return { .cameras = true, .second_looks = false, .target = true };
+    }
+
+    [[nodiscard]] StrategyPlan next(PlanningContext& context) override
+    {
+        if (context.target != target_)
+        {
+            restart(context.target);
+        }
+        const WorldSnapshot& world   = *context.world;
+        const auto           matches = matchesOf(context);
+        // The last plan was a match's verify look: from that close, a belief that held is a find.
+        if (const int looked = std::exchange(verifying_, 0); looked != 0)
+        {
+            for (const MappedObject* match : matches)
+            {
+                if (match->id == looked && rangeTo(*match, context.robot) <= verify_max_range_m_ &&
+                    believed(*match, context))
+                {
+                    return found(*match, context.robot);
+                }
+            }
+        }
+        if (const MappedObject* match = nearestUnverified(matches, context.robot))
+        {
+            verified_.insert(match->id);
+            if (auto view = verifyView(context, *match))
+            {
+                verifying_ = match->id;
+                return { .plan = std::move(*view), .used_second_look = false, .pass = "verify" };
+            }
+            // Nowhere nearer to stand: what is believed already is the find.
+            if (believed(*match, context))
+            {
+                return found(*match, context.robot);
+            }
+        }
+        if (auto view = glimpseView(context))
+        {
+            return { .plan = std::move(*view), .used_second_look = false, .pass = "glimpse" };
+        }
+        reopenGrownRooms(*world.rooms);
+        const Room* here =
+            world.rooms->byLabel(world.rooms->labelAt(context.robot.x, context.robot.y));
+        if (here != nullptr && !searched_.contains(here->id) && entered_.insert(here->id).second)
+        {
+            return { .plan             = lookAround(context, here->id),
+                     .used_second_look = false,
+                     .pass             = "room " + here->id };
+        }
+        for (const Room* room = likeliestRoom(context); room != nullptr;
+             room             = likeliestRoom(context))
+        {
+            Plan inside = context.planner->nextCoverageInRoom(
+                *context.coverage,
+                world.rooms->labels(),
+                context.robot,
+                room->region.label,
+                world.plan);
+            if (inside.status != PlanStatus::kDone)
+            {
+                return { .plan             = std::move(inside),
+                         .used_second_look = false,
+                         .pass             = "room " + room->id };
+            }
+            searched_[room->id] = room->region.area;
+        }
+        // Every room mapped so far is searched: the frontiers lead to the rest.
+        Plan frontier = context.planner->nextFrontier(world.plan, world.geometry, context.robot);
+        if (frontier.status != PlanStatus::kDone)
+        {
+            return { .plan = std::move(frontier), .used_second_look = false, .pass = "frontier" };
+        }
+        Plan done;
+        done.status = PlanStatus::kDone;
+        done.reason = std::format("searched every room; no {} found", target_);
+        restart(target_);
+        return { .plan = std::move(done), .used_second_look = false, .pass = "search" };
+    }
+
+private:
+    void restart(const std::string& target)
+    {
+        target_    = target;
+        verifying_ = 0;
+        verified_.clear();
+        glanced_.clear();
+        entered_.clear();
+        searched_.clear();
+    }
+
+    /// Done: @p match is the find; the next request starts a new search.
+    [[nodiscard]] StrategyPlan found(const MappedObject& match, const Pose2D& robot)
+    {
+        Plan plan;
+        plan.status           = PlanStatus::kDone;
+        plan.viewpoint.target = match.id;
+        plan.reason           = std::format(
+            "found {} {} {:.1f} m away",
+            target_,
+            objectId(match.id),
+            rangeTo(match, robot));
+        restart(target_);
+        return { .plan = std::move(plan), .used_second_look = false, .pass = "search" };
+    }
+
+    [[nodiscard]] static double rangeTo(const MappedObject& object, const Pose2D& robot)
+    {
+        return std::hypot(object.box_centre.x() - robot.x, object.box_centre.y() - robot.y);
+    }
+
+    [[nodiscard]] bool believed(const MappedObject& object, const PlanningContext& context) const
+    {
+        return object.existence.probability(context.now_s) >= found_belief_;
+    }
+
+    /// The shown objects the target names well enough to count as finding it, best first.
+    [[nodiscard]] std::vector<const MappedObject*> matchesOf(const PlanningContext& context) const
+    {
+        std::vector<const MappedObject*> shown;
+        for (const auto& object : context.world->objects)
+        {
+            if (context.world->shown(*object))
+            {
+                shown.push_back(object.get());
+            }
+        }
+        std::vector<const MappedObject*> matches;
+        for (const SearchMatch& match :
+             searchObjects(shown, target_, {}, *context.room_types, *context.search))
+        {
+            if (match.score >= context.search->found_score)
+            {
+                matches.push_back(match.object);
+            }
+        }
+        return matches;
+    }
+
+    [[nodiscard]] const MappedObject*
+    nearestUnverified(const std::vector<const MappedObject*>& matches, const Pose2D& robot) const
+    {
+        const MappedObject* nearest = nullptr;
+        double              best    = std::numeric_limits<double>::infinity();
+        for (const MappedObject* match : matches)
+        {
+            if (!verified_.contains(match->id) && rangeTo(*match, robot) < best)
+            {
+                nearest = match;
+                best    = rangeTo(*match, robot);
+            }
+        }
+        return nearest;
+    }
+
+    /// A pose verify_standoff_m out from @p object, facing it, where its depth is close enough to
+    /// trust; none when no reachable spot is near it.
+    [[nodiscard]] std::optional<Plan>
+    verifyView(const PlanningContext& context, const MappedObject& object) const
+    {
+        const WorldSnapshot& world = *context.world;
+        TravelField          field;
+        field.compute(
+            world.plan,
+            world.geometry,
+            context.planner->params().walkClearance(),
+            context.robot.x,
+            context.robot.y);
+        const auto pose = approachPose(
+            world.cells,
+            field.travel(),
+            world.geometry,
+            world.footprintOf(object),
+            verify_standoff_m_,
+            *context.approach);
+        if (!pose)
+        {
+            return std::nullopt;
+        }
+        Plan plan{ PlanStatus::kViewpoint,
+                   context.planner->glance(pose->x, pose->y, pose->yaw),
+                   {} };
+        plan.viewpoint.kind   = ViewpointKind::kVerify;
+        plan.viewpoint.target = object.id;
+        plan.reason           = std::format("to look at {} up close", objectId(object.id));
+        return plan;
+    }
+
+    /// From where the nearest glimpse the target names was seen, facing it; each glimpse once.
+    [[nodiscard]] std::optional<Plan> glimpseView(PlanningContext& context)
+    {
+        const WorldSnapshot&             world = *context.world;
+        std::vector<const MappedObject*> glimpses;
+        for (const auto& object : world.objects)
+        {
+            if (!world.confirmed(*object) && object->state != ObjectState::kRemoved &&
+                !glanced_.contains(object->id))
+            {
+                glimpses.push_back(object.get());
+            }
+        }
+        const MappedObject* nearest = nullptr;
+        double              best    = std::numeric_limits<double>::infinity();
+        for (const SearchMatch& match :
+             searchObjects(glimpses, target_, {}, *context.room_types, *context.search))
+        {
+            const double distance = std::hypot(
+                match.object->seen_from.x() - context.robot.x,
+                match.object->seen_from.y() - context.robot.y);
+            if (match.score >= context.search->found_score && distance < best)
+            {
+                nearest = match.object;
+                best    = distance;
+            }
+        }
+        if (nearest == nullptr)
+        {
+            return std::nullopt;
+        }
+        glanced_.insert(nearest->id);
+        const Eigen::Vector2d to = nearest->box_centre - nearest->seen_from;
+        Plan                  plan{ PlanStatus::kViewpoint,
+                   context.planner->glance(
+                       nearest->seen_from.x(),
+                       nearest->seen_from.y(),
+                       std::atan2(to.y(), to.x())),
+                                    {} };
+        plan.viewpoint.kind   = ViewpointKind::kVerify;
+        plan.viewpoint.target = nearest->id;
+        plan.reason           = std::format("a second look at a glimpse of {}", target_);
+        return plan;
+    }
+
+    /// The unsearched room the target's kind is likeliest in, by the room-type table; the nearest
+    /// of equally likely rooms; null when every room is searched.
+    [[nodiscard]] const Room* likeliestRoom(const PlanningContext& context) const
+    {
+        const RoomTypeTable& table         = *context.room_types;
+        const auto           likely        = table.likelihood.find(table.canonical(target_));
+        const Room*          best          = nullptr;
+        double               best_weight   = -1.0;
+        double               best_distance = std::numeric_limits<double>::infinity();
+        for (const Room& room : context.world->rooms->rooms())
+        {
+            if (searched_.contains(room.id))
+            {
+                continue;
+            }
+            double weight = table.unlisted;
+            if (likely != table.likelihood.end())
+            {
+                const auto type = std::ranges::find(table.types, room.type);
+                if (type != table.types.end())
+                {
+                    weight = likely->second[static_cast<std::size_t>(type - table.types.begin())];
+                }
+            }
+            const double distance = std::hypot(
+                room.region.centroid_x - context.robot.x,
+                room.region.centroid_y - context.robot.y);
+            if (weight > best_weight || (weight == best_weight && distance < best_distance))
+            {
+                best          = &room;
+                best_weight   = weight;
+                best_distance = distance;
+            }
+        }
+        return best;
+    }
+
+    /// Searched rooms that SLAM has grown by more than reopen_area_share are searched again.
+    void reopenGrownRooms(const RoomModel& rooms)
+    {
+        for (const Room& room : rooms.rooms())
+        {
+            const auto searched = searched_.find(room.id);
+            if (searched != searched_.end() &&
+                room.region.area > searched->second * (1.0 + reopen_area_share_))
+            {
+                searched_.erase(searched);
+                entered_.erase(room.id);
+            }
+        }
+    }
+
+    /// A viewpoint where the robot stands, facing entry_look_headings ways round.
+    [[nodiscard]] Plan lookAround(const PlanningContext& context, const std::string& room) const
+    {
+        Viewpoint view =
+            context.planner->glance(context.robot.x, context.robot.y, context.robot.yaw);
+        view.kind = ViewpointKind::kLookAround;
+        view.headings.clear();
+        for (int step = 0; step < entry_look_headings_; ++step)
+        {
+            view.headings.push_back(std::remainder(
+                context.robot.yaw + (2.0 * std::numbers::pi * step / entry_look_headings_),
+                2.0 * std::numbers::pi));
+        }
+        Plan plan{ PlanStatus::kViewpoint, std::move(view), {} };
+        plan.reason = "a look around on entering " + room;
+        return plan;
+    }
+
+    double                        verify_standoff_m_;
+    double                        verify_max_range_m_;
+    double                        found_belief_;
+    double                        reopen_area_share_;
+    int                           entry_look_headings_;
+    int                           verifying_ = 0;  // The match the last plan went to look at.
+    std::string                   target_;
+    std::set<int>                 verified_;
+    std::set<int>                 glanced_;
+    std::set<std::string>         entered_;
+    std::map<std::string, double> searched_;  // Room id to its area when searched, m^2.
+};
+
+}  // namespace
+
+std::unique_ptr<ExplorationStrategy> makeTargetSearch(const Params& params)
+{
+    return std::make_unique<TargetSearchStrategy>(params);
+}
+
+}  // namespace canopy::detail

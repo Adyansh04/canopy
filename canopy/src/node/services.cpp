@@ -269,29 +269,14 @@ void WorldModelNode::onGetApproachPose(
     if (const Room* room = snapshot->rooms->byText(request->target))
     {
         // A room: its most open spot, facing along the walk to it.
-        const cv::Mat& clearance = reach.clearance();
-        double         best      = -1.0;
-        CellIndex      spot;
-        for (int y = 0; y < snapshot->geometry.height; ++y)
-        {
-            for (int x = 0; x < snapshot->geometry.width; ++x)
-            {
-                if (snapshot->rooms->labels().at<int>(y, x) == room->region.label &&
-                    clearance.at<float>(y, x) > best &&
-                    reach.reachable(snapshot->geometry.index(x, y)))
-                {
-                    best = clearance.at<float>(y, x);
-                    spot = { x, y };
-                }
-            }
-        }
-        if (best < approach_params_.robot_radius)
+        const auto spot = reach.mostOpenSpot(snapshot->rooms->labels(), room->region.label);
+        if (!spot || spot->clearance_m < approach_params_.robot_radius)
         {
             response->message = room->name + " has no reachable open spot";
             return;
         }
-        const double x                 = snapshot->geometry.centreX(spot.x);
-        const double y                 = snapshot->geometry.centreY(spot.y);
+        const double x                 = snapshot->geometry.centreX(spot->cell.x);
+        const double y                 = snapshot->geometry.centreY(spot->cell.y);
         response->success              = true;
         response->target_id            = room->id;
         response->pose.header.frame_id = map_frame_;

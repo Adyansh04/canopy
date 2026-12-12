@@ -77,7 +77,8 @@ Along the way:
 - Whether an object is still there is a belief, a persistence filter: detections raise it, a
   view that sees through where it stood lowers it, and time wears it down by its label's mean
   lifetime (`objects.existence.*`). Below `stale_below` the object is stale, below `remove_below`
-  removed.
+  removed, once a view has seen through where it stood since it was last detected: time alone
+  only lowers the belief, which `~/objects` reports as `existence`.
 - A still view clears the voxels it sees more than `objects.miss_margin` past, so a box shrinks
   where part of an object went. An object it occludes keeps its voxels and its belief.
 - An object found elsewhere after it went missing keeps its id when it has the same label (or
@@ -218,14 +219,41 @@ ros2 launch canopy world_model.launch.py world_dir:=/data/worlds/home rviz:=true
 
 Whatever drives the robot (a behavior tree, a state machine, an agent) repeats:
 
-1. `~/next_viewpoint` in `frontier` mode until it answers done. Walk to each pose, face each
-   heading, then `~/report_viewpoint` whether the pose was reached.
-2. The same in `coverage` mode, waiting a couple of seconds at each heading for the detector.
-3. `~/clean_up`, then `~/save`.
+1. `~/next_viewpoint` with a `strategy` until it answers done. Walk to each pose, face each
+   heading, waiting a couple of seconds at each for the detector, then `~/report_viewpoint`
+   whether the pose was reached.
+2. `~/clean_up`, then `~/save`.
+
+The strategies are configured under `strategies` (each from `strategy.<name>.type`, the name when
+unset); a request names one or gets `default_strategy`. Built in: `frontier` walks to frontiers
+until SLAM's map stops growing, `coverage` makes the cameras see what the map holds (second looks
+at glimpses first, pockets of unknown last), `two_pass` runs the first, then the second, and
+`room_by_room`, the default, closes the map with frontiers, then takes one room at a time: a look
+around where it first stands in it, its camera viewpoints and second looks, then the room behind
+the nearest doorway, with the pockets last. A room it finished opens again when SLAM grows it by
+more than `reopen_area_share`.
+
+`target_search` looks for the request's `target`, such as `mug`, and is refused without one. It
+first looks at each object the target names from `verify_standoff_m` away, then takes a second
+look at each glimpse of one from where it was seen, then searches the rooms the target is
+likeliest in by `room_types.yaml` (the nearest of equals first), each with a look around on
+entering, and follows frontiers to rooms not mapped yet. It answers done with the find's
+`target_id` once a verify look leaves it believed above `found_belief` within
+`verify_max_range_m`, or with no `target_id` once every room is searched.
+
+`reverify` patrols a long session: it looks again at each object believed below `verify_below`,
+nearest first, then looks around each room whose floor was seen within `coverage.max_age_s` on
+less than `fresh_floor_share` of it, from the room's most open spot. It answers done once nothing
+is left in doubt; the next request starts another patrol.
+
+Each viewpoint says what it is for in `kind`: `frontier`, `coverage`, `look_around`, `verify` or
+`reverify` (with the object in `target_id` when it is about one).
 
 `~/next_viewpoint` may also answer *unavailable* (no map or pose yet, or SLAM still catching up
 with the last viewpoint: ask again shortly) or *stuck* (the last few viewpoints all went unreached
-from where the robot stands: move it off, say a step to more clearance, and ask again).
+from where the robot stands: move it off, say a step to more clearance, and ask again) or
+*refused* (no strategy by that name, or a `target_search` without a target: asking again the same
+way will not help).
 
 Nav2's `NavigateToPose` and `Spin` are enough for the walking. grove-g1's `explore.xml` is one
 such tree.

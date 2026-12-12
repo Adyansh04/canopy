@@ -92,6 +92,13 @@ void ObjectMap::settle(MappedObject& object, double now) const
     {
         return;  // Gone for good, unless an operator brings it back.
     }
+    // Missing means looked at and not found: time alone lowers the belief, and the low belief
+    // becomes a state only once a look has seen through the object's place since it was detected.
+    if (!object.existence.missedSinceDetected())
+    {
+        object.state = ObjectState::kActive;
+        return;
+    }
     const double belief = object.existence.probability(now);
     object.state        = belief < params_.existence.remove_below ? ObjectState::kRemoved :
                           belief < params_.existence.stale_below  ? ObjectState::kStale :
@@ -210,7 +217,10 @@ std::vector<const MappedObject*> ObjectMap::glimpses() const
     std::vector<const MappedObject*> out;
     for (const MappedObject& object : objects_)
     {
-        if (object.state == ObjectState::kRemoved || confirmed(object))
+        // One sighting from a moving frame is a blur's worth of evidence: worth a walk back once a
+        // second sighting, still or moving, agrees.
+        if (object.state == ObjectState::kRemoved || confirmed(object) ||
+            (!object.still_seen && object.observations < 2))
         {
             continue;
         }
@@ -230,8 +240,30 @@ std::vector<const MappedObject*> ObjectMap::glimpses() const
 void ObjectMap::relateSupports()
 {
     ++version_;
-    for (MappedObject& object : objects_)
+    // A mask's edge drags a little of what an object stands on into its voxels: its bottom is
+    // where nine in ten of them lie above, not its lowest voxel.
+    std::vector<double> bottoms(objects_.size());
+    std::vector<double> heights;
+    for (std::size_t slot = 0; slot < objects_.size(); ++slot)
     {
+        heights.clear();
+        for (const std::uint64_t key : objects_[slot].voxels)
+        {
+            heights.push_back(centreOf(key).z());
+        }
+        if (heights.empty())
+        {
+            bottoms[slot] = objects_[slot].z_min;
+            continue;
+        }
+        const auto tenth = heights.begin() + static_cast<std::ptrdiff_t>(heights.size() / 10);
+        std::nth_element(heights.begin(), tenth, heights.end());
+        bottoms[slot] = std::max(objects_[slot].z_min, *tenth - (0.5 * params_.voxel));
+    }
+    for (std::size_t slot = 0; slot < objects_.size(); ++slot)
+    {
+        MappedObject& object   = objects_[slot];
+        const double  bottom   = bottoms[slot];
         object.support         = 0;
         double       best_top  = -1.0;
         const double footprint = object.box_size.x() * object.box_size.y();
@@ -242,8 +274,8 @@ void ObjectMap::relateSupports()
             {
                 continue;
             }
-            if (object.z_min < under.top - params_.support_below ||
-                object.z_min > under.top + params_.support_above)
+            if (bottom < under.top - params_.support_below ||
+                bottom > under.top + params_.support_above)
             {
                 continue;
             }

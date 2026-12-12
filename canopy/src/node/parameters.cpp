@@ -318,6 +318,16 @@ void WorldModelNode::declareParameters()
     source_names_ = declare_parameter<std::vector<std::string>>(
         "sources",
         std::vector<std::string>{ "camera", "lidar" });
+    // Likewise each strategy under strategy.<name>.; createStrategies() makes them at configure.
+    strategy_names_ = declare_parameter<std::vector<std::string>>(
+        "strategies",
+        std::vector<std::string>{ "room_by_room",
+                                  "two_pass",
+                                  "frontier",
+                                  "coverage",
+                                  "target_search",
+                                  "reverify" });
+    declareInto(*this, "default_strategy", default_strategy_);
 }
 
 }  // namespace canopy
