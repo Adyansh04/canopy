@@ -160,6 +160,7 @@ struct ObjectEvent
     std::string     detail;
     /// Where it was before, for kMoved: its footprint's centre then, map frame.
     std::optional<Eigen::Vector2d> from;
+    SourceId source = kNoSource;  ///< Whose observation made it happen; none for time.
 
     friend bool operator==(const ObjectEvent&, const ObjectEvent&) = default;
 };
@@ -216,6 +217,10 @@ struct MappedObject
     bool        still_seen = true;
     ObjectState state      = ObjectState::kActive;
     int         support    = 0;  ///< Id of the object it rests on, 0 if none.
+    /// Bit n set: source n has observed it since the world was loaded.
+    std::uint32_t sources = 0;
+    /// The source whose observation or view changed it in the fusion step under way.
+    SourceId touched_by = kNoSource;
     /// Stamps of the latest counted sightings, oldest first, s: a mask that comes back late counts
     /// against these, not only against the newest.
     std::vector<double> sighting_stamps;

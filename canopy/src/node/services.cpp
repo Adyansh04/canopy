@@ -30,36 +30,108 @@ std::vector<SearchMatch> WorldModelNode::matchObjects(
     const WorldSnapshot& world, const std::string& query, const std::string& room,
     const std::vector<float>& query_embedding) const
 {
-    const Room* in_room = room.empty() ? nullptr : world.rooms->byText(room);
-    if (!room.empty() && in_room == nullptr)
+    ObjectQuery asked;
+    asked.text      = query;
+    asked.embedding = query_embedding;
+    asked.now_s     = now().seconds();
+    if (!room.empty())
     {
-        return {};  // A room nobody knows: "not found", never "found somewhere else".
-    }
-    std::vector<const MappedObject*> candidates;
-    for (const auto& object : world.objects)
-    {
-        if (world.shown(*object) &&
-            (in_room == nullptr ||
-             world.roomAt(object->box_centre.x(), object->box_centre.y()) == in_room))
+        asked.room = world.rooms->byText(room);
+        if (asked.room == nullptr)
         {
-            candidates.push_back(object.get());
+            return {};  // A room nobody knows: "not found", never "found somewhere else".
         }
     }
-    return searchObjects(candidates, query, query_embedding, room_types_, search_);
+    return runQuery(world, asked, room_types_, search_);
+}
+
+std::optional<ObjectQuery> WorldModelNode::queryOf(
+    const WorldSnapshot& world, const canopy_msgs::srv::FindObjects::Request& request,
+    std::string& problem) const
+{
+    const auto object_called = [&world](const std::string& id) -> const MappedObject* {
+        for (const auto& object : world.objects)
+        {
+            if (world.shown(*object) && objectId(object->id) == id)
+            {
+                return object.get();
+            }
+        }
+        return nullptr;
+    };
+    ObjectQuery query;
+    query.text          = request.query;
+    query.embedding     = request.query_embedding;
+    query.now_s         = now().seconds();
+    query.min_existence = request.min_existence;
+    query.include_stale = request.include_stale;
+    if (request.seen_after.sec != 0 || request.seen_after.nanosec != 0)
+    {
+        query.seen_after_s = detail::seconds(request.seen_after);
+    }
+    if (!request.room.empty())
+    {
+        query.room = world.rooms->byText(request.room);
+        if (query.room == nullptr)
+        {
+            problem = "no room called '" + request.room + "'";
+            return std::nullopt;
+        }
+    }
+    if (request.near_radius > 0.0F)
+    {
+        query.near_radius_m = request.near_radius;
+        query.near          = Eigen::Vector2d(request.near.x, request.near.y);
+        if (!request.near_object_id.empty())
+        {
+            const MappedObject* near = object_called(request.near_object_id);
+            if (near == nullptr)
+            {
+                problem = "no object '" + request.near_object_id + "' to search near";
+                return std::nullopt;
+            }
+            query.near = near->box_centre;
+        }
+    }
+    const auto relation = relationNamed(request.relation);
+    if (!relation)
+    {
+        problem = "relation '" + request.relation + "' is none of on, in, under";
+        return std::nullopt;
+    }
+    query.relation = *relation;
+    if (query.relation != Relation::kNone)
+    {
+        const MappedObject* other = object_called(request.relation_object_id);
+        if (other == nullptr)
+        {
+            problem = "no object '" + request.relation_object_id + "' for '" + request.relation +
+                      "'; find_objects gives ids";
+            return std::nullopt;
+        }
+        query.relation_object = other->id;
+    }
+    return query;
 }
 
 void WorldModelNode::onFindObjects(
     const canopy_msgs::srv::FindObjects::Request::SharedPtr&  request,
     const canopy_msgs::srv::FindObjects::Response::SharedPtr& response) const
 {
-    const auto snapshot = world();
-    const auto matches =
-        matchObjects(*snapshot, request->query, request->room, request->query_embedding);
-    const auto limit = request->max_results == 0 ? std::size_t{ 10 } :
-                                                   static_cast<std::size_t>(request->max_results);
+    const auto  snapshot = world();
+    std::string problem;
+    const auto  query = queryOf(*snapshot, *request, problem);
+    if (!query)
+    {
+        response->message = problem;
+        return;
+    }
+    const auto matches = runQuery(*snapshot, *query, room_types_, search_);
+    const auto limit   = request->max_results == 0 ? std::size_t{ 10 } :
+                                                     static_cast<std::size_t>(request->max_results);
     for (std::size_t i = 0; i < matches.size() && i < limit; ++i)
     {
-        response->objects.push_back(toMessage(*snapshot, *matches[i].object));
+        response->objects.push_back(toMessage(*snapshot, *matches[i].object, query->now_s));
         response->scores.push_back(static_cast<float>(matches[i].score));
     }
     response->found = !matches.empty() && matches.front().score >= search_.found_score;
@@ -121,6 +193,17 @@ void WorldModelNode::onFindObjects(
     if (!rooms.empty())
     {
         response->message += (response->message.empty() ? "in " : "; in ") + rooms;
+    }
+    // What the answer stands in relation to, by label and id, so a reader sees which was meant.
+    for (const auto& object : snapshot->objects)
+    {
+        if (query->relation != Relation::kNone && object->id == query->relation_object)
+        {
+            const std::string related =
+                std::format("{} the {} {}", request->relation, object->label(), objectId(object->id));
+            response->message =
+                related + (response->message.empty() ? "" : "; " + response->message);
+        }
     }
 }
 
@@ -355,8 +438,13 @@ void WorldModelNode::onSave(const std::shared_ptr<rmw_request_id_t>& header)
     });
 }
 
+std::string WorldModelNode::sourceName(SourceId source) const
+{
+    return source < source_names_.size() ? source_names_[source] : std::string{};
+}
+
 canopy_msgs::msg::ObjectEvent
-WorldModelNode::eventMessage(const ObjectEvent& event, const RoomModel& rooms)
+WorldModelNode::eventMessage(const ObjectEvent& event, const RoomModel& rooms) const
 {
     canopy_msgs::msg::ObjectEvent out;
     out.stamp      = detail::stampOf(event.stamp);
@@ -370,9 +458,13 @@ WorldModelNode::eventMessage(const ObjectEvent& event, const RoomModel& rooms)
         out.room_id = room->id;
     }
     out.other_id = event.other != 0 ? objectId(event.other) : std::string{};
-    out.detail   = event.from && event.detail.empty() ?
-                       std::format("from {:.2f}, {:.2f}", event.from->x(), event.from->y()) :
-                       event.detail;
+    out.detail   = event.detail;
+    if (event.from)
+    {
+        out.from_position.x = event.from->x();
+        out.from_position.y = event.from->y();
+    }
+    out.source = sourceName(event.source);
     return out;
 }
 

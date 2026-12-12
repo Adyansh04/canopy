@@ -285,10 +285,13 @@ void WorldModelNode::subscribe()
 
 void WorldModelNode::advertise()
 {
-    rooms_pub_    = create_publisher<canopy_msgs::msg::RoomArray>("~/rooms", latchedQos());
-    objects_pub_  = create_publisher<canopy_msgs::msg::WorldObjectArray>("~/objects", latchedQos());
-    coverage_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("~/coverage", latchedQos());
-    walls_pub_    = create_publisher<nav_msgs::msg::OccupancyGrid>("~/walls", latchedQos());
+    rooms_pub_   = create_publisher<canopy_msgs::msg::RoomArray>("~/rooms", latchedQos());
+    objects_pub_ = create_publisher<canopy_msgs::msg::WorldObjectArray>("~/objects", latchedQos());
+    // The same objects as vision_msgs boxes, for tools that read only those.
+    detections_pub_ =
+        create_publisher<vision_msgs::msg::Detection3DArray>("~/detections_3d", latchedQos());
+    coverage_pub_   = create_publisher<nav_msgs::msg::OccupancyGrid>("~/coverage", latchedQos());
+    walls_pub_      = create_publisher<nav_msgs::msg::OccupancyGrid>("~/walls", latchedQos());
     floor_plan_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("~/floor_plan", latchedQos());
     trail_pub_      = create_publisher<nav_msgs::msg::Path>("~/trail", latchedQos());
     markers_pub_    = create_publisher<visualization_msgs::msg::MarkerArray>(
@@ -465,6 +468,7 @@ void WorldModelNode::release()
     sources_.clear();
     rooms_pub_.reset();
     objects_pub_.reset();
+    detections_pub_.reset();
     coverage_pub_.reset();
     walls_pub_.reset();
     floor_plan_pub_.reset();

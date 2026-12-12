@@ -1,0 +1,115 @@
+/**
+ * @file object_query.cpp
+ * @brief Filters, then scoring: the one path find_objects answers by.
+ */
+
+#include "canopy/query/object_query.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace canopy
+{
+namespace
+{
+
+/// Whether @p point lies inside @p object's footprint, its oriented box on the floor.
+bool overFootprint(const MappedObject& object, const Eigen::Vector2d& point)
+{
+    const Eigen::Vector2d offset = point - object.box_centre;
+    const double          c      = std::cos(object.box_yaw);
+    const double          s      = std::sin(object.box_yaw);
+    const double          along  = (c * offset.x()) + (s * offset.y());
+    const double          across = (-s * offset.x()) + (c * offset.y());
+    return std::abs(along) <= 0.5 * object.box_size.x() &&
+           std::abs(across) <= 0.5 * object.box_size.y();
+}
+
+}  // namespace
+
+std::optional<Relation> relationNamed(std::string_view word)
+{
+    if (word.empty())
+    {
+        return Relation::kNone;
+    }
+    if (equalsIgnoringCase(word, "on"))
+    {
+        return Relation::kOn;
+    }
+    if (equalsIgnoringCase(word, "in"))
+    {
+        return Relation::kIn;
+    }
+    if (equalsIgnoringCase(word, "under"))
+    {
+        return Relation::kUnder;
+    }
+    return std::nullopt;
+}
+
+bool relates(const MappedObject& object, Relation relation, const MappedObject& other)
+{
+    switch (relation)
+    {
+        case Relation::kNone:
+            return true;
+        case Relation::kOn:
+            return object.support == other.id;
+        case Relation::kIn:
+        {
+            const Eigen::Vector2d centre = object.box_centre;
+            const double          middle = 0.5 * (object.z_min + object.z_max);
+            return object.id != other.id && overFootprint(other, centre) && middle >= other.z_min &&
+                   middle <= other.z_max;
+        }
+        case Relation::kUnder:
+            // Below the other's top surface, within its footprint, and not resting on it.
+            return object.id != other.id && object.support != other.id &&
+                   overFootprint(other, object.box_centre) && object.z_max <= other.top;
+    }
+    return false;
+}
+
+std::vector<SearchMatch> runQuery(
+    const WorldSnapshot& world, const ObjectQuery& query, const RoomTypeTable& types,
+    const SearchParams& params)
+{
+    const MappedObject* other = nullptr;
+    if (query.relation != Relation::kNone)
+    {
+        for (const auto& object : world.objects)
+        {
+            if (object->id == query.relation_object)
+            {
+                other = object.get();
+                break;
+            }
+        }
+        if (other == nullptr)
+        {
+            return {};  // Related to nothing known: nothing can stand to it.
+        }
+    }
+    const double                     near_squared = query.near_radius_m * query.near_radius_m;
+    std::vector<const MappedObject*> candidates;
+    candidates.reserve(world.objects.size());
+    for (const auto& held : world.objects)
+    {
+        const MappedObject& object = *held;
+        if (!world.shown(object) || object.last_seen < query.seen_after_s ||
+            (!query.include_stale && object.state == ObjectState::kStale) ||
+            object.existence.probability(query.now_s) < query.min_existence ||
+            (query.near && (object.box_centre - *query.near).squaredNorm() > near_squared) ||
+            (other != nullptr && !relates(object, query.relation, *other)) ||
+            (query.room != nullptr &&
+             world.roomAt(object.box_centre.x(), object.box_centre.y()) != query.room))
+        {
+            continue;
+        }
+        candidates.push_back(&object);
+    }
+    return searchObjects(candidates, query.text, query.embedding, types, params);
+}
+
+}  // namespace canopy

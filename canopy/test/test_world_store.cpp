@@ -99,7 +99,8 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
                    .at     = { 1.0, 2.0 },
                    .other  = 9,
                    .detail = {},
-                   .from   = std::nullopt },
+                   .from   = std::nullopt,
+                   .source = kNoSource },
         { .stamp  = 99.0,
                    .id     = 12,
                    .kind   = ObjectEvent::Kind::kRemoved,
@@ -107,7 +108,8 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
                    .at     = { 1.1, 2.0 },
                    .other  = 0,
                    .detail = "clean-up: the floor",
-                   .from   = std::nullopt },
+                   .from   = std::nullopt,
+                   .source = kNoSource },
     };
 
     const std::string directory =
@@ -204,7 +206,8 @@ TEST(WorldStore, CarriesSavedStampsIntoTheLoadingClock)
                                 .at     = { 0.0, 0.0 },
                                 .other  = 0,
                                 .detail = {},
-                                .from   = std::nullopt });
+                                .from   = std::nullopt,
+                                .source = kNoSource });
     ASSERT_EQ(saveWorld(directory.string(), snapshot), "");
     std::string error;
     auto        loaded = loadWorld(directory.string(), error);

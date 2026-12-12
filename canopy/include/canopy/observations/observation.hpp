@@ -15,6 +15,7 @@
 #include <Eigen/Geometry>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory_resource>
 #include <optional>
 #include <span>
@@ -29,6 +30,8 @@ namespace canopy
 
 /// Index of a configured source.
 using SourceId = std::uint16_t;
+/// No source: what time or housekeeping did.
+inline constexpr SourceId kNoSource = std::numeric_limits<SourceId>::max();
 /// Index of a configured robot.
 using RobotId = std::uint16_t;
 

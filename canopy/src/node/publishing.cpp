@@ -38,8 +38,28 @@ nav_msgs::msg::OccupancyGrid WorldModelNode::gridMessage(const cv::Mat& cells) c
     return grid;
 }
 
+namespace
+{
+
+/// A published object as a vision_msgs box: its id, label and belief.
+vision_msgs::msg::Detection3D detectionOf(const canopy_msgs::msg::WorldObject& object)
+{
+    vision_msgs::msg::Detection3D box;
+    box.id          = object.id;
+    box.bbox.center = object.pose;
+    box.bbox.size   = object.size;
+    vision_msgs::msg::ObjectHypothesisWithPose hypothesis;
+    hypothesis.hypothesis.class_id = object.label;
+    hypothesis.hypothesis.score    = object.existence;
+    hypothesis.pose.pose           = object.pose;
+    box.results.push_back(std::move(hypothesis));
+    return box;
+}
+
+}  // namespace
+
 canopy_msgs::msg::WorldObject
-WorldModelNode::toMessage(const WorldSnapshot& world, const MappedObject& object)
+WorldModelNode::toMessage(const WorldSnapshot& world, const MappedObject& object, double now_s) const
 {
     canopy_msgs::msg::WorldObject out;
     out.id         = objectId(object.id);
@@ -61,6 +81,14 @@ WorldModelNode::toMessage(const WorldSnapshot& world, const MappedObject& object
     out.first_seen   = detail::stampOf(object.first_seen);
     out.last_seen    = detail::stampOf(object.last_seen);
     out.state        = static_cast<std::uint8_t>(object.state);
+    out.existence    = static_cast<float>(object.existence.probability(now_s));
+    for (std::size_t source = 0; source < source_names_.size() && source < 32; ++source)
+    {
+        if ((object.sources & (1U << source)) != 0U)
+        {
+            out.sources.push_back(source_names_[source]);
+        }
+    }
     return out;
 }
 
@@ -193,14 +221,18 @@ void WorldModelNode::publishState()
     const auto                         snapshot = world();
     canopy_msgs::msg::WorldObjectArray objects;
     objects.header = rooms.header;
+    vision_msgs::msg::Detection3DArray boxes;
+    boxes.header = rooms.header;
     for (const auto& object : snapshot->objects)
     {
         if (snapshot->shown(*object))
         {
-            objects.objects.push_back(toMessage(*snapshot, *object));
+            objects.objects.push_back(toMessage(*snapshot, *object, stamp.seconds()));
+            boxes.detections.push_back(detectionOf(objects.objects.back()));
         }
     }
     objects_pub_->publish(objects);
+    detections_pub_->publish(boxes);
 
     nav_msgs::msg::OccupancyGrid coverage;
     coverage.header                    = rooms.header;

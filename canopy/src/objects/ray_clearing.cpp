@@ -133,6 +133,7 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
             if (evidence >= needed)
             {
                 object.existence.observe(view.stamp, false, reliabilityOf(view.source));
+                object.touched_by = view.source;
                 settle(object, view.stamp);
             }
             continue;
@@ -223,6 +224,7 @@ void ObjectMap::clearScan(const ScanView& scan)
         if (evidence >= needed && through >= (7 * evidence) / 10)
         {
             object.existence.observe(scan.stamp, false, reliabilityOf(scan.source));
+            object.touched_by = scan.source;
             settle(object, scan.stamp);
             changed = true;
         }

@@ -80,9 +80,10 @@ std::optional<ObjectEvent::Kind> kindNamed(std::string_view name)
 void ObjectMap::noteChanges(double stamp)
 {
     ++version_;
-    for (const MappedObject& object : objects_)
+    for (MappedObject& object : objects_)
     {
         note(object, stamp);
+        object.touched_by = kNoSource;  // The step is over: what comes next is another's doing.
     }
 }
 
@@ -109,7 +110,8 @@ void ObjectMap::note(const MappedObject& object, double stamp)
                        .at     = object.box_centre,
                        .other  = 0,
                        .detail = {},
-                       .from   = std::nullopt };
+                       .from   = std::nullopt,
+                       .source = object.touched_by };
     const auto  found = noted_.find(object.id);
     if (found == noted_.end())
     {

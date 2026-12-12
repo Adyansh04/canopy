@@ -93,13 +93,17 @@ Along the way:
   from where the sofa really is. It stands square to a side, as near its middle as a short walk
   allows, and at a corner only when no side is clear (`approach.*` in `config/canopy.yaml`).
 
-### Finding things (`object_search`)
+### Finding things (`query`, `object_search`)
 
 - A query matches an object's id (`O12`), or its label or name in the room table's words: full
   marks. A label or name holding the query, or held by it, scores less, the caption less again,
   and a runner-up label by its share of the votes.
 - A query embedding scores by cosine (`search.embedding_*`); the better of the two counts.
 - A stale object scores half. A query of only words such as "all the objects" lists everything.
+- Filters run before the scoring: the room, how recently it was seen, the belief that it is still
+  there, a distance from a point or another object, and a relation to another object: `on`
+  (resting on it), `in` (its centre inside the other's box) or `under` (below the other's top,
+  within its footprint).
 
 ## Node: `canopy` (executable `world_model`, component `canopy::WorldModelNode`)
 
@@ -136,7 +140,8 @@ queries wait for fusion.
 | Sub | `descriptions` | `canopy_msgs/Description` from canopy_perception's `object_describer` |
 | Sub | `planning.keepout_mask_topic` | `nav_msgs/OccupancyGrid` (latched), optional: a keep-out mask as Nav2's keepout filter reads it (100 kept out); exploration and the camera pass plan only where it leaves the robot free |
 | Pub | `~/rooms` | `canopy_msgs/RoomArray` (latched): outline, doorways, type, coverage |
-| Pub | `~/objects` | `canopy_msgs/WorldObjectArray` (latched) |
+| Pub | `~/objects` | `canopy_msgs/WorldObjectArray` (latched): each with its belief (`existence`) and the sources that saw it |
+| Pub | `~/detections_3d` | `vision_msgs/Detection3DArray` (latched): the same objects as boxes, id in `id`, label and belief in the hypothesis |
 | Pub | `~/coverage` | `nav_msgs/OccupancyGrid` for RViz: 90 still to see, 99 written off |
 | Pub | `~/floor_plan`, `~/walls` | `nav_msgs/OccupancyGrid` (latched): the saved floor plan, and the walls-only map |
 | Pub | `~/trail` | `nav_msgs/Path` (latched): where the robot has walked |
@@ -146,7 +151,7 @@ queries wait for fusion.
 | Pub | `~/timing` | `diagnostic_msgs/DiagnosticArray` every `timing_period_s` (10 s): count, mean, p50, p90, p99 and maximum of the depth, mask, cloud, observations, state and plan work since the last |
 | Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: that camera's keyframes, one per view from a still base and camera (`keyframe.*`), while a detector with `still_frames` reads them; each is kept with its depth and poses until its masks come back, so a slow detector's masks still land |
 | Srv | `~/next_viewpoint`, `~/report_viewpoint` | the exploration loop |
-| Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them; `searched_coverage` counts what the camera saw within `coverage.max_age_s` |
+| Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given, near a point or object, `on`, `in` or `under` another, seen since a time, believed above `min_existence`; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them; `searched_coverage` counts what the camera saw within `coverage.max_age_s` |
 | Srv | `~/object_history` | `canopy_msgs/ObjectHistory`: what happened to the objects a query names, oldest first: when each appeared, moved, went missing (looked at and not found), was seen again, removed or merged, and the object it may have become after a move |
 | Srv | `~/save` | `std_srvs/Trigger`: writes the world to `world_dir` (it also saves every minute), unless someone else changed it on disk since |
 | Srv | `~/reload` | `std_srvs/Trigger`: takes the world in `world_dir` as it is on disk now, e.g. after the map editor |
