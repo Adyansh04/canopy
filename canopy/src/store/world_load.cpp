@@ -123,6 +123,11 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
                                          grid["width"].as<int>(),
                                          grid["height"].as<int>() };
         const GridGeometry& geometry = world.geometry;
+        if (const YAML::Node saved = yaml["saved"])
+        {
+            world.saved_stamp_s = saved["stamp"].as<double>(0.0);
+            world.saved_wall_s  = saved["wall"].as<double>(0.0);
+        }
         if (!std::isfinite(geometry.resolution) || geometry.resolution <= 0.0 ||
             !std::isfinite(geometry.origin_x) || !std::isfinite(geometry.origin_y) ||
             geometry.width <= 0 || geometry.height <= 0 ||
@@ -159,14 +164,38 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
             {
                 object.votes[vote.first.as<std::string>()] = vote.second.as<float>();
             }
-            object.name            = node["name"].as<std::string>("");
-            object.caption         = node["caption"].as<std::string>("");
-            object.observations    = node["observations"].as<int>(0);
-            object.first_seen      = node["first_seen"].as<double>(0.0);
-            object.last_seen       = node["last_seen"].as<double>(0.0);
-            object.misses          = node["misses"].as<int>(0);
-            object.top_seen        = node["top_seen"].as<bool>(false);
-            object.state           = stateOf(node["state"].as<std::string>("active"));
+            object.name         = node["name"].as<std::string>("");
+            object.caption      = node["caption"].as<std::string>("");
+            object.observations = node["observations"].as<int>(0);
+            object.first_seen   = node["first_seen"].as<double>(0.0);
+            object.last_seen    = node["last_seen"].as<double>(0.0);
+            object.top_seen     = node["top_seen"].as<bool>(false);
+            object.still_seen   = node["still_seen"].as<bool>(true);
+            object.state        = stateOf(node["state"].as<std::string>("active"));
+            if (const YAML::Node belief = node["existence"])
+            {
+                object.existence = ExistenceBelief::restored(
+                    {},
+                    { .probability   = belief["probability"].as<double>(1.0),
+                      .updated       = belief["updated"].as<double>(object.last_seen),
+                      .last_detected = belief["last_detected"].as<double>(object.last_seen),
+                      .last_absent   = belief["last_absent"].as<double>(object.last_seen - 1.0) });
+            }
+            else
+            {
+                // Saved before beliefs: as sure as its state says, as of its last sighting.
+                const double probability = object.state == ObjectState::kActive ? 1.0 :
+                                           object.state == ObjectState::kStale  ? 0.2 :
+                                                                                  0.0;
+                object.existence         = ExistenceBelief::restored(
+                    {},
+                    { .probability   = probability,
+                              .updated       = object.last_seen,
+                              .last_detected = object.last_seen,
+                              .last_absent   = object.state == ObjectState::kActive ?
+                                                   object.last_seen - 1.0 :
+                                                   object.last_seen + 1e-3 });
+            }
             object.best_view_score = node["best_view_score"].as<double>(0.0);
             object.operator_label  = node["operator_label"].as<std::string>("");
             object.operator_named  = node["operator_named"].as<bool>(false);
@@ -203,7 +232,11 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
                   .label  = node["label"].as<std::string>(""),
                   .at     = { node["at"][0].as<double>(0.0), node["at"][1].as<double>(0.0) },
                   .other  = node["other"].as<int>(0),
-                  .detail = node["detail"].as<std::string>("") });
+                  .detail = node["detail"].as<std::string>(""),
+                  .from   = node["from"] ? std::optional(Eigen::Vector2d(
+                                             node["from"][0].as<double>(0.0),
+                                             node["from"][1].as<double>(0.0))) :
+                                           std::nullopt });
         }
     }
     catch (const YAML::Exception& exception)
@@ -278,7 +311,7 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
     std::ifstream coverage(root / "coverage.bin", std::ios::binary);
     std::uint32_t cells = 0;
     if (!get(coverage, magic) || !get(coverage, version) || !get(coverage, cells) ||
-        magic != kMagic || (version != 1 && version != kCoverageVersion))
+        magic != kMagic || version < 1 || version > kCoverageVersion)
     {
         error = magic == kRetiredMagic ? std::string("coverage.bin") + kRetiredFormat :
                                          "coverage.bin is missing or not a world file";
@@ -302,6 +335,12 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
         }
         getLayer(coverage, world.structure_hits, cells);
         getLayer(coverage, world.band_clear, cells);
+    }
+    if (version >= 3)
+    {
+        get(coverage, world.seen_origin_s);
+        getLayer(coverage, world.seen_at, cells);
+        getLayer(coverage, world.surface_seen_at, cells);
     }
     if (!coverage)
     {

@@ -181,6 +181,7 @@ void ObjectMap::absorb(
     if (object.observations == 0)
     {
         object.first_seen = observation.stamp;
+        object.existence  = ExistenceBelief({}, observation.stamp);
         // Where the base stood: a second look stands the base there, and on a long robot the
         // camera is half a body nearer the object.
         const Eigen::Vector3f from = observation.base_origin.value_or(observation.sensor_origin);
@@ -194,16 +195,19 @@ void ObjectMap::absorb(
         ++object.observations;
         recordSighting(object.sighting_stamps, observation.stamp);
     }
-    object.last_seen = std::max(object.last_seen, observation.stamp);
-    object.misses    = 0;
-    object.state     = ObjectState::kActive;
+    object.last_seen  = std::max(object.last_seen, observation.stamp);
+    object.still_seen = object.still_seen || observation.motion == FrameMotion::kStill;
+    object.existence.setPrior(params_.existence.priorFor(object.label()));
+    object.existence.observe(observation.stamp, true, reliabilityOf(observation.source));
+    object.state = ObjectState::kActive;
     refreshShape(object);
 }
 
 void ObjectMap::absorbView(
     MappedObject& object, const Observation& observation, ObservationOutcome& outcome) const
 {
-    if (!observation.crop)
+    // A frame taken while moving is blurred: no view worth keeping.
+    if (!observation.crop || observation.motion == FrameMotion::kMoving)
     {
         return;
     }
@@ -315,6 +319,11 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
         MappedObject&       object  = objects_[pair.object];
         ObservationOutcome& outcome = fused.outcomes[pair.observation];
         outcome.object              = object.id;
+        // A frame taken while moving is too loose in pose to reshape what is confirmed.
+        if (observations[pair.observation].motion == FrameMotion::kMoving && confirmed(object))
+        {
+            continue;
+        }
         absorb(object, detections_[pair.observation], observations[pair.observation]);
         absorbView(object, observations[pair.observation], outcome);
     }
@@ -326,6 +335,7 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
         }
         MappedObject object;
         object.id                = next_id_++;
+        object.still_seen        = false;
         fused.outcomes[m].object = object.id;
         absorb(object, detections_[m], observations[m]);
         absorbView(object, observations[m], fused.outcomes[m]);
@@ -341,6 +351,11 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
     // A camera's frame looks for what is gone, sparing what the same source saw in it.
     for (const SourceView& view : batch.views())
     {
+        if (const auto* scan = std::get_if<ScanView>(&view))
+        {
+            clearScan(*scan);
+            continue;
+        }
         const auto* depth = std::get_if<DepthView>(&view);
         if (depth == nullptr)
         {
@@ -355,7 +370,7 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
                 matched.push_back(fused.outcomes[m].object);
             }
         }
-        checkAbsence(*depth, matched);
+        clearView(*depth, matched);
     }
     if (!last_housekeeping_ || now - *last_housekeeping_ >= params_.housekeeping_period_s)
     {
@@ -365,11 +380,25 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
         {
             mergeDuplicates();
             pruneUnconfirmed(now);
+            // Time wears every belief down, seen or not.
+            for (MappedObject& object : objects_)
+            {
+                settle(object, now);
+            }
         }
         last_housekeeping_ = now;
     }
-    relateSupports();
     const std::size_t known = events_.size();
+    // An object found again elsewhere keeps its id: what the batch saw of it is the old object's.
+    for (const auto& [dropped, kept] : linkMoves(now))
+    {
+        for (ObservationOutcome& outcome : fused.outcomes)
+        {
+            outcome.object = outcome.object == dropped ? kept : outcome.object;
+        }
+        std::ranges::replace(fused.changed_ids, dropped, kept);
+    }
+    relateSupports();
     noteChanges(now);
     fused.events.assign(
         events_.begin() + static_cast<std::ptrdiff_t>(std::min(known, events_.size())),

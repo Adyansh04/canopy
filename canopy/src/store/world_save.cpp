@@ -8,6 +8,7 @@
 #include <charconv>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 
 #include "canopy/objects/object_search.hpp"
@@ -98,6 +99,10 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
     yaml << YAML::Key << "next_room" << YAML::Value << world.next_room;
     yaml << YAML::Key << "next_object" << YAML::Value << world.next_object;
     yaml << YAML::Key << "voxel" << YAML::Value << world.voxel;
+    yaml << YAML::Key << "saved" << YAML::Value << YAML::Flow << YAML::BeginMap;
+    yaml << YAML::Key << "stamp" << YAML::Value << world.saved_stamp_s;
+    yaml << YAML::Key << "wall" << YAML::Value << world.saved_wall_s;
+    yaml << YAML::EndMap;
     yaml << YAML::Key << "rooms" << YAML::Value << YAML::BeginSeq;
     for (const RoomRecord& room : world.rooms)
     {
@@ -142,8 +147,14 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
         yaml << YAML::Key << "observations" << YAML::Value << object.observations;
         yaml << YAML::Key << "first_seen" << YAML::Value << object.first_seen;
         yaml << YAML::Key << "last_seen" << YAML::Value << object.last_seen;
-        yaml << YAML::Key << "misses" << YAML::Value << object.misses;
+        const ExistenceBelief::State belief = object.existence.state();
+        yaml << YAML::Key << "existence" << YAML::Value << YAML::Flow << YAML::BeginMap << YAML::Key
+             << "probability" << YAML::Value << belief.probability << YAML::Key << "updated"
+             << YAML::Value << belief.updated << YAML::Key << "last_detected" << YAML::Value
+             << belief.last_detected << YAML::Key << "last_absent" << YAML::Value
+             << belief.last_absent << YAML::EndMap;
         yaml << YAML::Key << "top_seen" << YAML::Value << object.top_seen;
+        yaml << YAML::Key << "still_seen" << YAML::Value << object.still_seen;
         yaml << YAML::Key << "state" << YAML::Value << stateName(object.state);
         yaml << YAML::Key << "best_view_score" << YAML::Value << object.best_view_score;
         yaml << YAML::Key << "operator_label" << YAML::Value << YAML::DoubleQuoted
@@ -172,6 +183,11 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
         if (!event.detail.empty())
         {
             yaml << YAML::Key << "detail" << YAML::Value << YAML::DoubleQuoted << event.detail;
+        }
+        if (event.from)
+        {
+            yaml << YAML::Key << "from" << YAML::Value << YAML::BeginSeq << event.from->x()
+                 << event.from->y() << YAML::EndSeq;
         }
         yaml << YAML::EndMap;
     }
@@ -215,6 +231,16 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
             return "coverage layers differ in size";
         }
         putLayer(coverage, *layer);
+    }
+    put(coverage, world.seen_origin_s);
+    const std::vector<float> never(world.cells.size(), -std::numeric_limits<float>::infinity());
+    for (const auto* layer : { &world.seen_at, &world.surface_seen_at })
+    {
+        if (!layer->empty() && layer->size() != world.cells.size())
+        {
+            return "coverage layers differ in size";
+        }
+        putLayer(coverage, layer->empty() ? never : *layer);
     }
 
     // world.yaml last: it names the objects, so a save cut short leaves the old names over new

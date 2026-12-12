@@ -58,8 +58,8 @@ WorldModelNode::toMessage(const WorldSnapshot& world, const MappedObject& object
     out.size.y       = box.size.y();
     out.size.z       = object.height();
     out.observations = static_cast<std::uint32_t>(object.observations);
-    out.first_seen   = rclcpp::Time(static_cast<std::int64_t>(object.first_seen * 1e9));
-    out.last_seen    = rclcpp::Time(static_cast<std::int64_t>(object.last_seen * 1e9));
+    out.first_seen   = detail::stampOf(object.first_seen);
+    out.last_seen    = detail::stampOf(object.last_seen);
     out.state        = static_cast<std::uint8_t>(object.state);
     return out;
 }

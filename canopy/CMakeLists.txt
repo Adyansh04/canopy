@@ -34,13 +34,16 @@ add_library(canopy_core
   src/map/grid.cpp
   src/map/wall_layers.cpp
   src/metrics/latency_histogram.cpp
+  src/objects/existence_belief.cpp
   src/objects/object_cleanup.cpp
   src/objects/object_footprints.cpp
   src/objects/object_fusion.cpp
   src/objects/object_history.cpp
-  src/objects/object_lifting.cpp
   src/objects/object_map.cpp
+  src/objects/object_moves.cpp
+  src/objects/object_views.cpp
   src/objects/object_search.cpp
+  src/objects/ray_clearing.cpp
   src/observations/box_sampling.cpp
   src/observations/camera_lift.cpp
   src/observations/observation_batch.cpp
@@ -67,6 +70,7 @@ add_library(canopy_core
   src/store/world_render.cpp
   src/store/world_save.cpp
   src/store/world_store.cpp
+  src/store/world_times.cpp
   src/world/world_snapshot.cpp
 )
 canopy_target_defaults(canopy_core)
@@ -214,6 +218,15 @@ if(BUILD_TESTING)
   ament_add_gmock(test_world_snapshot test/test_world_snapshot.cpp)
   target_link_libraries(test_world_snapshot canopy_core)
 
+  ament_add_gmock(test_existence_belief test/test_existence_belief.cpp)
+  target_link_libraries(test_existence_belief canopy_core)
+
+  ament_add_gmock(test_object_moves test/test_object_moves.cpp)
+  target_link_libraries(test_object_moves canopy_core)
+
+  ament_add_gmock(test_ray_clearing test/test_ray_clearing.cpp)
+  target_link_libraries(test_ray_clearing canopy_core)
+
   ament_add_gmock(test_registry test/test_registry.cpp)
   target_link_libraries(test_registry canopy_core)
 
@@ -272,6 +285,8 @@ if(BUILD_TESTING)
   add_launch_test(test/test_sources.launch.py TARGET test_sources TIMEOUT 120)
   # Plans answered from the planner's thread, the reply deferred; no simulator.
   add_launch_test(test/test_deferred_plan.launch.py TARGET test_deferred_plan TIMEOUT 120)
+  # A cabinet moved under the LiDAR's eye keeps its id: appeared, then moved; no simulator.
+  add_launch_test(test/test_live_changes.launch.py TARGET test_live_changes TIMEOUT 120)
 
   canopy_add_lint_tests()
 endif()

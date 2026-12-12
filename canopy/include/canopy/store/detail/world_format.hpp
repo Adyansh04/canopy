@@ -18,7 +18,7 @@ inline constexpr std::uint32_t kRetiredMagic = 0x4D573147U;  // ASCII "G1WM".
 inline constexpr std::uint32_t kVersion      = 1;            // world.yaml and objects.bin.
 
 // coverage.bin: 2 adds the floor plan and the wall layers, and drops the unread view directions.
-inline constexpr std::uint32_t kCoverageVersion = 2;
+inline constexpr std::uint32_t kCoverageVersion = 3;
 
 }  // namespace canopy::detail
 

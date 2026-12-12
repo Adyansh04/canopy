@@ -108,7 +108,8 @@ void ObjectMap::note(const MappedObject& object, double stamp)
                        .label  = object.label(),
                        .at     = object.box_centre,
                        .other  = 0,
-                       .detail = {} };
+                       .detail = {},
+                       .from   = std::nullopt };
     const auto  found = noted_.find(object.id);
     if (found == noted_.end())
     {

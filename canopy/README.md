@@ -74,7 +74,21 @@ Along the way:
 - **Two sightings confirm an object.** Two cameras catching the same instant count once; until the
   second sighting the object is hidden, and the camera pass goes back to look again.
 - Parts of one object seen from different sides merge when they touch.
-- An object the camera should see but does not collects misses: stale, then removed.
+- Whether an object is still there is a belief, a persistence filter: detections raise it, a
+  view that sees through where it stood lowers it, and time wears it down by its label's mean
+  lifetime (`objects.existence.*`). Below `stale_below` the object is stale, below `remove_below`
+  removed.
+- A still view clears the voxels it sees more than `objects.miss_margin` past, so a box shrinks
+  where part of an object went. An object it occludes keeps its voxels and its belief.
+- An object found elsewhere after it went missing keeps its id when it has the same label (or
+  embedding) and is in the same room: a `moved` event records both places. Without the absence at
+  the old place, both stay, as two tables would.
+- A frame taken while the base moves only shows what is gone and seeds candidates; confirming an
+  object, its box, its crop and coverage need still frames (`moving.*`).
+- A LiDAR scan shows what is gone as a camera view does, weighted by the scan source's
+  `p_miss` and `p_false`, at most every `objects.scan_absence_gap_s`; it removes no voxels.
+- An object no mask has outlined, from a LiDAR or a 3D detector, takes its crop from the first
+  still camera frame that shows it whole, and the describer names it from that.
 - Furniture boxes snap to the outline the map shows under them, so an approach pose is computed
   from where the sofa really is. It stands square to a side, as near its middle as a short walk
   allows, and at a corner only when no side is clear (`approach.*` in `config/canopy.yaml`).
@@ -128,10 +142,11 @@ queries wait for fusion.
 | Pub | `~/trail` | `nav_msgs/Path` (latched): where the robot has walked |
 | Pub | `~/markers` | `visualization_msgs/MarkerArray` for RViz: rooms, doorways, objects, viewpoints, the cameras' view on the floor |
 | Pub | `~/describe_requests` | `canopy_msgs/DescribeRequest`, with `describe:=true` |
+| Pub | `~/object_events` | `canopy_msgs/ObjectEvent`, reliable, keep last 200: each change to an object as it is fused (appeared, moved with where from, missing, seen again, removed, merged) |
 | Pub | `~/timing` | `diagnostic_msgs/DiagnosticArray` every `timing_period_s` (10 s): count, mean, p50, p90, p99 and maximum of the depth, mask, cloud, observations, state and plan work since the last |
 | Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: that camera's keyframes, one per view from a still base and camera (`keyframe.*`), while a detector with `still_frames` reads them; each is kept with its depth and poses until its masks come back, so a slow detector's masks still land |
 | Srv | `~/next_viewpoint`, `~/report_viewpoint` | the exploration loop |
-| Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them |
+| Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them; `searched_coverage` counts what the camera saw within `coverage.max_age_s` |
 | Srv | `~/object_history` | `canopy_msgs/ObjectHistory`: what happened to the objects a query names, oldest first: when each appeared, moved, went missing (looked at and not found), was seen again, removed or merged, and the object it may have become after a move |
 | Srv | `~/save` | `std_srvs/Trigger`: writes the world to `world_dir` (it also saves every minute), unless someone else changed it on disk since |
 | Srv | `~/reload` | `std_srvs/Trigger`: takes the world in `world_dir` as it is on disk now, e.g. after the map editor |
@@ -155,12 +170,16 @@ queries wait for fusion.
 | `map.pgm`, `map.yaml` | The floor plan, as `map_saver` writes it: SLAM's map with every room closed and furniture solid. |
 | `semantic_map.png` | That plan with rooms tinted and named, and every object's box and label. |
 | `world.yaml` | Rooms and objects in plain text: ids, names, types, boxes, what rests on what, and the newest `max_events` of what happened to them. |
-| `objects.bin`, `coverage.bin`, `crops/` | Object voxels, what the camera has seen with the map SLAM made, and each object's best view. |
+| `objects.bin`, `coverage.bin`, `crops/` | Object voxels, what the camera has seen with the map SLAM made and when, and each object's best view. |
 | `wall_hits.png` | The LiDAR's returns at wall height, to rebuild the floor plan offline. |
 
 A later run with the same `world_dir` on the same map picks all of it up and carries on. What an
 operator fixed with the [map editor](../editor) stays fixed: their labels, boxes and room types
 win over later votes, the room typer and the describer.
+
+Saved times go on in the loading run's clock. A simulation's clock starts again with each run, so
+the saved stamps move back by the wall-clock time since the save (`world.yaml`'s `saved`): beliefs
+then decay over that time, and an object moved between runs keeps its id.
 
 `objects.bin` and `coverage.bin` start with the magic `CNPY`. A world saved in the retired
 `G1WM` format is refused with a message; `scripts/upgrade_world.py <world_dir>` rewrites it

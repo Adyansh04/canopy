@@ -98,14 +98,16 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
                    .label  = "dustbin",
                    .at     = { 1.0, 2.0 },
                    .other  = 9,
-                   .detail = {} },
+                   .detail = {},
+                   .from   = std::nullopt },
         { .stamp  = 99.0,
                    .id     = 12,
                    .kind   = ObjectEvent::Kind::kRemoved,
                    .label  = "trash can",
                    .at     = { 1.1, 2.0 },
                    .other  = 0,
-                   .detail = "clean-up: the floor" },
+                   .detail = "clean-up: the floor",
+                   .from   = std::nullopt },
     };
 
     const std::string directory =
@@ -167,6 +169,65 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     const auto kept = loadWorld(aside, error);
     ASSERT_TRUE(kept.has_value()) << error;
     EXPECT_EQ(kept->objects.size(), 1U);
+    std::filesystem::remove_all(directory);
+}
+
+TEST(WorldStore, CarriesSavedStampsIntoTheLoadingClock)
+{
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "canopy_world_times";
+    std::filesystem::remove_all(directory);
+    SavedWorld snapshot;
+    snapshot.geometry        = { 0.05, 0.0, 0.0, 1, 1 };
+    snapshot.cells           = { kFree };
+    snapshot.plan            = { kFree };
+    snapshot.quality         = { 0 };
+    snapshot.surface_quality = { 0 };
+    snapshot.flags           = { 0 };
+    snapshot.structure_hits  = { 0 };
+    snapshot.band_clear      = { 0 };
+    snapshot.saved_stamp_s   = 2000.0;           // Simulated time at the save.
+    snapshot.saved_wall_s    = 1'800'000'000.0;  // Wall clock then.
+    MappedObject object;
+    object.id         = 1;
+    object.votes      = { { "table", 1.0F } };
+    object.voxels     = { 7 };
+    object.first_seen = 100.0;
+    object.last_seen  = 1990.0;
+    object.existence  = ExistenceBelief({}, 100.0);
+    object.existence.observe(1990.0, true, SensorReliability{});
+    snapshot.objects.push_back(object);
+    snapshot.events.push_back({ .stamp  = 150.0,
+                                .id     = 1,
+                                .kind   = ObjectEvent::Kind::kAppeared,
+                                .label  = "table",
+                                .at     = { 0.0, 0.0 },
+                                .other  = 0,
+                                .detail = {},
+                                .from   = std::nullopt });
+    ASSERT_EQ(saveWorld(directory.string(), snapshot), "");
+    std::string error;
+    auto        loaded = loadWorld(directory.string(), error);
+    ASSERT_TRUE(loaded) << error;
+    EXPECT_DOUBLE_EQ(loaded->saved_stamp_s, 2000.0);
+    EXPECT_DOUBLE_EQ(loaded->saved_wall_s, 1'800'000'000.0);
+    // A new simulated run, 5 s in, half an hour of wall clock after the save.
+    const double shift = sessionShift(*loaded, 5.0, 1'800'001'800.0);
+    EXPECT_DOUBLE_EQ(shift, 5.0 - 1800.0 - 2000.0);
+    shiftTimes(*loaded, shift);
+    ASSERT_EQ(loaded->objects.size(), 1U);
+    const MappedObject& table = loaded->objects.front();
+    EXPECT_DOUBLE_EQ(table.last_seen, 5.0 - 1800.0 - 10.0);  // Seen 10 s before the save.
+    EXPECT_DOUBLE_EQ(table.first_seen, 100.0 + shift);
+    EXPECT_DOUBLE_EQ(table.existence.lastDetected(), 1990.0 + shift);
+    EXPECT_DOUBLE_EQ(loaded->events.front().stamp, 150.0 + shift);
+    // A wall clock, or a save without its times, moves nothing.
+    SavedWorld on_wall_clock;
+    on_wall_clock.saved_stamp_s = 1'800'000'000.0;
+    on_wall_clock.saved_wall_s  = 1'800'000'000.0;
+    EXPECT_EQ(sessionShift(on_wall_clock, 1'800'000'600.0, 1'800'000'600.0 + 1e-4), 0.0);
+    snapshot.saved_wall_s = 0.0;
+    EXPECT_EQ(sessionShift(snapshot, 5.0, 1'800'001'800.0), 0.0);
     std::filesystem::remove_all(directory);
 }
 

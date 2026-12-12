@@ -64,7 +64,7 @@ TEST(ObjectHistory, TellsWhenAMugAppearedWentMissingAndWasGone)
     EXPECT_TRUE(map.history(std::set<int>{}, 0.0, 10).empty());
 }
 
-TEST(ObjectHistory, LinksAMugFoundElsewhereToTheOneThatWentMissing)
+TEST(ObjectHistory, KeepsTheIdOfAMugFoundElsewhereAfterItWentMissing)
 {
     const Camera camera;
     ObjectMap    map;
@@ -90,24 +90,21 @@ TEST(ObjectHistory, LinksAMugFoundElsewhereToTheOneThatWentMissing)
             render(camera, there, { other_table, far_mug, kWall }, { other_table, far_mug }, stamp);
         fuse(map, seen);
     }
+    // Found 2.5 m along after it went missing: the same mug, moved, under its first id.
     const MappedObject* again = byLabel(map, "mug");
     ASSERT_NE(again, nullptr);
-    ASSERT_NE(again->id, first);
-    const auto appeared = std::ranges::find_if(map.events(), [&](const ObjectEvent& e) {
-        return e.id == again->id && e.kind == ObjectEvent::Kind::kAppeared;
+    EXPECT_EQ(again->id, first);
+    EXPECT_NEAR(again->box_centre.x(), 5.04, 0.1);
+    using K = ObjectEvent::Kind;
+    EXPECT_THAT(
+        kindsOf(map, first),
+        ::testing::ElementsAre(K::kAppeared, K::kMissing, K::kRemoved, K::kMoved));
+    const auto moved = std::ranges::find_if(map.events(), [&](const ObjectEvent& e) {
+        return e.id == first && e.kind == K::kMoved;
     });
-    ASSERT_NE(appeared, map.events().end());
-    EXPECT_EQ(appeared->other, first);
-    // Asked about either, the story is both: where it was, and where it may be now.
-    for (const int asked : { first, again->id })
-    {
-        std::set<int> ids;
-        for (const ObjectEvent& event : map.history("O" + std::to_string(asked), 0.0, 20))
-        {
-            ids.insert(event.id);
-        }
-        EXPECT_THAT(ids, ::testing::ElementsAre(first, again->id));
-    }
+    ASSERT_NE(moved, map.events().end());
+    ASSERT_TRUE(moved->from.has_value());
+    EXPECT_NEAR(moved->from->x(), 2.54, 0.05);
 }
 
 TEST(ObjectHistory, GoesOnFromARestoredWorldWithoutRepeatingIt)

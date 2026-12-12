@@ -1,0 +1,79 @@
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <cmath>
+
+#include "canopy/objects/existence_belief.hpp"
+
+namespace canopy
+{
+namespace
+{
+
+constexpr SensorReliability kCamera{ .p_miss = 0.1, .p_false = 0.05 };
+constexpr double            kHour = 3600.0;
+
+TEST(ExistenceBelief, DecaysAsItsPriorWithNothingSeen)
+{
+    const ExistenceBelief mug(SurvivalPrior{ .mean_life_s = 4.0 * kHour }, 100.0);
+    EXPECT_DOUBLE_EQ(mug.probability(100.0), 1.0);
+    EXPECT_NEAR(mug.probability(100.0 + (4.0 * kHour)), std::exp(-1.0), 1e-12);
+    EXPECT_DOUBLE_EQ(mug.probability(50.0), 1.0);  // Before its last update: as then.
+}
+
+TEST(ExistenceBelief, AFewAbsencesTakeItAwayAndADetectionBringsItBack)
+{
+    ExistenceBelief chair(SurvivalPrior{ .mean_life_s = 24.0 * kHour }, 0.0);
+    double          stamp = kHour;  // An hour unseen: easier to call gone.
+    int             looks = 0;
+    while (chair.probability(stamp) >= 0.05)
+    {
+        chair.observe(stamp, false, kCamera);
+        stamp += 1.0;
+        ++looks;
+        ASSERT_LT(looks, 20) << "absences never took it away";
+    }
+    EXPECT_LE(looks, 5);
+    chair.observe(stamp, true, kCamera);
+    EXPECT_GT(chair.probability(stamp), 0.3);
+    EXPECT_DOUBLE_EQ(chair.lastDetected(), stamp);
+}
+
+TEST(ExistenceBelief, FalseAlarmsAmongAbsencesStayBounded)
+{
+    // A source that keeps looking through the spot, with now and then a false detection.
+    ExistenceBelief ghost(SurvivalPrior{}, 0.0);
+    double          most  = 0.0;
+    double          stamp = kHour;
+    for (int look = 0; look < 200; ++look, stamp += 10.0)
+    {
+        ghost.observe(stamp, look % 10 == 9, kCamera);
+        if (look > 20)
+        {
+            most = std::max(most, ghost.probability(stamp));
+        }
+    }
+    EXPECT_LT(most, 0.5);
+}
+
+TEST(ExistenceBelief, TakesALateLookAtItsLastUpdate)
+{
+    ExistenceBelief table(SurvivalPrior{ .mean_life_s = 720.0 * kHour }, 0.0);
+    table.observe(1000.0, false, kCamera);
+    const double after = table.probability(1000.0);
+    table.observe(900.0, false, kCamera);  // Older than the last update.
+    EXPECT_LT(table.probability(1000.0), after);
+    EXPECT_DOUBLE_EQ(table.lastDetected(), 0.0);
+}
+
+TEST(ExistenceBelief, IsRestoredAsSaved)
+{
+    ExistenceBelief lamp(SurvivalPrior{}, 0.0);
+    lamp.observe(kHour, false, kCamera);
+    const auto restored = ExistenceBelief::restored(lamp.prior(), lamp.state());
+    EXPECT_EQ(restored, lamp);
+    EXPECT_DOUBLE_EQ(restored.probability(2.0 * kHour), lamp.probability(2.0 * kHour));
+}
+
+}  // namespace
+}  // namespace canopy

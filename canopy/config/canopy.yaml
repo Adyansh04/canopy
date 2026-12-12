@@ -43,6 +43,13 @@
     # Raise it for a robot whose gait sways the camera more; the viewpoint log counts the frames
     # this rejects ("still frames turning").
     still_view_rad: 0.05
+    # Frames that fail the stillness gates still show what is gone and seed new candidates (never a
+    # confirmation, a box, a crop or coverage) while the base turns no faster than
+    # max_angular_speed (rad/s) at any odometry sample of settle_s, and an odometry sample lies
+    # within max_tf_age_s (s) of the frame, so its pose spans a short interpolation.
+    moving:
+      max_angular_speed: 0.3
+      max_tf_age_s: 0.05
     # Keyframes, on ~/<camera>/still_image while a detector reads them: one frame per view from a
     # still base and camera, segmented however long the detector takes. A view is new once the
     # optical axis turned keyframe.min_turn_rad (10 deg; a 17 deg posture tilt counts) or the
@@ -75,8 +82,10 @@
     #   observations_3d: canopy_msgs/Observation3DArray from any 3D detector; topic, queue.
     #   detections_3d:   vision_msgs/Detection3DArray boxes; topic, queue.
     #   scan_view:       a LiDAR's sensor_msgs/PointCloud2, for the wall band; topic.
-    # A key a source's type does not read fails configure. world_model.launch.py fills these in
-    # from its cameras:= and cloud_topic:= arguments.
+    # Every type also takes p_miss and p_false (0.1 and 0.05 unset): how often the source misses
+    # an object that is there, and reports one that is not, which weigh its detections and
+    # absences in the objects' beliefs. A key a source's type does not read fails configure.
+    # world_model.launch.py fills these in from its cameras:= and cloud_topic:= arguments.
     sources: ["camera", "lidar"]
     source:
       camera:
@@ -86,9 +95,13 @@
         color_topic: "camera/color/image_raw"
         masks_topic: "camera/instance_masks"
         credits_coverage: true
+        p_miss: 0.1
+        p_false: 0.05
       lidar:
         type: "scan_view"
         topic: "cloud"
+        p_miss: 0.2
+        p_false: 0.05
     resegment_period_s: 5.0
 
     coverage:
@@ -104,6 +117,9 @@
       # A face SLAM redraws this near an old one facing the same way keeps its credit, m: loop
       # closures move walls a cell or two, and without it the credit stays on the old cells.
       face_redraw_reach: 0.1
+      # Seen longer ago than this (s), a target counts as unsearched to find_objects again: a
+      # "not in the kitchen" from a day-old look is no answer. Exploration's goals do not age.
+      max_age_s: 86400.0
 
     # A keep-out mask (nav_msgs/OccupancyGrid, latched, cells at 100 kept out), such as a site's
     # boundary laid for Nav2's keepout filter: frontiers, the camera pass's viewpoints and the
@@ -221,13 +237,29 @@
       min_match: 0.55
       # AMCL's map drifts by about this much between visits.
       position_tolerance: 0.35
-      stale_after: 4
-      remove_after: 10
+      # Whether an object is still there is a belief (Rosen et al.'s persistence filter):
+      # detections raise it, views that see through its place lower it, and time wears it down by
+      # its label's mean lifetime, h. Below stale_below it is stale, below remove_below removed.
+      # labels and mean_life_h are two lists of one length.
+      existence:
+        stale_below: 0.3
+        remove_below: 0.05
+        default_mean_life_h: 72.0
+        labels: ["cup", "mug", "bottle", "book", "chair", "table", "sofa", "bed", "cabinet"]
+        mean_life_h: [4.0, 4.0, 8.0, 24.0, 24.0, 720.0, 2160.0, 2160.0, 2160.0]
       # The history: a box moving this far is a move, past AMCL's drift, m; an object that
       # appears may be one of its label missing up to relink_s, s; max_events are kept.
       move_distance: 0.5
       relink_s: 3600.0
       max_events: 2000
+      # A view taken while moving may be turned this far from its pose (rad): it shows an object gone
+      # only where every pixel this far around (about 9 px at 433 px focal length) sees through.
+      moving_pose_error_rad: 0.02
+      # A LiDAR shows an object gone at most every scan_absence_gap_s (s): its scans repeat one
+      # look, and the belief takes each update as independent. Returns are binned by direction in
+      # scan_bin_rad steps (rad, 1 degree: about a voxel at 3 m).
+      scan_absence_gap_s: 1.0
+      scan_bin_rad: 0.0175
       # A table seen from two sides fuses into two parts that share no voxels but touch; tables and
       # shelves are also seen as legs and ends, apart, but never joined into anything longer.
       merge_gap: 0.10

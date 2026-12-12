@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -25,10 +26,13 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
         return std::nullopt;
     }
     SaveJob     job;
-    SavedWorld& world = job.world;
-    world.next_object = objects_.nextId();
-    world.geometry    = geometry_;
-    world.voxel       = objects_.params().voxel;
+    SavedWorld& world   = job.world;
+    world.next_object   = objects_.nextId();
+    world.geometry      = geometry_;
+    world.voxel         = objects_.params().voxel;
+    world.saved_stamp_s = now().seconds();
+    world.saved_wall_s =
+        std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
     world.cells.assign(cells_.datastart, cells_.dataend);
     job.plan = floorPlan();
     world.plan.assign(job.plan.datastart, job.plan.dataend);
@@ -51,6 +55,9 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
     world.quality         = *layers[0];
     world.surface_quality = *layers[1];
     world.flags           = *layers[2];
+    world.seen_origin_s   = coverage_.seenOrigin();
+    world.seen_at         = *coverage_.seenLayers()[0];
+    world.surface_seen_at = *coverage_.seenLayers()[1];
 
     // Only objects that still exist: a merged or pruned one's crop would show beside nothing.
     std::erase_if(crops_, [this](const auto& entry) {

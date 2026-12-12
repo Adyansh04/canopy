@@ -122,6 +122,11 @@ bool WorldModelNode::wasStill(double stamp) const
            stillOver(motion_, stamp, settle_s_, still_linear_, still_angular_);
 }
 
+bool WorldModelNode::wasSteady(double stamp) const
+{
+    return steadyOver(motion_, stamp, settle_s_, moving_max_turn_rate_, moving_max_tf_age_s_);
+}
+
 bool WorldModelNode::viewStill(const std::string& frame, double stamp) const
 {
     if (!require_stillness_)
@@ -314,7 +319,7 @@ void WorldModelNode::integratePending()
                 ++depth_tally_.no_pose;
                 continue;
             }
-            if (coverage_.integrate(*view, *camera.intrinsics, *pose) > 0)
+            if (coverage_.integrate(*view, *camera.intrinsics, *pose, stamp) > 0)
             {
                 dirty_ = true;
             }

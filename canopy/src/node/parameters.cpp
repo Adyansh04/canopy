@@ -4,6 +4,7 @@
  */
 
 #include <algorithm>
+#include <format>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -39,6 +40,7 @@ CoverageParams coverageParams(rclcpp_lifecycle::LifecycleNode& node)
     declareInto(node, "coverage.max_range", coverage.max_range);
     declareInto(node, "coverage.well_seen", coverage.well_seen);
     declareInto(node, "coverage.face_redraw_reach", coverage.face_redraw_reach);
+    declareInto(node, "coverage.max_age_s", coverage.max_age_s);
     declareInto(node, "coverage.pixel_stride", coverage.pixel_stride);
     declareInto(node, "coverage.floor_incidence_limit", coverage.floor_incidence_limit);
     declareInto(node, "coverage.face_incidence_limit", coverage.face_incidence_limit);
@@ -120,8 +122,42 @@ ObjectMapParams objectMapParams(rclcpp_lifecycle::LifecycleNode& node)
     declareInto(node, "objects.min_score", objects.min_score);
     declareInto(node, "objects.min_match", objects.min_match);
     declareInto(node, "objects.position_tolerance", objects.position_tolerance);
-    declareInto(node, "objects.stale_after", objects.stale_after);
-    declareInto(node, "objects.remove_after", objects.remove_after);
+    // Whether objects are still there: a belief, worn down by each label's lifetime.
+    ExistenceParams& existence = objects.existence;
+    declareInto(node, "objects.existence.stale_below", existence.stale_below);
+    declareInto(node, "objects.existence.remove_below", existence.remove_below);
+    existence.default_mean_life_s = 3600.0 * node.declare_parameter<double>(
+                                                 "objects.existence.default_mean_life_h",
+                                                 existence.default_mean_life_s / 3600.0);
+    existence.labels = node.declare_parameter<std::vector<std::string>>(
+        "objects.existence.labels",
+        std::vector<std::string>{});
+    const auto lives_h = node.declare_parameter<std::vector<double>>(
+        "objects.existence.mean_life_h",
+        std::vector<double>{});
+    if (lives_h.size() != existence.labels.size())
+    {
+        throw std::invalid_argument(std::format(
+            "objects.existence.mean_life_h has {} values for {} labels",
+            lives_h.size(),
+            existence.labels.size()));
+    }
+    existence.mean_life_s.clear();
+    for (const double life_h : lives_h)
+    {
+        if (!(life_h > 0.0))
+        {
+            throw std::invalid_argument("objects.existence.mean_life_h must all be positive");
+        }
+        existence.mean_life_s.push_back(3600.0 * life_h);
+    }
+    if (!(existence.default_mean_life_s > 0.0) || !(existence.remove_below > 0.0) ||
+        !(existence.remove_below < existence.stale_below) || !(existence.stale_below < 1.0))
+    {
+        throw std::invalid_argument(
+            "objects.existence: default_mean_life_h must be positive and 0 < remove_below < "
+            "stale_below < 1");
+    }
     declareInto(node, "objects.merge_gap", objects.merge_gap);
     declareInto(node, "objects.support_merge_gap", objects.support_merge_gap);
     declareInto(node, "objects.top_layer_share", objects.top_layer_share);
@@ -130,6 +166,9 @@ ObjectMapParams objectMapParams(rclcpp_lifecycle::LifecycleNode& node)
     declareInto(node, "objects.min_observations", objects.min_observations);
     declareInto(node, "objects.move_distance", objects.move_distance);
     declareInto(node, "objects.relink_s", objects.relink_s);
+    declareInto(node, "objects.moving_pose_error_rad", objects.moving_pose_error_rad);
+    declareInto(node, "objects.scan_absence_gap_s", objects.scan_absence_gap_s);
+    declareInto(node, "objects.scan_bin_rad", objects.scan_bin_rad);
     declareInto(node, "objects.max_events", objects.max_events);
     declareInto(node, "objects.confirm_s", objects.confirm_s);
     declareInto(node, "objects.sighting_gap_s", objects.sighting_gap_s);
@@ -150,6 +189,8 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "still_linear", still_linear_);
     declareInto(*this, "still_angular", still_angular_);
     declareInto(*this, "settle_s", settle_s_);
+    declareInto(*this, "moving.max_angular_speed", moving_max_turn_rate_);
+    declareInto(*this, "moving.max_tf_age_s", moving_max_tf_age_s_);
     declareInto(*this, "tf_wait_s", tf_wait_s_);
     declareInto(*this, "resegment_period_s", resegment_period_s_);
     declareInto(*this, "autosave_period_s", autosave_period_s_);
@@ -209,6 +250,9 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "floor_plan.min_wall_run", min_wall_run_);
     declareInto(*this, "floor_plan.max_wall_crack", max_wall_crack_);
     objects_ = ObjectMap(objectMapParams(*this));
+    // A moved object is looked for in its own room; read on the fusing thread only.
+    objects_.setRoomLookup(
+        [this](const Eigen::Vector2d& at) { return rooms_.labelAt(at.x(), at.y()); });
     declareInto(*this, "objects.fit_reach", map_fit_params_.reach);
     declareInto(*this, "objects.fit_max_growth", map_fit_params_.max_growth);
     declareInto(*this, "objects.fit_min_share", map_fit_params_.min_share);
