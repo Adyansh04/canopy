@@ -62,10 +62,12 @@ TEST(ViewpointPlanner, LooksAllRoundWhereTheMapHasNotTakenInTheLastVisit)
     const PlannerParams params;
 
     ViewpointPlanner planner(params);
-    const Plan       first = planner.nextFrontier(cells, geometry, robot);
+    EXPECT_FALSE(planner.awaitingMap());
+    const Plan first = planner.nextFrontier(cells, geometry, robot);
     ASSERT_EQ(first.status, PlanStatus::kViewpoint) << first.reason;
     EXPECT_EQ(first.viewpoint.headings.size(), 1U);
     planner.report(coverage, first.viewpoint.id, true);
+    EXPECT_TRUE(planner.awaitingMap());
 
     // The map unchanged, the same spot again: this time facing all round from it.
     const Plan again = planner.nextFrontier(cells, geometry, robot);
@@ -84,6 +86,7 @@ TEST(ViewpointPlanner, LooksAllRoundWhereTheMapHasNotTakenInTheLastVisit)
 
     // Judged once the map has changed: that spot is not offered again.
     planner.mapUpdated();
+    EXPECT_FALSE(planner.awaitingMap());
     const Plan after = planner.nextFrontier(cells, geometry, robot);
     if (after.status == PlanStatus::kViewpoint)
     {

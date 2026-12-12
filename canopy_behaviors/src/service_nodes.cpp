@@ -113,6 +113,7 @@ BT::NodeStatus NextViewpoint::judge(const Response& response)
             setFailureText("done: " + response.message);
             return BT::NodeStatus::FAILURE;
         case Response::STATUS_UNAVAILABLE:
+            waitingFor(response.message);
             return BT::NodeStatus::RUNNING;
         default:
             setOutput("outcome", std::string("error"));

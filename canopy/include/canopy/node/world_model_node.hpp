@@ -432,6 +432,7 @@ private:
         std::string                           target;
         std::string                           room_id;
         double                                now_s            = 0.0;
+        double                                map_changed_s    = 0.0;  // SLAM's last new map.
         std::uint64_t                         journals_applied = 0;
         std::chrono::steady_clock::time_point started;
     };
@@ -480,6 +481,8 @@ private:
     double       keyframe_max_age_s_ = 180.0;
     double       tf_wait_s_          = 0.2;
     double       resegment_period_s_ = 5.0;
+    double       map_catch_up_s_     = 15.0;
+    double       stale_judged_s_     = 0.0;  // Planner thread: last judged on an old map.
     double       autosave_period_s_  = 60.0;
     double       integrate_period_s_ = 0.05;
     double       publish_period_s_   = 1.0;
@@ -529,6 +532,7 @@ private:
     GridGeometry                                                  geometry_;
     bool                                                          map_changed_ = false;
     rclcpp::Time              last_segmented_{ 0, 0, RCL_ROS_TIME };
+    rclcpp::Time              last_map_change_{ 0, 0, RCL_ROS_TIME };
     RoomModel                 rooms_;
     DescribeScheduler         describe_scheduler_;
     std::optional<SavedWorld> pending_restore_;

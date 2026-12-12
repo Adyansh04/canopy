@@ -238,6 +238,32 @@ TEST(TargetSearch, SearchesTheRoomItsKindIsLikeliestInFirst)
     EXPECT_EQ(run.roomAt(first.plan.viewpoint.x, first.plan.viewpoint.y), kitchen);
 }
 
+TEST(TargetSearch, WaitsForTheFrontiersBeforeARoomItIsUnlikelyIn)
+{
+    // Only the bedroom side is mapped; the kitchen, where mugs are, is past the frontier.
+    Search  run({ 2.5, 0.9, 0.0 });
+    cv::Mat partial = run.world.cells.clone();
+    partial(cv::Rect(cellsOf(5.1), 0, partial.cols - cellsOf(5.1), partial.rows)).setTo(kUnknown);
+    run.snapshot.cells = partial;
+    run.snapshot.plan  = partial;
+    run.coverage.setMap(partial, run.world.geometry);
+    run.rooms->resegment(partial, run.world.geometry, {});
+    const auto bedroom   = run.roomAt(2.5, 4.0);
+    run.types.types      = { "kitchen", "bedroom" };
+    run.types.likelihood = { { "mug", { 0.9, 0.1 } } };
+    ASSERT_TRUE(run.rooms->takeDescription(bedroom, "bedroom", 0.9));
+
+    StrategyPlan plan = run.next();
+    if (plan.plan.viewpoint.kind == ViewpointKind::kLookAround)
+    {
+        run.visit(plan.plan.viewpoint);  // On entering the corridor.
+        plan = run.next();
+    }
+    ASSERT_EQ(plan.plan.status, PlanStatus::kViewpoint) << plan.plan.reason;
+    EXPECT_EQ(plan.pass, "frontier");
+    EXPECT_EQ(plan.plan.viewpoint.kind, ViewpointKind::kFrontier);
+}
+
 TEST(TargetSearch, EndsWhenEveryRoomIsSearchedWithoutAFind)
 {
     Search                   run({ 1.0, 0.9, 0.0 });

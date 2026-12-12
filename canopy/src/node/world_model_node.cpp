@@ -581,9 +581,11 @@ void WorldModelNode::onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& m
     cv::Mat cells = classifyOccupancy(map->data.data(), geometry);
     if (!cells_.empty() && geometry == geometry_ && cv::countNonZero(cells != cells_) == 0)
     {
-        // The same map again: SLAM has taken in nothing since, the robot's poses included.
+        // The same map again: SLAM may not have taken in the robot's last poses yet; runPlan
+        // judges them on it once map_catch_up_s has passed.
         return;
     }
+    last_map_change_ = now();
     onPlanner([this] { planner_.mapUpdated(); });
     rooms_.resample(geometry);
     // The walls seen so far stay where they are when SLAM grows or shifts the map.

@@ -100,6 +100,7 @@ public:
                                        std::chrono::duration<double>(std::max(timeout_s, 0.0)));
         send_at_ = Clock::now();
         pending_.reset();
+        waiting_for_.clear();
         return onRunning();
     }
 
@@ -126,10 +127,14 @@ public:
         }
         if (Clock::now() >= deadline_)
         {
+            if (!client_->service_is_ready())
+            {
+                return fail(std::format("{} is not there", client_->get_service_name()));
+            }
             return fail(std::format(
-                "{} {}",
+                "{} kept asking to wait{}",
                 client_->get_service_name(),
-                client_->service_is_ready() ? "kept asking to wait" : "is not there"));
+                waiting_for_.empty() ? "" : ": " + waiting_for_));
         }
         if (Clock::now() >= send_at_ && client_->service_is_ready())
         {
@@ -159,6 +164,10 @@ protected:
     /// How long to wait before asking again when judge() said RUNNING.
     [[nodiscard]] virtual Clock::duration retryAfter() const { return std::chrono::seconds(1); }
 
+    /// Keeps @p reason, the service's answer when it asked to wait, for the failure should the
+    /// node run out of time waiting.
+    void waitingFor(std::string reason) { waiting_for_ = std::move(reason); }
+
     /// Logs @p why, sets `message` and the failure text to it and fails.
     BT::NodeStatus fail(const std::string& why)
     {
@@ -179,6 +188,7 @@ private:
     std::optional<typename rclcpp::Client<ServiceT>::FutureAndRequestId> pending_;
     Clock::time_point                                                    deadline_;
     Clock::time_point                                                    send_at_;
+    std::string                                                          waiting_for_;
 };
 
 }  // namespace canopy_behaviors

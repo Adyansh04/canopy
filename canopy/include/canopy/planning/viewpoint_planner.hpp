@@ -194,14 +194,20 @@ public:
     void recordPose(const Pose2D& robot);
 
     /**
-     * @brief Tells the planner the map has changed and holds all the LiDAR saw from the poses
-     * recorded so far.
+     * @brief Tells the planner the map holds all the LiDAR saw from the poses recorded so far.
      *
-     * Call it only for a map that differs from the last: SLAM that republishes its map unchanged
-     * has not taken in the poses since. The frontiers reached since the last change are judged
-     * then, so a frontier still there has had a visit that counts against it.
+     * Call it for a map that differs from the last, or for an unchanged one once SLAM has had
+     * time to take the poses in: a map republished unchanged soon after a visit may not hold it
+     * yet. The frontiers reached since are judged then, so a frontier still there has had a visit
+     * that counts against it.
      */
     void mapUpdated();
+
+    /**
+     * @brief Whether poses or frontier visits recorded since the last mapUpdated() wait for it.
+     * @return True while the frontier pass may answer that it waits for the map.
+     */
+    [[nodiscard]] bool awaitingMap() const;
 
     /**
      * @brief The viewpoint with the most predicted coverage per second.

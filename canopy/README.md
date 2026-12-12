@@ -244,8 +244,10 @@ more than `reopen_area_share`.
 first looks at each object the target names from `verify_standoff_m` away, then takes a second
 look at each glimpse of one from where it was seen, then searches the rooms the target is
 likeliest in by `room_types.yaml` (the nearest of equals first), each with a look around on
-entering, and follows frontiers to rooms not mapped yet. A match with no reachable spot near it
-yet is looked at once the map around it is known. It answers done with the find's `target_id`
+entering, and follows frontiers to rooms not mapped yet. A room where the target is less likely
+than `unlikely_share` of its likeliest room type waits until the frontiers are done. A match with
+no reachable spot near it yet is looked at once the map around it is known. It answers done with
+the find's `target_id`
 once a verify look leaves it believed above `found_belief` within `verify_max_range_m`; when
 nothing is left to search, with a believed match it could never stand near (the answer says so);
 otherwise with no `target_id`.
@@ -260,7 +262,7 @@ Each viewpoint says what it is for in `kind`: `frontier`, `coverage`, `look_arou
 `reverify` (with the object in `target_id` when it is about one).
 
 `~/next_viewpoint` may also answer *unavailable* (no map or pose yet, or SLAM still catching up
-with the last viewpoint: ask again shortly) or *stuck* (the last few viewpoints all went unreached
+with the last viewpoint, for at most `map_catch_up_s` of an unchanged map: ask again shortly) or *stuck* (the last few viewpoints all went unreached
 from where the robot stands: move it off, say a step to more clearance, and ask again) or
 *refused* (no strategy by that name, or a `target_search` without a target: asking again the same
 way will not help).

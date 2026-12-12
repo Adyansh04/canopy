@@ -118,6 +118,11 @@ void ViewpointPlanner::mapUpdated()
     unjudged_frontiers_.clear();
 }
 
+bool ViewpointPlanner::awaitingMap() const
+{
+    return !pending_trail_.empty() || !unjudged_frontiers_.empty();
+}
+
 bool ViewpointPlanner::stuck(const Pose2D& robot, Plan& plan)
 {
     if (failures_in_a_row_ < params_.max_failures_in_a_row)

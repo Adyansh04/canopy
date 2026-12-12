@@ -150,6 +150,7 @@ void WorldModelNode::onNextViewpoint(
                  .target           = request->target,
                  .room_id          = request->room_id,
                  .now_s            = now().seconds(),
+                 .map_changed_s    = last_map_change_.seconds(),
                  .journals_applied = journals_applied_,
                  .started          = std::chrono::steady_clock::now() };
     if (needs.second_looks)
@@ -176,6 +177,18 @@ void WorldModelNode::onNextViewpoint(
 
 WorldModelNode::PlanOutcome WorldModelNode::runPlan(PlanJob job)
 {
+    // A map nothing has changed since the last visits, SLAM's republished or a map server's only
+    // one, judges them once SLAM has had map_catch_up_s to take them in.
+    const double unchanged_s = job.now_s - std::max(job.map_changed_s, stale_judged_s_);
+    if (planner_.awaitingMap() && unchanged_s >= map_catch_up_s_)
+    {
+        RCLCPP_INFO(
+            get_logger(),
+            "the map has not changed for %.0f s: judging the viewpoints since on it",
+            unchanged_s);
+        planner_.mapUpdated();
+        stale_judged_s_ = job.now_s;
+    }
     const StrategyNeeds needs = job.strategy->needs();
     // A plan writes its targets' attempts on a copy, handed back as a journal.
     std::optional<CoverageMap> coverage;
