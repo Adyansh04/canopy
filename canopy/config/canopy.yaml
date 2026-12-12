@@ -303,7 +303,8 @@
         mean_life_h: [4.0, 4.0, 8.0, 24.0, 24.0, 720.0, 2160.0, 2160.0, 2160.0]
       # The history: a box moving this far, past AMCL's drift, and clear of where it was is a
       # move, m (one still over its old place has grown, as a sofa seen part at a time does); an
-      # object that appears may be one of its label missing up to relink_s, s; max_events are kept.
+      # object that appears up to relink_s from when one of its label was found missing may be
+      # that one, moved, s; max_events are kept.
       move_distance: 0.5
       relink_s: 3600.0
       max_events: 2000

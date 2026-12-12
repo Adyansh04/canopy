@@ -102,7 +102,7 @@ struct ObjectMapParams
     double support_above  = 0.10;    ///< ...and this far above it, m...
     double support_margin = 0.05;    ///< ...within this of its sides, m.
     double move_distance  = 0.5;     ///< A box moving this far, clear of its old place, moved, m.
-    double relink_s       = 3600.0;  ///< A new object may be one of its label missing as long.
+    double relink_s       = 3600.0;  ///< How far apart, s, going missing and a new kin may link.
     int    max_events     = 2000;    ///< History kept; the oldest go first.
 
     /// The robot's own body in its base frame: points inside are dropped, so a camera that sees a
@@ -460,8 +460,8 @@ private:
     /// object's id and is dropped. Returns each dropped id with the id it moved to.
     std::vector<std::pair<int, int>> linkMoves(double now);
     /// The object @p fresh may be, moved: confirmed, of its label or embedding, seen through at its
-    /// own place since its last detection, last seen before @p fresh appeared and within relink_s,
-    /// in its room; nullptr if none.
+    /// own place since its last detection, last seen before @p fresh appeared, found missing within
+    /// relink_s of it, in its room; nullptr if none.
     [[nodiscard]] MappedObject* movedFrom(const MappedObject& fresh);
     void                        mergeInto(MappedObject& keep, MappedObject& drop) const;
 

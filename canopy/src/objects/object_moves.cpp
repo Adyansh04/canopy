@@ -4,6 +4,7 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 #include <utility>
 
@@ -17,11 +18,14 @@ MappedObject* ObjectMap::movedFrom(const MappedObject& fresh)
     MappedObject* found = nullptr;
     for (MappedObject& old : objects_)
     {
-        const double gap = fresh.first_seen - old.last_seen;
         // Seen through at its place since it was last detected; never one an operator or a
         // clean-up removed.
         const bool missing = old.existence.missedSinceDetected() && old.removed_by.empty();
-        if (old.id == fresh.id || !missing || !confirmed(old) || gap < 0.0 || gap > params_.relink_s)
+        // Counted from the look that found its place empty, not from its last sighting: a world
+        // resumed hours later still links what was moved while the robot was away.
+        const double apart = std::abs(fresh.first_seen - old.existence.lastAbsent());
+        if (old.id == fresh.id || !missing || !confirmed(old) || fresh.first_seen < old.last_seen ||
+            apart > params_.relink_s)
         {
             continue;
         }
