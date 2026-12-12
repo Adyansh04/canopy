@@ -531,7 +531,21 @@ void WorldModelNode::saveIfDirty()
     }
 }
 
-WorldModelNode::~WorldModelNode() { saveIfDirty(); }
+WorldModelNode::~WorldModelNode()
+{
+    // Nothing may leave a destructor: a last save that throws is logged and lost.
+    try
+    {
+        saveIfDirty();
+    }
+    catch (const std::exception& error)
+    {
+        RCLCPP_ERROR(get_logger(), "mapping since the last save is lost: %s", error.what());
+    }
+    // Their queued jobs reach members declared after them: finish and join while those live.
+    planner_worker_.reset();
+    saver_worker_.reset();
+}
 
 void WorldModelNode::onPlanner(std::function<void()> work)
 {

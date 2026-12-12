@@ -82,7 +82,8 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
     // The LiDAR's wall-height returns the plan closes its walls on, north up like map.pgm: with
     // coverage.bin's map they rebuild the floor plan offline.
     cv::flip(walls_.walls(0), job.wall_hits, 0);
-    job.stamp = world_stamp_;
+    job.stamp      = world_stamp_;
+    job.stamp_read = stamp_reads_;
     publishSnapshot();
     // The same world for tools outside ROS, as a scene graph beside it.
     job.scene_graph = sceneGraphJson(*this->world(), world.saved_stamp_s, map_frame_);
@@ -92,8 +93,10 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
 WorldModelNode::SaveOutcome WorldModelNode::writeSave(const SaveJob& job) const
 {
     const WorldLock lock(world_dir_, true);
+    const bool      after_own = last_write_ && last_write_->first == job.stamp_read;
+    const auto      expected  = after_own ? last_write_->second : job.stamp;
     // Written by someone else since, most likely a map editor: theirs is the newer world.
-    if (const auto stamp = worldStamp(world_dir_); stamp && stamp != job.stamp)
+    if (const auto stamp = worldStamp(world_dir_); stamp && stamp != expected)
     {
         return { .failure = "world.yaml changed on disk since this node wrote it; ~/reload takes "
                             "the edits",
@@ -105,6 +108,8 @@ WorldModelNode::SaveOutcome WorldModelNode::writeSave(const SaveJob& job) const
         return outcome;
     }
     outcome.stamp                         = worldStamp(world_dir_);
+    outcome.wrote_world                   = true;
+    last_write_                           = { job.stamp_read, outcome.stamp };
     const std::filesystem::path directory = world_dir_;
     outcome.failure                       = saveCrops(world_dir_, job.crops);
     // The floor plan as map.pgm and map.yaml, and a picture of the semantic map, beside it.
@@ -133,7 +138,11 @@ WorldModelNode::SaveOutcome WorldModelNode::writeSave(const SaveJob& job) const
 
 void WorldModelNode::finishSave(const SaveOutcome& outcome)
 {
-    world_stamp_ = outcome.stamp;
+    // A save refused for someone else's edit keeps the stamp it was refused against.
+    if (outcome.wrote_world)
+    {
+        world_stamp_ = outcome.stamp;
+    }
     if (!outcome.failure.empty())
     {
         dirty_ = true;
@@ -198,7 +207,8 @@ void WorldModelNode::resumeSavedWorld()
         std::string error;
         {
             const WorldLock lock(world_dir_, false);
-            world_stamp_     = worldStamp(world_dir_);
+            world_stamp_ = worldStamp(world_dir_);
+            ++stamp_reads_;
             pending_restore_ = loadWorld(world_dir_, error);
         }
         if (!pending_restore_ && world_stamp_)
