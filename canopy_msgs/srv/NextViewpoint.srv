@@ -1,9 +1,20 @@
-# Where to stand and which way to look next. Called in a loop by the exploration tree.
+# Where to stand and which way to look next. Called in a loop by an exploration tree.
 
-# "frontier" closes the map under SLAM; "coverage" makes the camera see what the map holds.
-string MODE_FRONTIER="frontier"
-string MODE_COVERAGE="coverage"
-string mode
+# The strategy to plan with, one of canopy's `strategies`: "frontier" closes the map under SLAM,
+# "coverage" makes the cameras see what the map holds, "two_pass" does one, then the other,
+# "room_by_room" closes the map, then sees one room after another, "target_search" looks for
+# the target. Empty takes canopy's `default_strategy`.
+string strategy
+
+# What a searching strategy looks for, such as "mug": "target_search" needs one, the others
+# explore and leave it empty.
+string target
+
+# The robot to plan for when several are configured; empty with one.
+string robot
+
+# A room id ("R3") for strategies that keep to one room; the built-in passes plan anywhere.
+string room_id
 ---
 uint8 STATUS_VIEWPOINT=0
 uint8 STATUS_DONE=1
@@ -11,9 +22,25 @@ uint8 STATUS_DONE=1
 uint8 STATUS_UNAVAILABLE=2
 # The last viewpoints were all unreached from here: move the robot off, then ask again.
 uint8 STATUS_STUCK=3
+# No strategy by that name, or a search without a target: asking again the same way will not
+# help.
+uint8 STATUS_REFUSED=4
 uint8 status
 
 uint32 viewpoint_id
+
+# What the viewpoint is for: a frontier closes the map, coverage lets the cameras see what it
+# holds, look_around turns round on entering a room, verify looks again to confirm a thing.
+string KIND_FRONTIER=frontier
+string KIND_COVERAGE=coverage
+string KIND_LOOK_AROUND=look_around
+string KIND_VERIFY=verify
+string KIND_REVERIFY=reverify
+string kind
+
+# The object a verify viewpoint looks at, or the one a search found when it is done ("O12");
+# empty for none.
+string target_id
 
 # Where to stand; the yaw is the first heading.
 geometry_msgs/PoseStamped pose

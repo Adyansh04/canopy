@@ -9,6 +9,26 @@ uint32 max_results
 
 # Optional text embedding of the query, from the same model as the objects' embeddings.
 float32[] query_embedding
+
+# Only objects whose box centre is within near_radius (m) of near (map frame; z unused), or of
+# the object near_object_id ("O12") when that is set. A near_radius of 0 leaves distance out.
+geometry_msgs/Point near
+float32 near_radius
+string near_object_id
+
+# Only objects that stand in this relation to relation_object_id ("O3"): "on" (resting on it),
+# "in" (inside its box) or "under" (below its top, within its footprint). Empty for none.
+string relation
+string relation_object_id
+
+# Only objects last seen at or after this; zero for any time.
+builtin_interfaces/Time seen_after
+
+# Least belief, 0 to 1, that an object is still where it was seen.
+float32 min_existence
+
+# Stale objects, looked at and not found, too, at half their score.
+bool include_stale true
 ---
 WorldObject[] objects
 float32[] scores

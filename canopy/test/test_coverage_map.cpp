@@ -38,6 +38,44 @@ TEST(CoverageMap, CreditsWhatTheCameraSees)
     EXPECT_FALSE(coverage.wellSeen(at(5.5, 4.5)));  // Beyond the horizontal field of view.
 }
 
+TEST(CoverageMap, WhatWasSeenLongAgoIsUnsearchedToASearch)
+{
+    const World    world = twoRoomsAndACorridor();
+    const Camera   camera;
+    CoverageParams params;
+    params.max_age_s = 60.0;
+    CoverageMap coverage(params);
+    coverage.setMap(world.cells, world.geometry);
+    const Eigen::Isometry3d  pose  = camera.pose(7.5, 3.0, std::numbers::pi / 2.0);
+    const std::vector<float> depth = camera.render(world, pose);
+    const DepthImage         image{ depth.data(),
+                            camera.intrinsics.width,
+                            camera.intrinsics.height,
+                            static_cast<std::size_t>(camera.intrinsics.width) };
+    coverage.integrate(image, camera.intrinsics, pose, 1000.0);
+    const cv::Mat labels(world.cells.size(), CV_32S, cv::Scalar(1));
+    const auto    floor_seen = [&](double now_s) {
+        return coverage.tally(labels, 1, now_s)[1].floor_seen;
+    };
+    const int seen = coverage.tally(labels, 1)[1].floor_seen;
+    ASSERT_GT(seen, 100);
+    EXPECT_EQ(floor_seen(1030.0), seen);
+    EXPECT_EQ(floor_seen(1100.0), 0);
+    const auto at = [&](double x, double y) {
+        return world.geometry.index(world.geometry.toCell(x, y));
+    };
+    EXPECT_DOUBLE_EQ(coverage.seenAt(at(7.5, 4.5)), 1000.0);
+    // Seen again, it is fresh again; a grid SLAM grew keeps the times.
+    coverage.integrate(image, camera.intrinsics, pose, 1090.0);
+    EXPECT_EQ(floor_seen(1100.0), seen);
+    GridGeometry grown = world.geometry;
+    grown.width += 20;
+    cv::Mat cells(grown.height, grown.width, CV_8UC1, cv::Scalar(kUnknown));
+    world.cells.copyTo(cells(cv::Rect(0, 0, world.geometry.width, world.geometry.height)));
+    coverage.setMap(cells, grown);
+    EXPECT_DOUBLE_EQ(coverage.seenAt(grown.index(grown.toCell(7.5, 4.5))), 1090.0);
+}
+
 TEST(CoverageMap, ForgetsATopThatTurnsOutHigherThanItWasSeenAt)
 {
     // The table first mapped from its front face alone, 0.2 m short of its real top.
@@ -280,6 +318,48 @@ TEST(CoverageMap, CountsASurfacesAttemptsApartFromItsCells)
     EXPECT_EQ(coverage.countAttempt(cell), 1);
     EXPECT_EQ(coverage.countSurfaceAttempt(cell), 1);
     EXPECT_EQ(coverage.countAttempt(cell), 2);
+}
+
+TEST(CoverageMap, ReplaysAPlannersWritesOnTheMapItCopied)
+{
+    const World world = twoRoomsAndACorridor();
+    CoverageMap coverage;
+    coverage.setMap(world.cells, world.geometry);
+    const int written_off = world.geometry.index(world.geometry.toCell(1.0, 0.9));
+    const int visited     = world.geometry.index(world.geometry.toCell(2.5, 4.4));
+
+    CoverageMap planners = coverage;
+    planners.startJournal();
+    planners.markUnobservable(written_off);
+    planners.countAttempt(visited);
+    planners.countAttempt(visited);
+    planners.setPlanned(std::vector<std::uint8_t>(world.geometry.cellCount(), 1));
+    const CoverageJournal journal = planners.takeJournal();
+    EXPECT_EQ(journal.marks.size(), 3U);
+
+    EXPECT_FALSE(coverage.unobservable(written_off));
+    ASSERT_TRUE(coverage.replay(journal));
+    EXPECT_TRUE(coverage.unobservable(written_off));
+    EXPECT_EQ(coverage.statusGrid(), planners.statusGrid());
+    // Two visits replayed, so the next is the third: counts are kept, not overwritten.
+    EXPECT_EQ(coverage.countAttempt(visited), 3);
+}
+
+TEST(CoverageMap, RefusesAJournalFromBeforeTheGridMoved)
+{
+    const World world = twoRoomsAndACorridor();
+    CoverageMap coverage;
+    coverage.setMap(world.cells, world.geometry);
+    CoverageMap planners = coverage;
+    planners.startJournal();
+    planners.markUnobservable(world.geometry.index(world.geometry.toCell(1.0, 0.9)));
+
+    // The grid grows a metre on every side, so every index now names another cell.
+    cv::Mat grown(world.cells.rows + 40, world.cells.cols + 40, CV_8UC1, cv::Scalar(kUnknown));
+    world.cells.copyTo(grown(cv::Rect(20, 20, world.cells.cols, world.cells.rows)));
+    coverage.setMap(grown, GridGeometry{ kResolution, -1.0, -1.0, grown.cols, grown.rows });
+
+    EXPECT_FALSE(coverage.replay(planners.takeJournal()));
 }
 
 }  // namespace

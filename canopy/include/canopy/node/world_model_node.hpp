@@ -11,14 +11,17 @@
  * segmented on the walls alone: LiDAR returns in a band above tables, sofas and beds mark what is
  * structure, and furniture that never reaches it stops cutting rooms into pieces. Outputs
  * are latched room and object arrays, a coverage grid, RViz markers, and the services the
- * exploration tree and the mission trees call. Everything runs on one callback group; a coverage
- * plan is the heaviest call.
+ * exploration tree and the mission trees call. Fusion runs on the node's default callback group
+ * and the queries on a group of their own, answered from snapshots; plans and saves run on worker
+ * threads.
  */
 
 #include <algorithm>
+#include <atomic>
 #include <canopy_msgs/msg/describe_request.hpp>
 #include <canopy_msgs/msg/description.hpp>
 #include <canopy_msgs/msg/instance_mask_array.hpp>
+#include <canopy_msgs/msg/object_event.hpp>
 #include <canopy_msgs/msg/room_array.hpp>
 #include <canopy_msgs/msg/world_object_array.hpp>
 #include <canopy_msgs/srv/find_objects.hpp>
@@ -27,14 +30,20 @@
 #include <canopy_msgs/srv/object_history.hpp>
 #include <canopy_msgs/srv/report_viewpoint.hpp>
 #include <chrono>
+#include <cstdint>
 #include <deque>
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
+#include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <optional>
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp_lifecycle/lifecycle_node.hpp>
+#include <rclcpp_lifecycle/lifecycle_publisher.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
@@ -44,7 +53,9 @@
 #include <string_view>
 #include <tf2_ros/buffer.hpp>
 #include <tf2_ros/transform_listener.hpp>
+#include <utility>
 #include <vector>
+#include <vision_msgs/msg/detection3_d_array.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 
 #include "canopy/describe/describe_scheduler.hpp"
@@ -52,28 +63,35 @@
 #include "canopy/frames/stillness.hpp"
 #include "canopy/map/coverage_map.hpp"
 #include "canopy/map/wall_layers.hpp"
+#include "canopy/metrics/latency_histogram.hpp"
+#include "canopy/node/detail/worker.hpp"
+#include "canopy/node/sources/source_adapter.hpp"
 #include "canopy/objects/object_map.hpp"
 #include "canopy/objects/object_search.hpp"
 #include "canopy/planning/approach_pose.hpp"
 #include "canopy/planning/second_look.hpp"
 #include "canopy/planning/travel_field.hpp"
 #include "canopy/planning/viewpoint_planner.hpp"
+#include "canopy/query/object_query.hpp"
 #include "canopy/rooms/room_model.hpp"
 #include "canopy/rooms/room_segmentation.hpp"
 #include "canopy/rooms/room_typing.hpp"
 #include "canopy/store/world_render.hpp"
 #include "canopy/store/world_store.hpp"
+#include "canopy/strategies/exploration_strategy.hpp"
+#include "canopy/strategies/room_claims.hpp"
+#include "canopy/world/world_snapshot.hpp"
 #include "canopy_perception/depth_history.hpp"
 
 namespace canopy
 {
 
-class WorldModelNode : public rclcpp::Node
+class WorldModelNode : public rclcpp_lifecycle::LifecycleNode
 {
 public:
     /**
-     * @brief Declares the parameters, takes the world saved in world_dir if there is one, and
-     *        starts the subscriptions, services and timers.
+     * @brief Declares the parameters. The world, publishers and services come with configure;
+     *        the subscriptions and timers with activate.
      * @param options The node's options.
      * @throws std::invalid_argument When a parameter holds a value the node cannot use.
      */
@@ -87,6 +105,22 @@ public:
     WorldModelNode(WorldModelNode&&)                 = delete;
     WorldModelNode& operator=(WorldModelNode&&)      = delete;
 
+    using CallbackReturn =
+        rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
+
+    /// Resumes the world saved in world_dir the first time, and creates the publishers, the
+    /// services and each camera's feed.
+    CallbackReturn on_configure(const rclcpp_lifecycle::State& previous) override;
+    /// Subscribes and starts fusing, publishing and the autosave.
+    CallbackReturn on_activate(const rclcpp_lifecycle::State& previous) override;
+    /// Unsubscribes and stops the timers; the services answer that canopy is not active.
+    CallbackReturn on_deactivate(const rclcpp_lifecycle::State& previous) override;
+    /// Saves the world and releases the publishers, services and feeds; the world stays in
+    /// memory for the next configure.
+    CallbackReturn on_cleanup(const rclcpp_lifecycle::State& previous) override;
+    /// Saves the world and releases everything.
+    CallbackReturn on_shutdown(const rclcpp_lifecycle::State& previous) override;
+
 private:
     /**
      * @brief Declares every parameter and reads it into the models and settings.
@@ -96,12 +130,48 @@ private:
     /// Loads the world saved in world_dir, if any, to apply once the map arrives; a world that
     /// cannot be read is set aside rather than saved over.
     void resumeSavedWorld();
+    /**
+     * @brief Builds the configured sources: a camera spec per camera_masks source, an adapter
+     *        per other type, each subscribed.
+     * @throws ConfigError On an unknown type, a missing value or a key nothing reads.
+     */
+    void createSources();
+    /**
+     * @brief Sets up the robots the world model serves: the robots parameter's, each with
+     *        robot.<id>.base_frame and odom_topic, and claims on rooms among them; or, with none
+     *        listed, one robot on base_frame and odom.
+     * @throws ConfigError On an empty or repeated id, or a key nothing reads.
+     */
+    void createRobots();
+    /// The parameters under @p scope, such as source.lidar, as set at start.
+    [[nodiscard]] Params scopedParams(const std::string& scope);
+    /**
+     * @brief Makes the configured strategies, each from strategy.<name>.type (the name when
+     *        unset) and its strategy.<name>.* values.
+     * @throws ConfigError On an unknown type, a key nothing reads, or a default_strategy that is
+     *         not among them.
+     */
+    void createStrategies();
+    /// Creates a feed and its still-image publisher for each camera in camera_specs_.
+    void createCameraFeeds();
+    /// Fuses what the sources other than cameras sent, one batch per step.
+    void drainSources();
+    /// A LiDAR scan's returns into the wall band.
+    void integrateScan(const ScanView& scan);
     /// Creates the subscriptions, each camera's topics among them.
     void subscribe();
+    /// Drops every subscription: nothing arrives while canopy is not active.
+    void unsubscribe();
     /// Creates the publishers and the services.
     void advertise();
-    /// Starts the periodic work: integrating, publishing, describing and the autosave.
+    /// Starts the periodic work: integrating, publishing, describing, timing and the autosave.
     void startTimers();
+    void stopTimers();
+    /// Releases the timers, subscriptions, publishers, services and camera feeds.
+    void release();
+    /// Saves the world when it changed since the last save, and logs a failure.
+    void               saveIfDirty();
+    [[nodiscard]] bool active() const;
 
     /// A frame given to the detector, kept with its depth and poses until its masks come back.
     struct Keyframe
@@ -114,13 +184,19 @@ private:
         std::optional<Eigen::Isometry3d> map_from_base;  ///< The base's, for the self filter.
     };
 
-    /// A camera read from its own topics: <prefix>depth/image_raw, <prefix>depth/camera_info,
-    /// <prefix>color/image_raw and <prefix>instance_masks, prefix from camera.<name>.prefix.
+    /// A camera_masks source as it runs: its depth, camera info, colour and instance-mask topics,
+    /// from source.<name>.*.
     struct CameraFeed
     {
         CameraFeed(std::string feed_name, bool credits_coverage, double history_s);
 
         std::string                     name;
+        SourceId                        source = 0;  // Its place among the sources.
+        std::size_t                     robot  = 0;  // Index into robots_ of its robot.
+        std::string                     depth_topic;
+        std::string                     info_topic;
+        std::string                     color_topic;
+        std::string                     masks_topic;
         bool                            coverage = true;  // Its depth credits camera coverage.
         std::optional<Intrinsics>       intrinsics;
         std::optional<CameraModel>      model;  // Its mount, once TF has it.
@@ -134,7 +210,7 @@ private:
         rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr        info_sub;
         rclcpp::Subscription<canopy_msgs::msg::InstanceMaskArray>::SharedPtr masks_sub;
         // Its keyframes, for a detector too slow to spend on the other frames.
-        rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr still_pub;
+        rclcpp_lifecycle::LifecyclePublisher<sensor_msgs::msg::Image>::SharedPtr still_pub;
         // Colour frames waiting for their transforms before the keyframe rules judge them.
         std::deque<sensor_msgs::msg::Image::ConstSharedPtr> pending_color;
         // Keyframes given to the detector whose masks have not come back, oldest first.
@@ -153,34 +229,34 @@ private:
     onCameraInfo(CameraFeed& camera, const sensor_msgs::msg::CameraInfo::ConstSharedPtr& info);
     void
     onMasks(CameraFeed& camera, const canopy_msgs::msg::InstanceMaskArray::ConstSharedPtr& masks);
-    void onOdometry(const nav_msgs::msg::Odometry::ConstSharedPtr& odometry);
-    void onCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr& cloud);
-    void integrateCloud(const sensor_msgs::msg::PointCloud2& cloud);
+    void onOdometry(std::size_t robot, const nav_msgs::msg::Odometry::ConstSharedPtr& odometry);
     void onDescription(const canopy_msgs::msg::Description::ConstSharedPtr& description);
 
+    /// Hands the plan to the planner's thread; the reply goes out once the plan is back.
     void onNextViewpoint(
-        const canopy_msgs::srv::NextViewpoint::Request::SharedPtr&  request,
-        const canopy_msgs::srv::NextViewpoint::Response::SharedPtr& response);
+        const std::shared_ptr<rmw_request_id_t>&                   header,
+        const canopy_msgs::srv::NextViewpoint::Request::SharedPtr& request);
     void onReportViewpoint(
         const canopy_msgs::srv::ReportViewpoint::Request::SharedPtr&  request,
         const canopy_msgs::srv::ReportViewpoint::Response::SharedPtr& response);
     void onFindObjects(
         const canopy_msgs::srv::FindObjects::Request::SharedPtr&  request,
-        const canopy_msgs::srv::FindObjects::Response::SharedPtr& response);
+        const canopy_msgs::srv::FindObjects::Response::SharedPtr& response) const;
     void onGetApproachPose(
         const canopy_msgs::srv::GetApproachPose::Request::SharedPtr&  request,
-        const canopy_msgs::srv::GetApproachPose::Response::SharedPtr& response);
+        const canopy_msgs::srv::GetApproachPose::Response::SharedPtr& response) const;
     /// What happened to the objects a query names (ObjectMap::history), rooms as they are now.
     void onObjectHistory(
         const canopy_msgs::srv::ObjectHistory::Request::SharedPtr&  request,
         const canopy_msgs::srv::ObjectHistory::Response::SharedPtr& response) const;
-    void onSave(
-        const std_srvs::srv::Trigger::Request::SharedPtr&  request,
-        const std_srvs::srv::Trigger::Response::SharedPtr& response);
+    /// Answered from the saver's thread, once the world is written.
+    void onSave(const std::shared_ptr<rmw_request_id_t>& header);
     /// Takes world_dir's world as it is on disk now, e.g. after a map editor changed it.
     void onReload(const std_srvs::srv::Trigger::Response::SharedPtr& response);
     /// Removes what exploring left that is not an object (ObjectMap::cleanUp).
     void onCleanUp(const std_srvs::srv::Trigger::Response::SharedPtr& response);
+    /// Writes the world as a scene graph to world_dir/scene_graph.json, without a save.
+    void onExportSceneGraph(const std_srvs::srv::Trigger::Response::SharedPtr& response);
 
     /**
      * @brief Runs a service's work; an exception is logged and answered with an empty response.
@@ -191,6 +267,25 @@ private:
      */
     template <typename Response, typename Work>
     void serve(const char* name, Response& response, Work&& work);
+    /// serve() for a query: it reads only the latest snapshot, on the query callback group.
+    template <typename Response, typename Work>
+    void answer(const char* name, Response& response, Work&& work) const;
+    /// Publishes a snapshot of the layers if one changed since the last; the fusing thread's.
+    void publishSnapshot();
+    /// Publishes what a fusion step did to objects on ~/object_events, rooms as they are now.
+    void publishEvents(const std::vector<ObjectEvent>& events);
+    /// An event as a message, its room looked up in @p rooms.
+    [[nodiscard]] canopy_msgs::msg::ObjectEvent
+    eventMessage(const ObjectEvent& event, const RoomModel& rooms) const;
+    /// The configured name of @p source; empty for kNoSource.
+    [[nodiscard]] std::string sourceName(SourceId source) const;
+    /// The id of the robot @p source rides on; empty with a single robot or no source.
+    [[nodiscard]] std::string robotOfSource(SourceId source) const;
+    /// The latest snapshot, for any thread; nullptr while inactive.
+    [[nodiscard]] std::shared_ptr<const WorldSnapshot> world() const
+    {
+        return snapshot_.load(std::memory_order_acquire);
+    }
     /**
      * @brief Runs a timer's or subscription's work; an exception is logged and the work skipped.
      * @details The log repeats at most every 5 s for each callback, as a bad stream fails on
@@ -227,16 +322,52 @@ private:
     /// Types the rooms from their objects; marks the world dirty when a type changed.
     void typeRooms();
     void publishState();
+    /// Publishes ~/timing: percentiles of each timed path since the last publication.
+    void publishTiming();
     void publishMarkers(const std::vector<CoverageTally>& tallies);
     /// The run so far: viewpoints in order, glimpses, and where the camera looks.
     void appendRunMarkers(
         visualization_msgs::msg::MarkerArray& markers, const rclcpp::Time& stamp, int& id) const;
     /// Adds the robot's pose to ~/trail once it has moved on.
-    void        extendTrail();
-    void        requestDescriptions();
-    std::string saveNow();
-    /// The picture saved beside the world: rooms, objects and their names on the map.
-    [[nodiscard]] cv::Mat renderSemanticMap() const;
+    void extendTrail();
+    void requestDescriptions();
+    /// A save the fusing thread prepared: everything the saver's thread writes, copied.
+    struct SaveJob
+    {
+        SavedWorld                world;
+        Crops                     crops;
+        cv::Mat                   plan;         // The floor plan, written as map.pgm.
+        cv::Mat                   room_labels;  // The rooms on the plan, for the picture.
+        std::vector<RenderRoom>   rooms;
+        std::vector<RenderObject> objects;
+        cv::Mat                   wall_hits;       // North up, as map.pgm.
+        std::string               scene_graph;     // Written as scene_graph.json.
+        std::optional<WorldStamp> stamp;           // world.yaml's as this node last wrote it.
+        std::uint64_t             stamp_read = 0;  // stamp_reads_ when stamp was taken.
+    };
+    /// What a save left: why it failed, empty if it did not, and world.yaml's stamp now.
+    struct SaveOutcome
+    {
+        std::string               failure;
+        std::optional<WorldStamp> stamp;
+        bool                      wrote_world = false;  // world.yaml was written: stamp is new.
+    };
+    /// Copies what a save writes; nullopt, with @p failure set, when there is nothing to save.
+    [[nodiscard]] std::optional<SaveJob> prepareSave(std::string& failure);
+    /// Writes a prepared save to world_dir; any thread, one at a time.
+    [[nodiscard]] SaveOutcome writeSave(const SaveJob& job) const;
+    /// Takes a written save's result on the fusing thread.
+    void finishSave(const SaveOutcome& outcome);
+    /**
+     * @brief Saves on the saver's thread.
+     * @param done Runs on the fusing thread once the save is written, with why it failed, empty
+     *             if it did not.
+     */
+    void requestSave(const std::function<void(const std::string&)>& done);
+    /// Keeps a JPEG crop the saver's thread encoded, if its object is still on the map.
+    void keepCrop(int id, std::vector<std::uint8_t> jpeg);
+    /// Keeps a JPEG view of a room the saver's thread encoded.
+    void keepRoomView(const std::string& room_id, std::vector<std::uint8_t> jpeg);
     /// Published, drawn and answered for: not removed, and confirmed rather than one glimpse.
     [[nodiscard]] bool shown(const MappedObject& object) const
     {
@@ -249,60 +380,149 @@ private:
     /// @p cells as an OccupancyGrid on the current map: free 0, occupied 100, unknown -1.
     [[nodiscard]] nav_msgs::msg::OccupancyGrid gridMessage(const cv::Mat& cells) const;
 
-    [[nodiscard]] bool wasStill(double stamp) const;
+    /// Whether robot @p robot's base had been still over settle_s before @p stamp.
+    [[nodiscard]] bool wasStill(std::size_t robot, double stamp) const;
+    /// Whether a frame taken while moving was steady enough to show absence and new candidates.
+    [[nodiscard]] bool wasSteady(std::size_t robot, double stamp) const;
     /// Whether the camera of @p frame held its view (TF in the map) over settle_s before @p stamp:
     /// a body tilting for a posture is still to the odometry but not to the camera.
     [[nodiscard]] bool viewStill(const std::string& frame, double stamp) const;
     [[nodiscard]] std::optional<Eigen::Isometry3d>
     mapFrom(const std::string& frame, const builtin_interfaces::msg::Time& stamp) const;
-    [[nodiscard]] std::optional<Pose2D>    robotPose() const;
-    [[nodiscard]] std::vector<SearchMatch> matchObjects(
-        const std::string& query, const std::string& room,
-        const std::vector<float>& query_embedding) const;
-    [[nodiscard]] canopy_msgs::msg::WorldObject toMessage(const MappedObject& object) const;
-    [[nodiscard]] std::optional<DepthImage>     depthView(const sensor_msgs::msg::Image& image);
-    void                                        updateCameraModel(
-                                               CameraFeed& camera, const std::string& frame, const builtin_interfaces::msg::Time& stamp);
-    void storeCrop(
-        const MappedObject& object, const sensor_msgs::msg::Image& color, const MaskInput& mask);
+    /// Robot @p robot's base on the map, from TF; the first robot's by default.
+    [[nodiscard]] std::optional<Pose2D> robotPose(std::size_t robot = 0) const;
+    /// The index of the robot a request names; empty names the first. Nothing for an unknown one.
+    [[nodiscard]] std::optional<std::size_t> robotNamed(std::string_view id) const;
+    [[nodiscard]] std::vector<SearchMatch>   matchObjects(
+          const WorldSnapshot& world, const std::string& query, const std::string& room,
+          const std::vector<float>& query_embedding) const;
+    /// A find_objects request as a query; nullopt with @p problem set when it names an unknown
+    /// room, object or relation.
+    [[nodiscard]] std::optional<ObjectQuery> queryOf(
+        const WorldSnapshot& world, const canopy_msgs::srv::FindObjects::Request& request,
+        std::string& problem) const;
+    [[nodiscard]] canopy_msgs::msg::WorldObject
+    toMessage(const WorldSnapshot& world, const MappedObject& object, double now_s) const;
+    [[nodiscard]] std::optional<DepthImage> depthView(const sensor_msgs::msg::Image& image);
+    void                                    updateCameraModel(
+                                           CameraFeed& camera, const std::string& frame, const builtin_interfaces::msg::Time& stamp);
+    /// Crops, from a still frame, confirmed objects that have none, a few at a time.
+    void                 cropUnseen(const DepthView& view, const sensor_msgs::msg::Image& color);
+    static constexpr int kCropsPerFrame = 2;  // Each one is a JPEG encode on the saver thread.
+    void                 storeCrop(
+                        const MappedObject& object, const sensor_msgs::msg::Image& color, const MaskInput& mask);
     /// Keeps the newest colour frame as a view of the room the robot stands in.
     void storeRoomView();
+    /// A second look chosen on the fusion thread: where to stand, and which glimpses to face.
+    struct SecondLook
+    {
+        Eigen::Vector2d spot = Eigen::Vector2d::Zero();
+        GlimpseGroup    group;
+    };
     /// Back to where the base stood when the nearest glimpse was seen, while a sighting still
     /// confirms it and the spot is standable and reachable, facing it and every other glimpse seen
     /// from about there.
-    [[nodiscard]] std::optional<Viewpoint> secondLook(const Pose2D& robot);
+    [[nodiscard]] std::optional<SecondLook> secondLookSpot(const Pose2D& robot);
+
+    /// What one plan needs, copied on the fusion thread so the planner's thread owns it.
+    struct PlanJob
+    {
+        ExplorationStrategy*                  strategy = nullptr;  // Not null: one of strategies_.
+        std::size_t                           asker    = 0;  // Index into robots_ of who asked.
+        Pose2D                                robot;
+        std::shared_ptr<const WorldSnapshot>  world;
+        std::optional<SecondLook>             second_look;
+        cv::Mat                               floor_known;  // For strategies with the camera pass.
+        std::string                           target;
+        std::string                           room_id;
+        double                                now_s            = 0.0;
+        double                                map_changed_s    = 0.0;  // SLAM's last new map.
+        std::uint64_t                         journals_applied = 0;
+        std::chrono::steady_clock::time_point started;
+    };
+    /// A plan back from the planner's thread, with what it wrote on its copy of the coverage map.
+    struct PlanOutcome
+    {
+        Plan                                  plan;
+        std::string                           pass;  // The strategy's pass that planned it.
+        std::optional<SecondLook>             second_look;
+        CoverageJournal                       journal;
+        std::uint64_t                         journal_seq = 0;
+        std::chrono::steady_clock::time_point started;
+        std::size_t                           asker = 0;  // Index into robots_ of who asked.
+    };
+    /// On the planner's thread: the planner's calls for one request.
+    [[nodiscard]] PlanOutcome runPlan(PlanJob job);
+    /// On the fusion thread: the coverage map takes the planner's writes, and the reply goes out.
+    void finishPlan(const std::shared_ptr<rmw_request_id_t>& header, PlanOutcome outcome);
+    /// On the planner's thread: applies to @p copy the journals the fusion thread has not
+    /// replayed yet, then records on it.
+    void catchUp(CoverageMap& copy, std::uint64_t journals_applied);
+    /// On the planner's thread: what was recorded on @p copy, numbered in the order made.
+    [[nodiscard]] std::pair<CoverageJournal, std::uint64_t> keepJournal(CoverageMap& copy);
+    /// On the fusion thread: replays a journal the planner made; they arrive in order.
+    void applyJournal(const CoverageJournal& journal, std::uint64_t seq);
+    /// Queues a call on the planner, which only the planner's thread touches once configured.
+    void onPlanner(std::function<void()> work);
+    /// Queues work for the fusion thread, from another thread.
+    void postCompletion(std::function<void()> work);
+    /// Runs what other threads queued for the fusion thread.
+    void drainCompletions();
 
     // Parameters.
     std::string  map_frame_  = "map";
     std::string  base_frame_ = "base_footprint";
     std::string  world_dir_;
-    bool         require_stillness_ = true;
-    double       still_linear_      = 0.05;
-    double       still_angular_     = 0.05;
-    double       settle_s_          = 1.0;
-    double       still_view_rad_    = 0.05;
+    bool         require_stillness_    = true;
+    double       moving_max_turn_rate_ = 0.3;   // rad/s, at every odometry sample of settle_s_.
+    double       moving_max_tf_age_s_  = 0.05;  // Nearest odometry sample to a moving frame, s.
+    double       still_linear_         = 0.05;
+    double       still_angular_        = 0.05;
+    double       settle_s_             = 1.0;
+    double       still_view_rad_       = 0.05;
     KeyframeRule keyframe_rule_;
-    std::size_t  keyframe_max_         = 80;
-    double       keyframe_max_age_s_   = 180.0;
-    double       tf_wait_s_            = 0.2;
-    double       resegment_period_s_   = 5.0;
-    double       autosave_period_s_    = 60.0;
-    double       integrate_period_s_   = 0.05;
-    double       publish_period_s_     = 1.0;
-    double       describe_period_s_    = 2.0;
-    bool         describe_             = false;
-    int          describe_min_crop_    = 32;
-    int          describe_room_views_  = 3;
-    int          describe_view_max_px_ = 512;  ///< Longest side of a stored room view, px.
-    bool         structure_enabled_    = true;
-    double       structure_dilate_     = 0.30;
+    std::size_t  keyframe_max_       = 80;
+    double       keyframe_max_age_s_ = 180.0;
+    double       tf_wait_s_          = 0.2;
+    double       resegment_period_s_ = 5.0;
+    double       map_catch_up_s_     = 15.0;
+    double       stale_judged_s_     = 0.0;  // Planner thread: last judged on an old map.
+    double       autosave_period_s_  = 60.0;
+    double       integrate_period_s_ = 0.05;
+    double       publish_period_s_   = 1.0;
+    double       describe_period_s_  = 2.0;
+    double       timing_period_s_    = 10.0;  ///< 0: ~/timing is not published.
+    /// A camera_masks source: an RGB-D camera whose instance masks are lifted through its depth.
+    struct CameraSpec
+    {
+        std::string name;
+        SourceId    source = 0;
+        std::size_t robot  = 0;  // Index into robots_ of the robot it rides on.
+        std::string depth_topic;
+        std::string info_topic;
+        std::string color_topic;
+        std::string masks_topic;
+        bool        coverage = true;  // Its depth credits camera coverage.
+    };
+    std::vector<CameraSpec> camera_specs_;
+    std::string             keepout_topic_;  // planning.keepout_mask_topic; empty: no mask.
+    bool   resumed_             = false;  // The saved world is loaded once, at the first configure.
+    bool   describe_            = false;
+    int    describe_min_crop_   = 32;
+    int    describe_room_views_ = 3;
+    int    describe_view_max_px_ = 512;  ///< Longest side of a stored room view, px.
+    bool   structure_enabled_    = true;
+    double structure_dilate_     = 0.30;
 
     SearchParams search_;  // How find_objects, object_history and get_approach_pose score a query.
 
     // The model.
-    CoverageMap            coverage_;
-    ObjectMap              objects_;
+    CoverageMap coverage_;
+    ObjectMap   objects_;
+    // planner_ is touched only on the planner's thread once configured (onPlanner, runPlan);
+    // planner_params_ is its parameters for the fusion thread to read.
     ViewpointPlanner       planner_;
+    PlannerParams          planner_params_;
     TravelField            reach_;  // From the robot, for approach poses and second looks.
     RoomSegmentationParams segmentation_params_;
     ApproachParams         approach_params_;
@@ -315,13 +535,14 @@ private:
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr keepout_sub_;
     GridGeometry                                                  geometry_;
     bool                                                          map_changed_ = false;
-    rclcpp::Time                 last_segmented_{ 0, 0, RCL_ROS_TIME };
-    RoomModel                    rooms_;
-    DescribeScheduler            describe_scheduler_;
-    std::optional<WorldSnapshot> pending_restore_;
-    double                       frame_yaw_    = 0.0;  // The walls' yaw, which boxes lie along.
-    double                       max_wall_gap_ = 2.5;  // Longest hidden wall the plan closes, m.
-    double        max_furniture_depth_         = 1.2;  // Longest other unseen stretch it closes, m.
+    rclcpp::Time              last_segmented_{ 0, 0, RCL_ROS_TIME };
+    rclcpp::Time              last_map_change_{ 0, 0, RCL_ROS_TIME };
+    RoomModel                 rooms_;
+    DescribeScheduler         describe_scheduler_;
+    std::optional<SavedWorld> pending_restore_;
+    double                    frame_yaw_    = 0.0;  // The walls' yaw, which boxes lie along.
+    double                    max_wall_gap_ = 2.5;  // Longest hidden wall the plan closes, m.
+    double        max_furniture_depth_      = 1.2;  // Longest other unseen stretch it closes, m.
     double        min_wall_run_   = 0.3;  // Straight wall either side that makes a gap a wall's, m.
     double        max_wall_crack_ = 0.3;  // Free gap in such a wall closed in the plan, m.
     double        min_furniture_depth_ = 0.2;  // Thinner solid bands are walls to the map fit, m.
@@ -331,8 +552,10 @@ private:
     SecondLookLimits second_look_limits_;
     // Where the second look being walked to stands, until it is reported.
     std::optional<Eigen::Vector2d> second_look_spot_;
-    std::map<int, Footprint>       fitted_;      // Object boxes taken from the map, by id.
-    std::optional<Viewpoint>       heading_to_;  // The viewpoint being visited, for RViz.
+    std::size_t                    second_look_robot_ = 0;  // Who is taking the second look.
+    // Object boxes taken from the map, replaced whole: snapshots share it.
+    std::shared_ptr<const FittedBoxes> fitted_ = std::make_shared<const FittedBoxes>();
+    std::optional<Viewpoint>           heading_to_;  // The viewpoint being visited, for RViz.
     struct Visit
     {
         double              x      = 0.0;
@@ -341,16 +564,36 @@ private:
         bool                glance = false;  // A second look at a glimpse.
         std::optional<bool> reached;         // Unset until the tree reports it.
     };
-    std::vector<Visit>  visits_;  // Every viewpoint issued, in order, for RViz.
-    nav_msgs::msg::Path trail_;   // Where the robot has walked, for RViz.
-    WallLayers          walls_;
-    int                 structure_cells_segmented_ = 0;
-    sensor_msgs::msg::PointCloud2::ConstSharedPtr pending_cloud_;
+    std::vector<Visit>       visits_;  // Every viewpoint issued, in order, for RViz.
+    nav_msgs::msg::Path      trail_;   // Where the robot has walked, for RViz.
+    WallLayers               walls_;
+    int                      structure_cells_segmented_ = 0;
+    std::vector<std::string> source_names_;    // The sources parameter.
+    std::vector<std::size_t> source_robots_;   // Each source's robot, by source id.
+    std::vector<std::string> strategy_names_;  // The strategies parameter.
+    std::string              default_strategy_ = "room_by_room";
+    // Made at configure; next() runs on the planner's thread only.
+    // Each robot's own strategies, by name: a strategy keeps the state of one exploration.
+    std::vector<std::map<std::string, std::unique_ptr<ExplorationStrategy>, std::less<>>> strategies_;
+    std::vector<std::unique_ptr<SourceAdapter>> sources_;  // Besides cameras, configure to cleanup.
 
-    std::deque<CameraFeed>   cameras_;  // A deque: callbacks hold references into it.
-    std::vector<float>       depth_scratch_;
-    std::deque<MotionSample> motion_;  // Odometry, for stillness.
-    Crops                    crops_;
+    std::deque<CameraFeed> cameras_;  // A deque: callbacks hold references into it.
+    std::vector<float>     depth_scratch_;
+    /// A robot the world model serves: its base for its pose, its odometry for its stillness.
+    struct RobotFeed
+    {
+        std::string                                              id;  // Empty with one robot.
+        std::string                                              base_frame;
+        std::string                                              odom_topic;
+        std::deque<MotionSample>                                 motion;
+        rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odometry_sub;
+    };
+    std::vector<RobotFeed>      robots_;  // At least one; the first answers requests naming none.
+    std::vector<std::string>    robot_names_;  // The robots parameter; empty for a single robot.
+    double                      claim_timeout_s_ = 120.0;
+    std::unique_ptr<RoomClaims> claims_;  // Rooms the robots work in; with several robots only.
+    Crops                       crops_;
+    double last_scan_fusion_ = -1e9;  // When scans alone last went to the objects, s.
     std::map<std::string, std::deque<std::vector<std::uint8_t>>> room_views_;  // JPEGs by room id.
     bool                                                         dirty_ = false;
     // Frames since the last viewpoint, by what became of them.
@@ -368,25 +611,25 @@ private:
     int        views_moving_    = 0;  // Still frames viewStill rejected, since the last viewpoint.
     // Time this node's own work takes, since the last viewpoint: what keeps the world model
     // real time beside a detector's queue.
-    struct Timing
+    /// One timed path, counted twice: since the last viewpoint, for that viewpoint's log line, and
+    /// since ~/timing was last published.
+    struct TimedPath
     {
-        int    count    = 0;
-        double total_ms = 0.0;
-        double max_ms   = 0.0;
-        void   add(std::chrono::steady_clock::duration took)
+        LatencyHistogram since_viewpoint;
+        LatencyHistogram since_publish;
+        void             record(std::chrono::steady_clock::duration took)
         {
-            const double ms = std::chrono::duration<double, std::milli>(took).count();
-            ++count;
-            total_ms += ms;
-            max_ms = std::max(max_ms, ms);
+            since_viewpoint.record(took);
+            since_publish.record(took);
         }
-        [[nodiscard]] double meanMs() const { return count > 0 ? total_ms / count : 0.0; }
     };
-    Timing       depth_timing_;  // Coverage from one depth frame.
-    Timing       mask_timing_;   // Lifting and associating one frame's masks.
-    Timing       cloud_timing_;  // One LiDAR cloud into the wall map.
-    Timing       state_timing_;  // Rooms, floor plan and everything published once a second.
-    GridGeometry predicted_on_;  // The grid heading_to_'s predicted targets index.
+    TimedPath    depth_timing_;        // Coverage from one depth frame.
+    TimedPath    mask_timing_;         // Lifting and associating one frame's masks.
+    TimedPath    cloud_timing_;        // One LiDAR cloud into the wall map.
+    TimedPath    observation_timing_;  // One batch of 3D observations into the object map.
+    TimedPath    state_timing_;        // Rooms, floor plan and everything published once a second.
+    TimedPath    plan_timing_;         // One next_viewpoint plan.
+    GridGeometry predicted_on_;        // The grid heading_to_'s predicted targets index.
 
     // ROS plumbing. The frame history is read first: the transforms kept must reach as far back.
     double                     frame_history_s_;
@@ -394,18 +637,22 @@ private:
     tf2_ros::TransformListener tf_listener_;
 
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr  map_sub_;
-    rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr       odometry_sub_;
-    rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
     rclcpp::Subscription<canopy_msgs::msg::Description>::SharedPtr description_sub_;
 
-    rclcpp::Publisher<canopy_msgs::msg::RoomArray>::SharedPtr          rooms_pub_;
-    rclcpp::Publisher<canopy_msgs::msg::WorldObjectArray>::SharedPtr   objects_pub_;
-    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr         coverage_pub_;
-    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr         walls_pub_;
-    rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr         floor_plan_pub_;
-    rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr                  trail_pub_;
-    rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr markers_pub_;
-    rclcpp::Publisher<canopy_msgs::msg::DescribeRequest>::SharedPtr    describe_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::RoomArray>::SharedPtr rooms_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::WorldObjectArray>::SharedPtr objects_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<vision_msgs::msg::Detection3DArray>::SharedPtr
+                                                                                  detections_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::OccupancyGrid>::SharedPtr coverage_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::OccupancyGrid>::SharedPtr walls_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::OccupancyGrid>::SharedPtr floor_plan_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr          trail_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<visualization_msgs::msg::MarkerArray>::SharedPtr
+        markers_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::DescribeRequest>::SharedPtr describe_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
+                                                                                   timing_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::ObjectEvent>::SharedPtr events_pub_;
 
     rclcpp::Service<canopy_msgs::srv::NextViewpoint>::SharedPtr   next_viewpoint_srv_;
     rclcpp::Service<canopy_msgs::srv::ReportViewpoint>::SharedPtr report_viewpoint_srv_;
@@ -415,13 +662,40 @@ private:
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            save_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            reload_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            clean_up_srv_;
+    rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            export_scene_graph_srv_;
     // world.yaml as this node last wrote or read it: a different stamp is someone else's edit.
     std::optional<WorldStamp> world_stamp_;
+    // Counts the times world_stamp_ was read from disk rather than left by a save of this node.
+    std::uint64_t stamp_reads_ = 0;
+    // writeSave's own last write, by stamp read: a save queued behind another expects the stamp
+    // that one left, not the one it was prepared with. Saves run one at a time.
+    mutable std::optional<std::pair<std::uint64_t, std::optional<WorldStamp>>> last_write_;
 
     rclcpp::TimerBase::SharedPtr integrate_timer_;
     rclcpp::TimerBase::SharedPtr publish_timer_;
     rclcpp::TimerBase::SharedPtr describe_timer_;
     rclcpp::TimerBase::SharedPtr autosave_timer_;
+    rclcpp::TimerBase::SharedPtr timing_timer_;
+    rclcpp::TimerBase::SharedPtr autostart_timer_;  // Fires once, when autostart is true.
+
+    // The planner's and the saver's threads, from configure to cleanup, and what they hand back.
+    std::unique_ptr<detail::Worker>   planner_worker_;
+    std::unique_ptr<detail::Worker>   saver_worker_;       // World files and JPEG encoding.
+    std::mutex                        completions_mutex_;  // Guards completions_.
+    std::deque<std::function<void()>> completions_;
+    std::uint64_t                     journals_applied_ = 0;  // The last journal replayed here.
+    // The planner's thread only: journals made and not yet known to be replayed here.
+    std::deque<std::pair<std::uint64_t, CoverageJournal>> unconfirmed_journals_;
+    std::uint64_t                                         journals_made_ = 0;
+
+    ObservationBatch batch_;      // One step's observations, the fusing thread's.
+    SnapshotBuilder  snapshots_;  // The fusing thread's.
+    // The latest snapshot: published by the fusing thread, read by the queries and plans.
+    std::atomic<std::shared_ptr<const WorldSnapshot>> snapshot_;
+    // find_objects, object_history and get_approach_pose: they read snapshots, beside fusion.
+    rclcpp::CallbackGroup::SharedPtr query_group_;
+    // Set by the transitions, read by every callback, the queries' thread's included.
+    std::atomic<bool> active_{ false };
     /// Paces repeated callback errors; steady, so a paused simulation clock cannot hold them back.
     rclcpp::Clock log_clock_{ RCL_STEADY_TIME };
 };

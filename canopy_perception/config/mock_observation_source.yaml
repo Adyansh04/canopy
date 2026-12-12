@@ -1,0 +1,32 @@
+# The stand-in 3D detector. SIMULATION ONLY: it reports the ground-truth boxes a simulator
+# publishes, as canopy_msgs/Observation3DArray. Wildcard key: it runs under whatever name the
+# detector it stands in for has.
+/**:
+  ros__parameters:
+    # Observations per second.
+    rate_hz: 2.0
+    # The sensor whose reach decides what is seen.
+    sensor_frame: "base_footprint"
+    # Boxes whose centre is farther from the sensor than this are not seen, m.
+    range_m: 6.0
+    # The sensor's horizontal field of view about its x axis, rad; 0 sees all around, as a LiDAR.
+    field_of_view_rad: 0.0
+    # Standard deviation of the noise on each box centre, m.
+    noise_m: 0.02
+    # Share of boxes in reach left out of each array, 0..1.
+    dropout: 0.1
+    # Seed of the noise and dropout, so a test run repeats.
+    seed: 7
+    # The source canopy files them under; empty takes the source of the topic canopy reads.
+    source: ""
+    # `labels`, the classes it reports, is set by the launch that runs it: phrases such as
+    # "coffee table", each covering its numbered bodies (coffee_table_1) and reported under the
+    # phrase. Unset, it reports every box under its body's name.
+    # Points of `cloud` that must lie in a box for it to be seen, as a LiDAR detector sees only
+    # what its returns hit; 0 reports boxes from the truth alone and reads no cloud.
+    min_points: 0
+    # How far outside a box's side or top a return may lie and still count, m.
+    box_margin_m: 0.05
+    # Returns this close above a box's bottom do not count, so the floor under a table is not the
+    # table, m.
+    floor_clearance_m: 0.05

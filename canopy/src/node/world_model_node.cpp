@@ -7,8 +7,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <lifecycle_msgs/msg/state.hpp>
+#include <rclcpp_components/register_node_macro.hpp>
 #include <stdexcept>
 #include <utility>
+
+#include "canopy/node/detail/tracing.hpp"
 
 namespace canopy
 {
@@ -24,11 +28,38 @@ rclcpp::QoS sensorQos()
 /// Latched: a subscriber that starts late still gets the current rooms and objects.
 rclcpp::QoS latchedQos() { return rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local(); }
 
+/// Plans and planner updates that may wait for the planner's thread; more is refused.
+constexpr std::size_t kPlannerQueue = 64;
+/// Saves and JPEG encodes that may wait for the saver's thread; more is refused.
+constexpr std::size_t kSaverQueue = 64;
+
 }  // namespace
 
 template <typename Response, typename Work>
 void WorldModelNode::serve(const char* name, Response& response, Work&& work)
 {
+    answer(name, response, std::forward<Work>(work));
+    if (active())
+    {
+        publishSnapshot();
+    }
+}
+
+template <typename Response, typename Work>
+void WorldModelNode::answer(const char* name, Response& response, Work&& work) const
+{
+    if (!active())
+    {
+        if constexpr (requires { Response::STATUS_UNAVAILABLE; })
+        {
+            response.status = Response::STATUS_UNAVAILABLE;
+        }
+        if constexpr (requires { response.message; })
+        {
+            response.message = std::string(name) + ": canopy is not active";
+        }
+        return;
+    }
     try
     {
         std::forward<Work>(work)();
@@ -55,20 +86,142 @@ void WorldModelNode::guard(const char* name, Work&& work)
     {
         RCLCPP_ERROR_THROTTLE(get_logger(), log_clock_, 5000, "%s failed: %s", name, exception.what());
     }
+    if (active())
+    {
+        publishSnapshot();
+    }
+}
+
+void WorldModelNode::publishSnapshot()
+{
+    std::shared_ptr<const WorldSnapshot> next = snapshots_.build({ .geometry = &geometry_,
+                                                                   .cells    = &cells_,
+                                                                   .plan     = &plan_cells_,
+                                                                   .coverage = &coverage_,
+                                                                   .rooms    = &rooms_,
+                                                                   .fitted   = &fitted_,
+                                                                   .objects  = &objects_ });
+    // Only this thread stores, so the relaxed load sees its own last store.
+    if (next != snapshot_.load(std::memory_order_relaxed))
+    {
+        trace::snapshotPublished(next->sequence, static_cast<std::uint32_t>(next->objects.size()));
+        snapshot_.store(std::move(next), std::memory_order_release);
+    }
 }
 
 WorldModelNode::WorldModelNode(const rclcpp::NodeOptions& options)
-  : rclcpp::Node("canopy", options)
+  : rclcpp_lifecycle::LifecycleNode("canopy", options)
   , frame_history_s_(declare_parameter<double>("frame_history_s", 12.0))
   // A mask of the oldest frame kept still needs that frame's pose: tf2 keeps 10 s by default.
   , tf_buffer_(get_clock(), tf2::durationFromSec(std::max(10.0, frame_history_s_ + 1.0)))
   , tf_listener_(tf_buffer_)
 {
     declareParameters();
-    resumeSavedWorld();
+    // Configured and activated once spinning, in a process of its own or a component container:
+    // no launch or lifecycle manager has to stay around to do it.
+    if (declare_parameter<bool>("autostart", false))
+    {
+        autostart_timer_ = create_wall_timer(std::chrono::nanoseconds(0), [this] {
+            autostart_timer_->cancel();
+            if (configure().id() == lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE)
+            {
+                activate();
+            }
+        });
+    }
+}
+
+WorldModelNode::CallbackReturn
+WorldModelNode::on_configure(const rclcpp_lifecycle::State& /*previous*/)
+{
+    try
+    {
+        if (!resumed_)
+        {
+            resumeSavedWorld();
+            resumed_ = true;
+        }
+        planner_worker_ = std::make_unique<detail::Worker>("canopy_planner", kPlannerQueue);
+        saver_worker_   = std::make_unique<detail::Worker>("canopy_saver", kSaverQueue);
+        createRobots();
+        createSources();
+        createStrategies();
+        createCameraFeeds();
+        advertise();
+    }
+    catch (const std::exception& exception)
+    {
+        RCLCPP_ERROR(get_logger(), "configure failed: %s", exception.what());
+        release();
+        return CallbackReturn::FAILURE;
+    }
+    return CallbackReturn::SUCCESS;
+}
+
+WorldModelNode::CallbackReturn WorldModelNode::on_activate(const rclcpp_lifecycle::State& previous)
+{
+    // Publishers first, so nothing the timers publish is dropped.
+    LifecycleNode::on_activate(previous);
     subscribe();
-    advertise();
     startTimers();
+    publishSnapshot();
+    active_.store(true, std::memory_order_release);
+    return CallbackReturn::SUCCESS;
+}
+
+WorldModelNode::CallbackReturn WorldModelNode::on_deactivate(const rclcpp_lifecycle::State& previous)
+{
+    active_.store(false, std::memory_order_release);
+    stopTimers();
+    unsubscribe();
+    // Plans and saves already asked for are answered before the node stops.
+    for (const auto& worker : { planner_worker_.get(), saver_worker_.get() })
+    {
+        if (worker != nullptr)
+        {
+            worker->flush();
+        }
+    }
+    drainCompletions();
+    LifecycleNode::on_deactivate(previous);
+    return CallbackReturn::SUCCESS;
+}
+
+WorldModelNode::CallbackReturn
+WorldModelNode::on_cleanup(const rclcpp_lifecycle::State& /*previous*/)
+{
+    saveIfDirty();
+    release();
+    return CallbackReturn::SUCCESS;
+}
+
+WorldModelNode::CallbackReturn
+WorldModelNode::on_shutdown(const rclcpp_lifecycle::State& /*previous*/)
+{
+    saveIfDirty();
+    release();
+    return CallbackReturn::SUCCESS;
+}
+
+bool WorldModelNode::active() const { return active_.load(std::memory_order_acquire); }
+
+void WorldModelNode::createCameraFeeds()
+{
+    const double history_s = frame_history_s_;
+    for (const CameraSpec& spec : camera_specs_)
+    {
+        CameraFeed& camera = cameras_.emplace_back(spec.name, spec.coverage, history_s);
+        camera.source      = spec.source;
+        camera.robot       = spec.robot;
+        camera.depth_topic = spec.depth_topic;
+        camera.info_topic  = spec.info_topic;
+        camera.color_topic = spec.color_topic;
+        camera.masks_topic = spec.masks_topic;
+        // Reliable and deep: a keyframe dropped is a view never segmented.
+        camera.still_pub = create_publisher<sensor_msgs::msg::Image>(
+            "~/" + spec.name + "/still_image",
+            rclcpp::QoS(rclcpp::KeepLast(keyframe_max_)).reliable());
+    }
 }
 
 void WorldModelNode::subscribe()
@@ -79,13 +232,10 @@ void WorldModelNode::subscribe()
         [this](const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& map) {
             guard("map", [&] { onMap(map); });
         });
-    // A site's boundary and keep-out zones as Nav2's keepout filter reads them: exploration and
-    // the camera pass then plan only where the robot may go. Empty: off.
-    const auto keepout_topic = declare_parameter<std::string>("planning.keepout_mask_topic", "");
-    if (!keepout_topic.empty())
+    if (!keepout_topic_.empty())
     {
         keepout_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
-            keepout_topic,
+            keepout_topic_,
             latchedQos(),
             [this](const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& mask) {
                 guard("keep-out mask", [&] {
@@ -94,60 +244,41 @@ void WorldModelNode::subscribe()
                 });
             });
     }
-    const double history_s = frame_history_s_;
-    for (const std::string& name : declare_parameter<std::vector<std::string>>(
-             "cameras",
-             std::vector<std::string>{ "camera" }))
+    for (CameraFeed& camera : cameras_)
     {
-        const auto prefix =
-            declare_parameter<std::string>("camera." + name + ".prefix", name + "/");
-        CameraFeed& camera = cameras_.emplace_back(
-            name,
-            declare_parameter<bool>("camera." + name + ".coverage", true),
-            history_s);
         camera.depth_sub = create_subscription<sensor_msgs::msg::Image>(
-            prefix + "depth/image_raw",
+            camera.depth_topic,
             sensorQos(),
             [this, &camera](sensor_msgs::msg::Image::ConstSharedPtr depth) {
                 guard("depth", [&] { onDepth(camera, std::move(depth)); });
             });
         camera.color_sub = create_subscription<sensor_msgs::msg::Image>(
-            prefix + "color/image_raw",
+            camera.color_topic,
             sensorQos(),
             [&camera](sensor_msgs::msg::Image::ConstSharedPtr color) {
                 onColor(camera, std::move(color));
             });
-        // Reliable and deep: a keyframe dropped is a view never segmented.
-        camera.still_pub = create_publisher<sensor_msgs::msg::Image>(
-            "~/" + name + "/still_image",
-            rclcpp::QoS(rclcpp::KeepLast(keyframe_max_)).reliable());
         camera.info_sub = create_subscription<sensor_msgs::msg::CameraInfo>(
-            prefix + "depth/camera_info",
+            camera.info_topic,
             sensorQos(),
             [&camera](const sensor_msgs::msg::CameraInfo::ConstSharedPtr& info) {
                 onCameraInfo(camera, info);
             });
         // Reliable, as both the real and the mock detector publish them.
         camera.masks_sub = create_subscription<canopy_msgs::msg::InstanceMaskArray>(
-            prefix + "instance_masks",
+            camera.masks_topic,
             rclcpp::QoS(rclcpp::KeepLast(keyframe_max_)).reliable(),
             [this, &camera](const canopy_msgs::msg::InstanceMaskArray::ConstSharedPtr& masks) {
                 guard("masks", [&] { onMasks(camera, masks); });
             });
     }
-    odometry_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-        "odom",
-        rclcpp::QoS(rclcpp::KeepLast(10)),
-        [this](const nav_msgs::msg::Odometry::ConstSharedPtr& odometry) {
-            guard("odometry", [&] { onOdometry(odometry); });
-        });
-    if (structure_enabled_)
+    for (std::size_t robot = 0; robot < robots_.size(); ++robot)
     {
-        cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-            "cloud",
-            sensorQos(),
-            [this](const sensor_msgs::msg::PointCloud2::ConstSharedPtr& cloud) {
-                guard("cloud", [&] { onCloud(cloud); });
+        robots_[robot].odometry_sub = create_subscription<nav_msgs::msg::Odometry>(
+            robots_[robot].odom_topic,
+            rclcpp::QoS(rclcpp::KeepLast(10)),
+            [this, robot](const nav_msgs::msg::Odometry::ConstSharedPtr& odometry) {
+                guard("odometry", [&] { onOdometry(robot, odometry); });
             });
     }
     description_sub_ = create_subscription<canopy_msgs::msg::Description>(
@@ -160,10 +291,13 @@ void WorldModelNode::subscribe()
 
 void WorldModelNode::advertise()
 {
-    rooms_pub_    = create_publisher<canopy_msgs::msg::RoomArray>("~/rooms", latchedQos());
-    objects_pub_  = create_publisher<canopy_msgs::msg::WorldObjectArray>("~/objects", latchedQos());
-    coverage_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("~/coverage", latchedQos());
-    walls_pub_    = create_publisher<nav_msgs::msg::OccupancyGrid>("~/walls", latchedQos());
+    rooms_pub_   = create_publisher<canopy_msgs::msg::RoomArray>("~/rooms", latchedQos());
+    objects_pub_ = create_publisher<canopy_msgs::msg::WorldObjectArray>("~/objects", latchedQos());
+    // The same objects as vision_msgs boxes, for tools that read only those.
+    detections_pub_ =
+        create_publisher<vision_msgs::msg::Detection3DArray>("~/detections_3d", latchedQos());
+    coverage_pub_   = create_publisher<nav_msgs::msg::OccupancyGrid>("~/coverage", latchedQos());
+    walls_pub_      = create_publisher<nav_msgs::msg::OccupancyGrid>("~/walls", latchedQos());
     floor_plan_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("~/floor_plan", latchedQos());
     trail_pub_      = create_publisher<nav_msgs::msg::Path>("~/trail", latchedQos());
     markers_pub_    = create_publisher<visualization_msgs::msg::MarkerArray>(
@@ -172,18 +306,26 @@ void WorldModelNode::advertise()
     describe_pub_ = create_publisher<canopy_msgs::msg::DescribeRequest>(
         "~/describe_requests",
         rclcpp::QoS(rclcpp::KeepLast(10)).reliable());
+    timing_pub_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>(
+        "~/timing",
+        rclcpp::QoS(rclcpp::KeepLast(1)).reliable());
+    // Reliable and deep: a listener that keeps its own history must not miss one.
+    events_pub_ = create_publisher<canopy_msgs::msg::ObjectEvent>(
+        "~/object_events",
+        rclcpp::QoS(rclcpp::KeepLast(200)).reliable());
 
     using NextViewpointSrv   = canopy_msgs::srv::NextViewpoint;
     using ReportViewpointSrv = canopy_msgs::srv::ReportViewpoint;
     using FindObjectsSrv     = canopy_msgs::srv::FindObjects;
     using ApproachSrv        = canopy_msgs::srv::GetApproachPose;
     using TriggerSrv         = std_srvs::srv::Trigger;
-    next_viewpoint_srv_      = create_service<NextViewpointSrv>(
+    // Answered later: the plan runs on the planner's thread, and the reply goes out when it is back.
+    next_viewpoint_srv_ = create_service<NextViewpointSrv>(
         "~/next_viewpoint",
         [this](
-            const NextViewpointSrv::Request::SharedPtr&  request,
-            const NextViewpointSrv::Response::SharedPtr& response) {
-            serve("next_viewpoint", *response, [&] { onNextViewpoint(request, response); });
+            const std::shared_ptr<rmw_request_id_t>&    header,
+            const NextViewpointSrv::Request::SharedPtr& request) {
+            guard("next_viewpoint", [&] { onNextViewpoint(header, request); });
         });
     report_viewpoint_srv_ = create_service<ReportViewpointSrv>(
         "~/report_viewpoint",
@@ -192,33 +334,42 @@ void WorldModelNode::advertise()
             const ReportViewpointSrv::Response::SharedPtr& response) {
             serve("report_viewpoint", *response, [&] { onReportViewpoint(request, response); });
         });
+    // The queries read snapshots only, so they answer while fusion works.
+    query_group_      = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     find_objects_srv_ = create_service<FindObjectsSrv>(
         "~/find_objects",
         [this](
             const FindObjectsSrv::Request::SharedPtr&  request,
             const FindObjectsSrv::Response::SharedPtr& response) {
-            serve("find_objects", *response, [&] { onFindObjects(request, response); });
-        });
+            answer("find_objects", *response, [&] { onFindObjects(request, response); });
+        },
+        rclcpp::ServicesQoS(),
+        query_group_);
     history_srv_ = create_service<canopy_msgs::srv::ObjectHistory>(
         "~/object_history",
         [this](
             const canopy_msgs::srv::ObjectHistory::Request::SharedPtr&  request,
             const canopy_msgs::srv::ObjectHistory::Response::SharedPtr& response) {
-            serve("object_history", *response, [&] { onObjectHistory(request, response); });
-        });
+            answer("object_history", *response, [&] { onObjectHistory(request, response); });
+        },
+        rclcpp::ServicesQoS(),
+        query_group_);
     approach_srv_ = create_service<ApproachSrv>(
         "~/get_approach_pose",
         [this](
             const ApproachSrv::Request::SharedPtr&  request,
             const ApproachSrv::Response::SharedPtr& response) {
-            serve("get_approach_pose", *response, [&] { onGetApproachPose(request, response); });
-        });
+            answer("get_approach_pose", *response, [&] { onGetApproachPose(request, response); });
+        },
+        rclcpp::ServicesQoS(),
+        query_group_);
+    // Answered later: the world is written on the saver's thread.
     save_srv_ = create_service<TriggerSrv>(
         "~/save",
         [this](
-            const TriggerSrv::Request::SharedPtr&  request,
-            const TriggerSrv::Response::SharedPtr& response) {
-            serve("save", *response, [&] { onSave(request, response); });
+            const std::shared_ptr<rmw_request_id_t>& header,
+            const TriggerSrv::Request::SharedPtr& /*request*/) {
+            guard("save", [&] { onSave(header); });
         });
     reload_srv_ = create_service<TriggerSrv>(
         "~/reload",
@@ -234,24 +385,41 @@ void WorldModelNode::advertise()
             const TriggerSrv::Response::SharedPtr& response) {
             serve("clean_up", *response, [&] { onCleanUp(response); });
         });
+    export_scene_graph_srv_ = create_service<TriggerSrv>(
+        "~/export_scene_graph",
+        [this](
+            const TriggerSrv::Request::SharedPtr& /*request*/,
+            const TriggerSrv::Response::SharedPtr& response) {
+            serve("export_scene_graph", *response, [&] { onExportSceneGraph(response); });
+        });
 }
 
 void WorldModelNode::startTimers()
 {
     integrate_timer_ =
         create_wall_timer(std::chrono::duration<double>(integrate_period_s_), [this] {
-            guard("integrate", [this] { integratePending(); });
+            guard("integrate", [this] {
+                drainCompletions();
+                integratePending();
+                drainSources();
+            });
         });
     publish_timer_  = create_wall_timer(std::chrono::duration<double>(publish_period_s_), [this] {
         guard("publish", [this] {
             const auto started = std::chrono::steady_clock::now();
             publishState();
-            state_timing_.add(std::chrono::steady_clock::now() - started);
+            state_timing_.record(std::chrono::steady_clock::now() - started);
         });
     });
     describe_timer_ = create_wall_timer(std::chrono::duration<double>(describe_period_s_), [this] {
         guard("describe", [this] { requestDescriptions(); });
     });
+    if (timing_period_s_ > 0.0)
+    {
+        timing_timer_ = create_wall_timer(std::chrono::duration<double>(timing_period_s_), [this] {
+            guard("timing", [this] { publishTiming(); });
+        });
+    }
     if (!world_dir_.empty() && autosave_period_s_ > 0.0)
     {
         autosave_timer_ =
@@ -261,25 +429,154 @@ void WorldModelNode::startTimers()
                     {
                         return;
                     }
-                    const std::string failure = saveNow();
-                    if (!failure.empty())
-                    {
-                        RCLCPP_WARN(get_logger(), "autosave failed: %s", failure.c_str());
-                    }
+                    requestSave([this](const std::string& failure) {
+                        if (!failure.empty())
+                        {
+                            RCLCPP_WARN(get_logger(), "autosave failed: %s", failure.c_str());
+                        }
+                    });
                 });
             });
     }
 }
 
+void WorldModelNode::unsubscribe()
+{
+    map_sub_.reset();
+    keepout_sub_.reset();
+    for (RobotFeed& robot : robots_)
+    {
+        robot.odometry_sub.reset();
+    }
+    description_sub_.reset();
+    for (CameraFeed& camera : cameras_)
+    {
+        camera.depth_sub.reset();
+        camera.color_sub.reset();
+        camera.info_sub.reset();
+        camera.masks_sub.reset();
+    }
+}
+
+void WorldModelNode::stopTimers()
+{
+    integrate_timer_.reset();
+    publish_timer_.reset();
+    describe_timer_.reset();
+    autosave_timer_.reset();
+    timing_timer_.reset();
+}
+
+void WorldModelNode::release()
+{
+    active_.store(false, std::memory_order_release);
+    stopTimers();
+    unsubscribe();
+    // Runs what the planner and the saver had queued, then joins their threads; what came back is
+    // applied, and answered while the services are still there.
+    planner_worker_.reset();
+    saver_worker_.reset();
+    drainCompletions();
+    snapshot_.store(nullptr, std::memory_order_release);
+    snapshots_.reset();
+    cameras_.clear();
+    camera_specs_.clear();
+    sources_.clear();
+    rooms_pub_.reset();
+    objects_pub_.reset();
+    detections_pub_.reset();
+    coverage_pub_.reset();
+    walls_pub_.reset();
+    floor_plan_pub_.reset();
+    trail_pub_.reset();
+    markers_pub_.reset();
+    describe_pub_.reset();
+    timing_pub_.reset();
+    events_pub_.reset();
+    next_viewpoint_srv_.reset();
+    report_viewpoint_srv_.reset();
+    find_objects_srv_.reset();
+    approach_srv_.reset();
+    history_srv_.reset();
+    save_srv_.reset();
+    reload_srv_.reset();
+    clean_up_srv_.reset();
+    export_scene_graph_srv_.reset();
+}
+
+void WorldModelNode::saveIfDirty()
+{
+    // A save already queued is written first, so the last word on disk is this one.
+    if (saver_worker_)
+    {
+        saver_worker_->flush();
+    }
+    drainCompletions();
+    if (world_dir_.empty() || !dirty_)
+    {
+        return;
+    }
+    // Written here and now: the node is stopping.
+    std::string failure;
+    if (auto job = prepareSave(failure))
+    {
+        dirty_                    = false;
+        const SaveOutcome outcome = writeSave(*job);
+        finishSave(outcome);
+        failure = outcome.failure;
+    }
+    if (!failure.empty())
+    {
+        RCLCPP_WARN(get_logger(), "mapping since the last save is lost: %s", failure.c_str());
+    }
+}
+
 WorldModelNode::~WorldModelNode()
 {
-    if (!world_dir_.empty() && dirty_)
+    // Nothing may leave a destructor: a last save that throws is logged and lost.
+    try
     {
-        const std::string failure = saveNow();
-        if (!failure.empty())
-        {
-            RCLCPP_WARN(get_logger(), "mapping since the last save is lost: %s", failure.c_str());
-        }
+        saveIfDirty();
+    }
+    catch (const std::exception& error)
+    {
+        RCLCPP_ERROR(get_logger(), "mapping since the last save is lost: %s", error.what());
+    }
+    // Their queued jobs reach members declared after them: finish and join while those live.
+    planner_worker_.reset();
+    saver_worker_.reset();
+}
+
+void WorldModelNode::onPlanner(std::function<void()> work)
+{
+    // Before configure there is no thread yet and nothing else touches the planner.
+    if (!planner_worker_)
+    {
+        work();
+        return;
+    }
+    if (!planner_worker_->post(std::move(work)))
+    {
+        RCLCPP_ERROR(get_logger(), "the planner's queue is full; a planner update was dropped");
+    }
+}
+
+void WorldModelNode::postCompletion(std::function<void()> work)
+{
+    const std::lock_guard lock(completions_mutex_);
+    completions_.push_back(std::move(work));
+}
+
+void WorldModelNode::drainCompletions()
+{
+    std::deque<std::function<void()>> ready;
+    {
+        const std::lock_guard lock(completions_mutex_);
+        ready.swap(completions_);
+    }
+    for (auto& work : ready)
+    {
+        work();
     }
 }
 
@@ -295,12 +592,15 @@ void WorldModelNode::onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& m
         RCLCPP_WARN(get_logger(), "map data does not match its size; ignored");
         return;
     }
-    planner_.mapUpdated();
     cv::Mat cells = classifyOccupancy(map->data.data(), geometry);
     if (!cells_.empty() && geometry == geometry_ && cv::countNonZero(cells != cells_) == 0)
     {
-        return;  // The map server republishing the same map.
+        // The same map again: SLAM may not have taken in the robot's last poses yet; runPlan
+        // judges them on it once map_catch_up_s has passed.
+        return;
     }
+    last_map_change_ = now();
+    onPlanner([this] { planner_.mapUpdated(); });
     rooms_.resample(geometry);
     // The walls seen so far stay where they are when SLAM grows or shifts the map.
     walls_.setGeometry(geometry);
@@ -341,3 +641,5 @@ void WorldModelNode::updatePlanCells()
 }
 
 }  // namespace canopy
+
+RCLCPP_COMPONENTS_REGISTER_NODE(canopy::WorldModelNode)

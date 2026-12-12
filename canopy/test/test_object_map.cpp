@@ -82,16 +82,17 @@ TEST(ObjectMap, OffersASecondLookAtAGlimpseButNotAtAPieceOfWhatItKnows)
     ObjectMap    map;
     const auto   pose  = camera.pose(2.0, 0.2, std::numbers::pi / 2.0);
     Frame        first = render(camera, pose, { bed, leg, vase }, { bed, vase }, 1.0);
-    map.integrate(first.inputs, first.input);
+    fuse(map, first);
     Frame second = render(camera, pose, { bed, leg, vase }, { bed, leg }, 2.0);
-    map.integrate(second.inputs, second.input);
+    fuse(map, second);
     ASSERT_EQ(countActive(map), 3);
 
     const std::vector<const MappedObject*> glimpses = map.glimpses();
     ASSERT_EQ(glimpses.size(), 1U);
     EXPECT_EQ(glimpses[0]->label(), "vase");
-    EXPECT_NEAR(glimpses[0]->seen_from.x(), 2.0, 1e-9);
-    EXPECT_NEAR(glimpses[0]->seen_from.y(), 0.2, 1e-9);
+    // 1 um: observations carry their origins as floats.
+    EXPECT_NEAR(glimpses[0]->seen_from.x(), 2.0, 1e-6);
+    EXPECT_NEAR(glimpses[0]->seen_from.y(), 0.2, 1e-6);
 }
 
 TEST(ObjectMap, RemembersWhereTheBaseStoodForASecondLook)
@@ -105,12 +106,12 @@ TEST(ObjectMap, RemembersWhereTheBaseStoodForASecondLook)
     ObjectMap map;
     Frame     frame           = render(camera, pose, { vase }, { vase }, 1.0);
     frame.input.base_from_map = map_from_base.inverse();
-    map.integrate(frame.inputs, frame.input);
+    fuse(map, frame);
 
     const std::vector<const MappedObject*> glimpses = map.glimpses();
     ASSERT_EQ(glimpses.size(), 1U);
-    EXPECT_NEAR(glimpses[0]->seen_from.x(), 2.0, 1e-9);
-    EXPECT_NEAR(glimpses[0]->seen_from.y(), -0.2, 1e-9);
+    EXPECT_NEAR(glimpses[0]->seen_from.x(), 2.0, 1e-6);  // 1 um, as above.
+    EXPECT_NEAR(glimpses[0]->seen_from.y(), -0.2, 1e-6);
 }
 
 TEST(ObjectMap, TakesADetectorsCountertopForASupport)
@@ -126,7 +127,7 @@ TEST(ObjectMap, TakesADetectorsCountertopForASupport)
             { counter, kWall },
             { counter },
             1.0 + step);
-        map.integrate(frame.inputs, frame.input);
+        fuse(map, frame);
     }
     EXPECT_FALSE(map.surfaces().empty());
 }
@@ -142,13 +143,13 @@ TEST(ObjectMap, OffersALookAtAGlimpseBesideARemovedObject)
     for (int step = 0; step < 2; ++step)
     {
         Frame frame = render(camera, view, { gone, kWall }, { gone }, 1.0 + step);
-        map.integrate(frame.inputs, frame.input);
+        fuse(map, frame);
     }
     ASSERT_EQ(countActive(map), 1);
     const int removed        = map.objects().front().id;
     map.find(removed)->state = ObjectState::kRemoved;
     Frame frame              = render(camera, view, { set, kWall }, { set }, 10.0);
-    map.integrate(frame.inputs, frame.input);
+    fuse(map, frame);
     ASSERT_EQ(map.glimpses().size(), 1U);
     EXPECT_NE(map.glimpses().front()->id, removed);
 }

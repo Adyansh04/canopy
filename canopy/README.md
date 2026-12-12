@@ -74,51 +74,100 @@ Along the way:
 - **Two sightings confirm an object.** Two cameras catching the same instant count once; until the
   second sighting the object is hidden, and the camera pass goes back to look again.
 - Parts of one object seen from different sides merge when they touch.
-- An object the camera should see but does not collects misses: stale, then removed.
+- Whether an object is still there is a belief, a persistence filter: detections raise it, a
+  view that sees through where it stood lowers it, and time wears it down by its label's mean
+  lifetime (`objects.existence.*`). Below `stale_below` the object is stale, below `remove_below`
+  removed, once a view has seen through where it stood since it was last detected: time alone
+  only lowers the belief, which `~/objects` reports as `existence`.
+- A still view clears the voxels it sees more than `objects.miss_margin` past, so a box shrinks
+  where part of an object went. An object it occludes keeps its voxels and its belief.
+- An object found elsewhere after it went missing keeps its id when it has the same label (or
+  embedding) and is in the same room: a `moved` event records both places. Without the absence at
+  the old place, both stay, as two tables would. A tracked box that shifts `objects.move_distance`
+  is a move only once clear of where it was: a sofa's box, growing as more of it is seen, is not.
+- A frame taken while the base moves only shows what is gone and seeds candidates; confirming an
+  object, its box, its crop and coverage need still frames (`moving.*`).
+- A LiDAR scan shows what is gone as a camera view does, weighted by the scan source's
+  `p_miss` and `p_false`, at most every `objects.scan_absence_gap_s`; it removes no voxels.
+- An object no mask has outlined, from a LiDAR or a 3D detector, takes its crop from the first
+  still camera frame that shows it whole, and the describer names it from that.
 - Furniture boxes snap to the outline the map shows under them, so an approach pose is computed
   from where the sofa really is. It stands square to a side, as near its middle as a short walk
   allows, and at a corner only when no side is clear (`approach.*` in `config/canopy.yaml`).
 
-### Finding things (`object_search`)
+### Finding things (`query`, `object_search`)
 
 - A query matches an object's id (`O12`), or its label or name in the room table's words: full
   marks. A label or name holding the query, or held by it, scores less, the caption less again,
   and a runner-up label by its share of the votes.
 - A query embedding scores by cosine (`search.embedding_*`); the better of the two counts.
 - A stale object scores half. A query of only words such as "all the objects" lists everything.
+- Filters run before the scoring: the room, how recently it was seen, the belief that it is still
+  there, a distance from a point or another object, and a relation to another object: `on`
+  (resting on it), `in` (its centre inside the other's box) or `under` (below the other's top,
+  within its footprint).
 
-## Node: `canopy` (executable `world_model`)
+## Node: `canopy` (executable `world_model`, component `canopy::WorldModelNode`)
+
+A lifecycle node. Configure resumes the world saved in `world_dir` and creates the publishers
+and services; activate subscribes and starts fusing, publishing and saving; deactivate stops
+that again, and the services then answer that canopy is not active; cleanup saves and lets go
+of the topics, keeping the world in memory for the next configure. With its `autostart`
+parameter true it configures and activates itself once spinning, in a process of its own or in
+a component container; the launch file sets it from `autostart:=`, true by default.
+
+One thread fuses what the sensors send and, after each change, publishes a snapshot of the
+world: an immutable copy that shares every object and layer that did not change. Three other
+threads read snapshots only, so fusing never waits for them:
+
+| Thread | Runs |
+|---|---|
+| Queries | `find_objects`, `object_history` and `get_approach_pose`, in a callback group of their own |
+| Planner | Every plan: `next_viewpoint` answers once its plan is done |
+| Saver | `save` and autosaves, which answer once the world is written, and JPEG encoding of crops and room views |
+
+`world_model` spins two executor threads, one for fusion and one for the queries. In a component
+container (`container:=`), use a multi-threaded one, such as `component_container_mt`, or the
+queries wait for fusion.
 
 | | Name | Type |
 |---|---|---|
 | Sub | `map` | `nav_msgs/OccupancyGrid` (latched) |
-| Sub | `<camera>/depth/image_raw`, `<camera>/depth/camera_info`, `<camera>/color/image_raw` | each camera's aligned depth and colour |
-| Sub | `<camera>/instance_masks` | `canopy_msgs/InstanceMaskArray` from canopy_perception's `detector` or `mock_detector` |
-| Sub | `cloud` | `sensor_msgs/PointCloud2` from a LiDAR, for the walls-only map |
+| Sub | a `camera_masks` source's `depth_topic`, `info_topic`, `color_topic` | each camera's aligned depth and colour |
+| Sub | a `camera_masks` source's `masks_topic` | `canopy_msgs/InstanceMaskArray` from canopy_perception's `detector` or `mock_detector` |
+| Sub | an `observations_3d` source's `topic` | `canopy_msgs/Observation3DArray` from any 3D detector, or canopy_perception's `mock_observation_source` |
+| Sub | a `detections_3d` source's `topic` | `vision_msgs/Detection3DArray` boxes, labelled by their best hypothesis |
+| Sub | a `scan_view` source's `topic` (`cloud`) | `sensor_msgs/PointCloud2` from a LiDAR, for the walls-only map |
 | Sub | `odom` | `nav_msgs/Odometry`, to tell when the robot stands still |
 | Sub | `descriptions` | `canopy_msgs/Description` from canopy_perception's `object_describer` |
 | Sub | `planning.keepout_mask_topic` | `nav_msgs/OccupancyGrid` (latched), optional: a keep-out mask as Nav2's keepout filter reads it (100 kept out); exploration and the camera pass plan only where it leaves the robot free |
 | Pub | `~/rooms` | `canopy_msgs/RoomArray` (latched): outline, doorways, type, coverage |
-| Pub | `~/objects` | `canopy_msgs/WorldObjectArray` (latched) |
+| Pub | `~/objects` | `canopy_msgs/WorldObjectArray` (latched): each with its belief (`existence`) and the sources that saw it |
+| Pub | `~/detections_3d` | `vision_msgs/Detection3DArray` (latched): the same objects as boxes, id in `id`, label and belief in the hypothesis |
 | Pub | `~/coverage` | `nav_msgs/OccupancyGrid` for RViz: 90 still to see, 99 written off |
 | Pub | `~/floor_plan`, `~/walls` | `nav_msgs/OccupancyGrid` (latched): the saved floor plan, and the walls-only map |
 | Pub | `~/trail` | `nav_msgs/Path` (latched): where the robot has walked |
 | Pub | `~/markers` | `visualization_msgs/MarkerArray` for RViz: rooms, doorways, objects, viewpoints, the cameras' view on the floor |
 | Pub | `~/describe_requests` | `canopy_msgs/DescribeRequest`, with `describe:=true` |
+| Pub | `~/object_events` | `canopy_msgs/ObjectEvent`, reliable, keep last 200: each change to an object as it is fused (appeared, moved with where from, missing, seen again, removed, merged) |
+| Pub | `~/timing` | `diagnostic_msgs/DiagnosticArray` every `timing_period_s` (10 s): count, mean, p50, p90, p99 and maximum of the depth, mask, cloud, observations, state and plan work since the last |
 | Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: that camera's keyframes, one per view from a still base and camera (`keyframe.*`), while a detector with `still_frames` reads them; each is kept with its depth and poses until its masks come back, so a slow detector's masks still land |
 | Srv | `~/next_viewpoint`, `~/report_viewpoint` | the exploration loop |
-| Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them |
+| Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given, near a point or object, `on`, `in` or `under` another, seen since a time, believed above `min_existence`; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them; `searched_coverage` counts what the camera saw within `coverage.max_age_s` |
 | Srv | `~/object_history` | `canopy_msgs/ObjectHistory`: what happened to the objects a query names, oldest first: when each appeared, moved, went missing (looked at and not found), was seen again, removed or merged, and the object it may have become after a move |
 | Srv | `~/save` | `std_srvs/Trigger`: writes the world to `world_dir` (it also saves every minute), unless someone else changed it on disk since |
 | Srv | `~/reload` | `std_srvs/Trigger`: takes the world in `world_dir` as it is on disk now, e.g. after the map editor |
 | Srv | `~/clean_up` | `std_srvs/Trigger`: once exploring is over, marks removed what is surely not an object (the floor, a piece inside something far more seen), with the reason; the map editor can bring any back |
+| Srv | `~/export_scene_graph` | `std_srvs/Trigger`: writes `scene_graph.json` to `world_dir` now, without a save; its message is the file's path |
 
 - **Parameters**, each with its reason: `config/canopy.yaml`.
 - **Room types and synonyms**: `config/room_types.yaml`. "dustbin" finds what the detector calls a
   trash can.
-- **Cameras** are configuration only. `cameras` lists them, and each one's height, pitch, heading
-  and field of view are read from TF and `camera_info`. The camera pass waits until at least one
-  mount is known.
+- **Sources** are configuration only. `sources` lists them, each with a `type` and its topics
+  under `source.<name>.` (`config/canopy.yaml` describes every type); a key a type does not read
+  fails configure. A camera's height, pitch, heading and field of view are read from TF and
+  `camera_info`, and the camera pass waits until at least one mount is known. A 3D source needs
+  no camera: its boxes or points are fused like a camera's lifted masks.
 
 ## What is saved
 
@@ -129,12 +178,21 @@ Along the way:
 | `map.pgm`, `map.yaml` | The floor plan, as `map_saver` writes it: SLAM's map with every room closed and furniture solid. |
 | `semantic_map.png` | That plan with rooms tinted and named, and every object's box and label. |
 | `world.yaml` | Rooms and objects in plain text: ids, names, types, boxes, what rests on what, and the newest `max_events` of what happened to them. |
-| `objects.bin`, `coverage.bin`, `crops/` | Object voxels, what the camera has seen with the map SLAM made, and each object's best view. |
+| `objects.bin`, `coverage.bin`, `crops/` | Object voxels, what the camera has seen with the map SLAM made and when, and each object's best view. |
 | `wall_hits.png` | The LiDAR's returns at wall height, to rebuild the floor plan offline. |
+| `scene_graph.json` | The building as a scene graph for tools outside ROS: rooms with outlines, doorways and neighbours, and the objects canopy shows, with their rooms, boxes, beliefs, last sightings and what each rests on. `schema/scene_graph.schema.json` (installed in the package's share) defines it as `canopy.scene_graph/1`. |
 
 A later run with the same `world_dir` on the same map picks all of it up and carries on. What an
 operator fixed with the [map editor](../editor) stays fixed: their labels, boxes and room types
 win over later votes, the room typer and the describer.
+
+Saved times go on in the loading run's clock. A simulation's clock starts again with each run, so
+the saved stamps move back by the wall-clock time since the save (`world.yaml`'s `saved`): beliefs
+then decay over that time, and an object moved between runs keeps its id.
+
+`objects.bin` and `coverage.bin` start with the magic `CNPY`. A world saved in the retired
+`G1WM` format is refused with a message; `scripts/upgrade_world.py <world_dir>` rewrites it
+once (`--check` only reports).
 
 ## Running it
 
@@ -151,8 +209,16 @@ ros2 launch canopy world_model.launch.py world_dir:=/data/worlds/home rviz:=true
   the camera.
 - `detector:=true` starts canopy_perception's detector per camera, against the host model server
   in `servers/` (start that first). In a simulator, `mock_detector` can publish the same masks.
+- `container:=<name>` loads canopy into that running component container, with intra-process
+  communication, so sources composed beside it hand over their messages without serialization.
+  `autostart:=false` leaves it unconfigured for a lifecycle manager.
 - `params_file`: the robot's own values over `config/canopy.yaml`, such as its footprint radius,
-  walking and turning speeds, and how long to wait for the detector.
+  walking and turning speeds, and how long to wait for the detector. `config/example_robot.yaml`
+  lists them with what each means: copy it and set it from the robot. `overrides_file` loads one
+  more YAML over it, for one run's settings.
+- `observation_sources:=lidar_objects=/lidar_objects/observations_3d` adds 3D detectors
+  (`canopy_msgs/Observation3DArray`) as `observations_3d` sources, fused beside the cameras: a
+  LiDAR object detector, or canopy_perception's `mock_observation_source` in a simulator.
 - The robot needs a latched `/map`, TF from `map` to its base and cameras, and something to walk
   it through the loop below.
 
@@ -160,17 +226,60 @@ ros2 launch canopy world_model.launch.py world_dir:=/data/worlds/home rviz:=true
 
 Whatever drives the robot (a behavior tree, a state machine, an agent) repeats:
 
-1. `~/next_viewpoint` in `frontier` mode until it answers done. Walk to each pose, face each
-   heading, then `~/report_viewpoint` whether the pose was reached.
-2. The same in `coverage` mode, waiting a couple of seconds at each heading for the detector.
-3. `~/clean_up`, then `~/save`.
+1. `~/next_viewpoint` with a `strategy` until it answers done. Walk to each pose, face each
+   heading, waiting a couple of seconds at each for the detector, then `~/report_viewpoint`
+   whether the pose was reached.
+2. `~/clean_up`, then `~/save`.
+
+The strategies are configured under `strategies` (each from `strategy.<name>.type`, the name when
+unset); a request names one or gets `default_strategy`. Built in: `frontier` walks to frontiers
+until SLAM's map stops growing, `coverage` makes the cameras see what the map holds (second looks
+at glimpses first, pockets of unknown last), `two_pass` runs the first, then the second, and
+`room_by_room`, the default, closes the map with frontiers, then takes one room at a time: a look
+around where it first stands in it, its camera viewpoints and second looks, then the room behind
+the nearest doorway, with the pockets last. A room it finished opens again when SLAM grows it by
+more than `reopen_area_share`.
+
+`target_search` looks for the request's `target`, such as `mug`, and is refused without one. It
+first looks at each object the target names from `verify_standoff_m` away, then takes a second
+look at each glimpse of one from where it was seen, then searches the rooms the target is
+likeliest in by `room_types.yaml` (the nearest of equals first), each with a look around on
+entering, and follows frontiers to rooms not mapped yet. A room where the target is less likely
+than `unlikely_share` of its likeliest room type waits until the frontiers are done. A match with
+no reachable spot near it yet is looked at once the map around it is known. It answers done with
+the find's `target_id` once a verify look within `verify_max_range_m` sees it again and leaves it
+believed above `found_belief`; when nothing is left to search, with a believed match no close look
+saw again (the answer says so); otherwise with no `target_id`.
+
+`reverify` patrols a long session: it looks again at each object believed below `verify_below`,
+or, with `verify_unseen_s` above 0, not detected for that long, nearest first; a look that sees
+through an object's old place lets one found elsewhere keep its id. Then it looks around each room whose floor was seen within `coverage.max_age_s` on
+less than `fresh_floor_share` of it, from the room's most open spot. It answers done once nothing
+is left in doubt; the next request starts another patrol.
+
+Each viewpoint says what it is for in `kind`: `frontier`, `coverage`, `look_around`, `verify` or
+`reverify` (with the object in `target_id` when it is about one).
 
 `~/next_viewpoint` may also answer *unavailable* (no map or pose yet, or SLAM still catching up
-with the last viewpoint: ask again shortly) or *stuck* (the last few viewpoints all went unreached
-from where the robot stands: move it off, say a step to more clearance, and ask again).
+with the last viewpoint, for at most `map_catch_up_s` of an unchanged map: ask again shortly) or *stuck* (the last few viewpoints all went unreached
+from where the robot stands: move it off, say a step to more clearance, and ask again) or
+*refused* (no strategy by that name, or a `target_search` without a target: asking again the same
+way will not help).
 
 Nav2's `NavigateToPose` and `Spin` are enough for the walking. grove-g1's `explore.xml` is one
 such tree.
+
+### Several robots
+
+One canopy can serve several robots that share a map. List them in `robots`, such as
+`["a", "b"]`, each with `robot.<id>.base_frame` and `robot.<id>.odom_topic` (unset:
+`<id>/base_footprint` and `<id>/odom`), and name each source's robot in `source.<name>.robot`.
+A frame then counts only when its own robot's base was still. `next_viewpoint` plans for the robot
+its request's `robot` names, with strategies of its own, and refuses one canopy does not serve.
+`room_by_room` and `target_search` keep robots apart: a room a robot works in is its own until it
+finishes it or `claim_timeout_s` (120 s) passes without a plan there. Every object names the robot
+that saw it last (`robot`), and every event the robot whose source made it. `get_approach_pose`
+and the markers use the first robot.
 
 ## Tools
 
@@ -215,13 +324,29 @@ No simulator. One gtest file per part of `canopy_core`, named after it (`test_fr
   (`test/object_scene.hpp`).
 - `test_world_edit`: the node resumes the example world, and the map editor changes it on disk.
   The node must refuse to save over that, take it with `~/reload`, and keep it.
+- `test_camera_lift`: lifting masks through depth gives the voxels, top and heights it gave
+  before it moved out of the object map (numbers from canopy 386ac11).
+- `test_world_snapshot`: a snapshot shares what did not change, and a reader thread sees whole
+  snapshots (built under ThreadSanitizer too).
+- `test_lifecycle`, `test_container`: services answer only while active, and canopy starts itself
+  in a process of its own or a component container.
+- `test_deferred_plan`: while a plan runs on the planner's thread, the fusing thread and the
+  queries keep answering.
+- `test_sources`: a 3D source fed by canopy_perception's `mock_observation_source` adds objects
+  with no camera, and a key no source reads fails configure.
 
-Timings and sanitizers, outside the normal build (`cmake/canopy_common.cmake`):
+Timings and sanitizers, outside the normal build (`cmake/canopy_common.cmake`). The benchmarks
+in `bench/bench_fusion.cpp` time per-frame work (coverage credit, mask fusion into an empty and
+a known map, absence checks, a 3D observation of 1,000 and 10,000 points, search over 1,000 and
+10,000 objects, the snapshot after a batch), those in `bench/bench_planning.cpp` the map work
+and plans. In a shell with a workspace sourced, put the benchmark build's own libraries first, or
+the installed `libcanopy_core.so` is timed instead:
 
 ```bash
 colcon build --packages-select canopy --build-base build_bench --install-base install_bench \
-  --cmake-args -DCANOPY_BENCHMARKS=ON
-build_bench/canopy/bench_canopy
+  --cmake-args -DCMAKE_BUILD_TYPE=Release -DCANOPY_BENCHMARKS=ON
+LD_LIBRARY_PATH=build_bench/canopy:$LD_LIBRARY_PATH build_bench/canopy/bench_canopy \
+  --benchmark_repetitions=5 --benchmark_report_aggregates_only=true
 colcon build --packages-select canopy_perception canopy --build-base build_asan \
   --install-base install_asan --cmake-args -DCANOPY_SANITIZE=address,undefined
 ```

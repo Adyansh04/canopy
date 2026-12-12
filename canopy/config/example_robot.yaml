@@ -1,0 +1,34 @@
+# The values that depend on the robot, as a starting point for a robot's own params file: copy it,
+# set each value from the robot, and pass the copy to launch/world_model.launch.py as params_file.
+# canopy.yaml holds every other parameter; this file only overrides. The numbers below describe a
+# wheeled base 0.3 m in radius with a camera about 1.2 m up; measure your own.
+/**:
+  ros__parameters:
+    # When the base counts as still, which every camera observation needs: mean speed (m/s) and
+    # turn rate (rad/s) over settle_s (s). A robot that sways where it stands needs looser limits.
+    still_linear: 0.05
+    still_angular: 0.05
+    settle_s: 1.0
+    # How long frames are kept for late masks, s: longer than the detector's slowest answer.
+    frame_history_s: 12.0
+    planner:
+      # The navigation stack's footprint radius, m, and the clearance kept from obstacles when
+      # choosing where to stand and which frontiers to walk to, m.
+      robot_radius: 0.35
+      clearance_margin: 0.20
+      frontier_clearance: 0.30
+      travel_margin: 0.05
+      # The base's average travel speed under navigation, m/s, and turn rate, rad/s.
+      travel_speed: 0.5
+      turn_speed: 1.0
+      # How long the exploration driver waits at each heading for the detector, s.
+      dwell_time: 2.0
+    approach:
+      # Where to stand to reach an object: the distance from its edge, m, outside the navigation
+      # stack's inflation, and the margin kept around it, m.
+      standoff: 0.6
+      margin: 0.2
+    objects:
+      # The robot's own body in its cameras' view, as min x y z and max x y z in the base frame,
+      # m, so it is never mapped as an object; six zeros: none.
+      self_box_m: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]

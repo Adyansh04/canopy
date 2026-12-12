@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "canopy/node/detail/node_support.hpp"
+#include "canopy/node/detail/tracing.hpp"
 #include "canopy/node/world_model_node.hpp"
 
 namespace canopy
@@ -92,33 +93,45 @@ void WorldModelNode::onCameraInfo(
     }
 }
 
-void WorldModelNode::onOdometry(const nav_msgs::msg::Odometry::ConstSharedPtr& odometry)
+void WorldModelNode::onOdometry(
+    std::size_t robot, const nav_msgs::msg::Odometry::ConstSharedPtr& odometry)
 {
-    const double stamp = seconds(odometry->header.stamp);
+    std::deque<MotionSample>& motion = robots_[robot].motion;
+    const double              stamp  = seconds(odometry->header.stamp);
     // Kept in stamp order for the window search in stillOver: a late sample is dropped.
-    if (!motion_.empty() && stamp < motion_.back().stamp_s)
+    if (!motion.empty() && stamp < motion.back().stamp_s)
     {
         return;
     }
     const auto& where = odometry->pose.pose;
     const auto& twist = odometry->twist.twist;
-    motion_.push_back({ .stamp_s = stamp,
-                        .x       = where.position.x,
-                        .y       = where.position.y,
-                        .yaw     = yawOf(where.orientation),
-                        .vx      = twist.linear.x,
-                        .vy      = twist.linear.y,
-                        .wz      = twist.angular.z });
-    while (motion_.front().stamp_s < stamp - 30.0)
+    motion.push_back({ .stamp_s = stamp,
+                       .x       = where.position.x,
+                       .y       = where.position.y,
+                       .yaw     = yawOf(where.orientation),
+                       .vx      = twist.linear.x,
+                       .vy      = twist.linear.y,
+                       .wz      = twist.angular.z });
+    while (motion.front().stamp_s < stamp - 30.0)
     {
-        motion_.pop_front();
+        motion.pop_front();
     }
 }
 
-bool WorldModelNode::wasStill(double stamp) const
+bool WorldModelNode::wasStill(std::size_t robot, double stamp) const
 {
     return !require_stillness_ ||
-           stillOver(motion_, stamp, settle_s_, still_linear_, still_angular_);
+           stillOver(robots_[robot].motion, stamp, settle_s_, still_linear_, still_angular_);
+}
+
+bool WorldModelNode::wasSteady(std::size_t robot, double stamp) const
+{
+    return steadyOver(
+        robots_[robot].motion,
+        stamp,
+        settle_s_,
+        moving_max_turn_rate_,
+        moving_max_tf_age_s_);
 }
 
 bool WorldModelNode::viewStill(const std::string& frame, double stamp) const
@@ -162,12 +175,12 @@ WorldModelNode::mapFrom(const std::string& frame, const builtin_interfaces::msg:
     }
 }
 
-std::optional<Pose2D> WorldModelNode::robotPose() const
+std::optional<Pose2D> WorldModelNode::robotPose(std::size_t robot) const
 {
     try
     {
         const auto transform =
-            tf_buffer_.lookupTransform(map_frame_, base_frame_, tf2::TimePointZero);
+            tf_buffer_.lookupTransform(map_frame_, robots_[robot].base_frame, tf2::TimePointZero);
         return Pose2D{ transform.transform.translation.x,
                        transform.transform.translation.y,
                        yawOf(transform.transform.rotation) };
@@ -235,7 +248,7 @@ void WorldModelNode::updateCameraModel(
     try
     {
         const Eigen::Isometry3d base_from_camera = tf2::transformToEigen(
-            tf_buffer_.lookupTransform(base_frame_, frame, rclcpp::Time(stamp)));
+            tf_buffer_.lookupTransform(robots_[camera.robot].base_frame, frame, rclcpp::Time(stamp)));
         const Eigen::Vector3d axis = base_from_camera.linear().col(2);
         const Intrinsics&     k    = *camera.intrinsics;
         CameraModel           model;
@@ -255,7 +268,9 @@ void WorldModelNode::updateCameraModel(
                 models.push_back(*known.model);
             }
         }
-        planner_.setCameras(std::move(models));
+        onPlanner([this, models = std::move(models)]() mutable {
+            planner_.setCameras(std::move(models));
+        });
         RCLCPP_INFO(
             get_logger(),
             "camera '%s': %.2f m up, pitched %.1f deg down, %.0f deg off the base's heading, "
@@ -281,14 +296,6 @@ void WorldModelNode::integratePending()
         return;
     }
     const double horizon = now().seconds() - tf_wait_s_;
-    if (pending_cloud_ != nullptr && seconds(pending_cloud_->header.stamp) <= horizon)
-    {
-        // Taken first: a cloud that cannot be read is dropped, not retried on every tick.
-        const auto cloud   = std::exchange(pending_cloud_, nullptr);
-        const auto started = std::chrono::steady_clock::now();
-        integrateCloud(*cloud);
-        cloud_timing_.add(std::chrono::steady_clock::now() - started);
-    }
     for (CameraFeed& camera : cameras_)
     {
         if (!camera.intrinsics)
@@ -306,7 +313,7 @@ void WorldModelNode::integratePending()
             {
                 continue;
             }
-            if (!wasStill(stamp))
+            if (!wasStill(camera.robot, stamp))
             {
                 ++depth_tally_.moving;
                 continue;
@@ -319,12 +326,12 @@ void WorldModelNode::integratePending()
                 ++depth_tally_.no_pose;
                 continue;
             }
-            if (coverage_.integrate(*view, *camera.intrinsics, *pose) > 0)
+            if (coverage_.integrate(*view, *camera.intrinsics, *pose, stamp) > 0)
             {
                 dirty_ = true;
             }
             ++depth_tally_.used;
-            depth_timing_.add(std::chrono::steady_clock::now() - started);
+            depth_timing_.record(std::chrono::steady_clock::now() - started);
         }
         takeKeyframes(camera, horizon);
         while (!camera.pending_masks.empty() &&
@@ -334,7 +341,12 @@ void WorldModelNode::integratePending()
             camera.pending_masks.pop_front();
             const auto started = std::chrono::steady_clock::now();
             integrateMasks(camera, *masks);
-            mask_timing_.add(std::chrono::steady_clock::now() - started);
+            mask_timing_.record(std::chrono::steady_clock::now() - started);
+            trace::batchFused(
+                camera.name.c_str(),
+                seconds(masks->header.stamp),
+                static_cast<std::uint32_t>(masks->instances.size()),
+                static_cast<std::uint32_t>(objects_.objects().size()));
         }
     }
 }

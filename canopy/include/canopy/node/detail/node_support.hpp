@@ -6,7 +6,9 @@
  * @brief Time, pose and point conversions the node's sources share. Not part of the public API.
  */
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 #include "canopy/node/world_model_node.hpp"
 
@@ -17,6 +19,13 @@ namespace canopy::detail
 inline double seconds(const builtin_interfaces::msg::Time& stamp)
 {
     return static_cast<double>(stamp.sec) + (1e-9 * stamp.nanosec);
+}
+
+/// @p seconds as a message stamp. One from before the clock's start, as a world saved in an
+/// earlier simulated run has, reads as the start.
+inline builtin_interfaces::msg::Time stampOf(double seconds)
+{
+    return rclcpp::Time(static_cast<std::int64_t>(std::max(seconds, 0.0) * 1e9));
 }
 
 inline geometry_msgs::msg::Pose poseOf(double x, double y, double z, double yaw)

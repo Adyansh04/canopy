@@ -29,6 +29,15 @@ uint32 observations
 builtin_interfaces/Time first_seen
 builtin_interfaces/Time last_seen
 
+# Belief, 0 to 1, that it is still where it was seen, as of publishing.
+float32 existence
+
+# The robot that saw it last; empty with a single robot.
+string robot
+
+# The configured sources that have observed it since the world was loaded.
+string[] sources
+
 # Stale: looked at and not found. Removed: not found repeatedly, or taken out by a clean-up or an
 # operator; kept in the saved world so its history can say where it stood, never published.
 uint8 STATE_ACTIVE=0

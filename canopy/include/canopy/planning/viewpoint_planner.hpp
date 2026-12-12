@@ -95,18 +95,30 @@ struct PlannerParams
     [[nodiscard]] double standClearance() const { return robot_radius + clearance_margin; }
 };
 
+/// What a viewpoint is for.
+enum class ViewpointKind : std::uint8_t
+{
+    kFrontier,    ///< Closes the map at a frontier.
+    kCoverage,    ///< Lets the cameras see what the map holds.
+    kLookAround,  ///< Turns round where the robot stands, on entering a room.
+    kVerify,      ///< Looks again at an object or at glimpses, to confirm them.
+    kReverify,    ///< Looks again at what was seen long ago or is now in doubt.
+};
+
 struct Viewpoint
 {
     std::uint32_t       id = 0;
     double              x  = 0.0;  ///< Map frame, m.
     double              y  = 0.0;
-    std::vector<double> headings;    ///< Map-frame yaws, in the order to face them, rad.
-    int                 room = 0;    ///< Room label at the position, 0 if none.
-    double              gain = 0.0;  ///< Weighted targets predicted to be seen.
-    double              cost = 0.0;  ///< Predicted time, s.
-    std::vector<int>    predicted;   ///< Target cells it should see; surfaces offset by cells.
-    GridGeometry        grid;        ///< The grid `predicted` indexes.
+    std::vector<double> headings;      ///< Map-frame yaws, in the order to face them, rad.
+    int                 room   = 0;    ///< Room label at the position, 0 if none.
+    int                 target = 0;    ///< The object a verify look is about; 0 for none.
+    double              gain   = 0.0;  ///< Weighted targets predicted to be seen.
+    double              cost   = 0.0;  ///< Predicted time, s.
+    std::vector<int>    predicted;     ///< Target cells it should see; surfaces offset by cells.
+    GridGeometry        grid;          ///< The grid `predicted` indexes.
     bool                coverage = false;  ///< Of the camera pass, whose outcomes rooms count.
+    ViewpointKind       kind     = ViewpointKind::kCoverage;
 };
 
 enum class PlanStatus : std::uint8_t
@@ -181,8 +193,21 @@ public:
      */
     void recordPose(const Pose2D& robot);
 
-    /// The map now holds all the LiDAR saw from the poses recorded so far.
+    /**
+     * @brief Tells the planner the map holds all the LiDAR saw from the poses recorded so far.
+     *
+     * Call it for a map that differs from the last, or for an unchanged one once SLAM has had
+     * time to take the poses in: a map republished unchanged soon after a visit may not hold it
+     * yet. The frontiers reached since are judged then, so a frontier still there has had a visit
+     * that counts against it.
+     */
     void mapUpdated();
+
+    /**
+     * @brief Whether poses or frontier visits recorded since the last mapUpdated() wait for it.
+     * @return True while the frontier pass may answer that it waits for the map.
+     */
+    [[nodiscard]] bool awaitingMap() const;
 
     /**
      * @brief The viewpoint with the most predicted coverage per second.
@@ -199,6 +224,20 @@ public:
      */
     [[nodiscard]] Plan nextCoverage(
         CoverageMap& coverage, const cv::Mat& room_labels, const Pose2D& robot,
+        const cv::Mat& walkable = {});
+
+    /**
+     * @brief The next camera viewpoint inside one room: only its targets count, only its floor
+     *        is stood on.
+     *
+     * Unlike nextCoverage(), done here is the room's alone: the building's coverage, and its
+     * focus on rooms short of their share, do not change.
+     *
+     * @param room The room's label in @p room_labels.
+     * @return kDone once no viewpoint in the room adds min_viewpoint_gain.
+     */
+    [[nodiscard]] Plan nextCoverageInRoom(
+        CoverageMap& coverage, const cv::Mat& room_labels, const Pose2D& robot, int room,
         const cv::Mat& walkable = {});
 
     /**
@@ -251,6 +290,7 @@ private:
         std::uint32_t id;
         double        target_x;
         double        target_y;
+        bool          looked_around;  // Faced all round, not only the frontier.
     };
 
     struct PocketLook
@@ -300,10 +340,11 @@ private:
     std::vector<IssuedFrontier> issued_frontiers_;
     std::vector<Blacklisted>    blacklist_;
     std::vector<Blacklisted>    exhausted_frontiers_;
-    std::vector<Outcome>        outcomes_;        // Of coverage viewpoints, oldest first.
-    std::vector<cv::Point2d>    trail_;           // Where the robot looked from, map frame.
-    std::vector<cv::Point2d>    pending_trail_;   // Not yet in the map.
-    std::vector<double>         frontier_known_;  // Known area as each frontier was issued, m2.
+    std::vector<Outcome>        outcomes_;            // Of coverage viewpoints, oldest first.
+    std::vector<cv::Point2d>    trail_;               // Where the robot looked from, map frame.
+    std::vector<cv::Point2d>    pending_trail_;       // Not yet in the map.
+    std::vector<cv::Point2d>    unjudged_frontiers_;  // Targets reached since the map last changed.
+    std::vector<double>         frontier_known_;      // Known area as each frontier was issued, m2.
     int                         failures_in_a_row_ = 0;
     std::optional<Pose2D>       stuck_at_;
     int                         stuck_answers_ = 0;

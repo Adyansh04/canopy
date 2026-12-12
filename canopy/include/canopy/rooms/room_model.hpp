@@ -118,11 +118,16 @@ public:
     /// The number the next new room's id takes.
     [[nodiscard]] int nextRoom() const { return next_room_; }
 
+    /// @return Moves with every change to the rooms, so a reader that keeps a copy knows when the
+    ///         copy is behind.
+    [[nodiscard]] std::uint64_t version() const { return version_; }
+
 private:
     std::vector<Room> rooms_;  // rooms_[i] has region label i + 1.
     cv::Mat           labels_;
     GridGeometry      geometry_;
     int               next_room_ = 1;
+    std::uint64_t     version_   = 0;
 };
 
 }  // namespace canopy

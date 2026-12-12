@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 namespace canopy
@@ -38,6 +39,31 @@ bool stillOver(
     }
     const auto n = static_cast<double>(count);
     return std::hypot(vx / n, vy / n) <= max_speed_mps && std::abs(wz / n) <= max_turn_rate_rad_s;
+}
+
+bool steadyOver(
+    const std::deque<MotionSample>& samples, double stamp_s, double window_s,
+    double max_turn_rate_rad_s, double max_gap_s)
+{
+    const auto first =
+        std::ranges::lower_bound(samples, stamp_s - window_s, {}, &MotionSample::stamp_s);
+    const auto after = std::ranges::lower_bound(samples, stamp_s, {}, &MotionSample::stamp_s);
+    double     gap   = std::numeric_limits<double>::infinity();
+    if (after != samples.end())
+    {
+        gap = after->stamp_s - stamp_s;
+    }
+    if (after != samples.begin())
+    {
+        gap = std::min(gap, stamp_s - std::prev(after)->stamp_s);
+    }
+    if (first == after || gap > max_gap_s)
+    {
+        return false;
+    }
+    return std::all_of(first, after, [max_turn_rate_rad_s](const MotionSample& sample) {
+        return std::abs(sample.wz) <= max_turn_rate_rad_s;
+    });
 }
 
 }  // namespace canopy

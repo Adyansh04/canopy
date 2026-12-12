@@ -5,6 +5,7 @@
 
 #include "canopy_perception/phrase.hpp"
 
+#include <algorithm>
 #include <cctype>
 
 namespace canopy_perception
@@ -31,6 +32,22 @@ std::string slugify(std::string_view phrase)
         out.pop_back();
     }
     return out;
+}
+
+bool isInstanceOf(std::string_view class_id, std::string_view slug)
+{
+    if (class_id == slug)
+    {
+        return true;
+    }
+    if (class_id.size() <= slug.size() + 1 || !class_id.starts_with(slug) ||
+        class_id[slug.size()] != '_')
+    {
+        return false;
+    }
+    return std::ranges::all_of(class_id.substr(slug.size() + 1), [](char c) {
+        return c >= '0' && c <= '9';
+    });
 }
 
 }  // namespace canopy_perception

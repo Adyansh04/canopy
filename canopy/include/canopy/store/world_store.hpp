@@ -26,7 +26,7 @@ namespace canopy
 {
 
 /// Everything a saved world holds, as saveWorld() writes it and loadWorld() reads it.
-struct WorldSnapshot
+struct SavedWorld
 {
     GridGeometry               geometry;
     std::vector<std::uint8_t>  cells;  ///< Cell classes of the map it was built on.
@@ -42,26 +42,49 @@ struct WorldSnapshot
     std::vector<std::uint8_t>  flags;
     std::vector<std::uint16_t> structure_hits;  ///< Wall-height LiDAR returns per cell.
     std::vector<std::uint16_t> band_clear;      ///< Rays that crossed the wall band per cell.
+    /// When each target and surface was last seen well, s after seen_origin_s; empty from old
+    /// saves.
+    std::vector<float> seen_at;
+    std::vector<float> surface_seen_at;
+    double             seen_origin_s = 0.0;  ///< s.
+    double saved_stamp_s = 0.0;  ///< The saving node's clock at the save, s; 0 from old saves.
+    double saved_wall_s  = 0.0;  ///< Wall-clock time of the save, s since the epoch; 0 from old.
 };
 
 /**
- * @brief Writes @p snapshot into @p directory, creating it; each file is replaced atomically.
+ * @brief How far a saved world's stamps move to sit in the loading node's clock.
+ * @details The save lies the wall-clock time since it before @p now_stamp_s: a clock that starts
+ * again with each run, as simulated time does, then still sees how long ago things were. On a
+ * clock that is the wall clock the shift is zero.
+ *
+ * @param world       The saved world.
+ * @param now_stamp_s The loading node's clock, s.
+ * @param now_wall_s  Wall-clock time, s since the epoch.
+ * @return The shift, s; zero for a world saved without its times.
+ */
+[[nodiscard]] double sessionShift(const SavedWorld& world, double now_stamp_s, double now_wall_s);
+
+/// Moves every stamp of @p world by @p shift_s: objects, their sightings and beliefs, and events.
+void shiftTimes(SavedWorld& world, double shift_s);
+
+/**
+ * @brief Writes @p world into @p directory, creating it; each file is replaced atomically.
  * @return An empty string on success, else what failed.
  */
-std::string saveWorld(const std::string& directory, const WorldSnapshot& snapshot);
+std::string saveWorld(const std::string& directory, const SavedWorld& world);
 
 /**
  * @brief Whether a saved world belongs on this map: same grid within a centimetre, and nearly
  * every cell classed alike, as the map it was built on or as its floor plan (map.pgm, which is
  * what map_server serves back). A new map does not fit.
  *
- * @param snapshot      The saved world.
+ * @param world      The saved world.
  * @param cells         Cell classes of the current map on @p geometry, CV_8UC1.
  * @param geometry      The current map's grid.
  * @param min_agreement Share of cells, 0 to 1, that must be classed alike.
  */
 bool worldFits(
-    const WorldSnapshot& snapshot, const cv::Mat& cells, const GridGeometry& geometry,
+    const SavedWorld& world, const cv::Mat& cells, const GridGeometry& geometry,
     double min_agreement = 0.97);
 
 /**
@@ -124,13 +147,13 @@ std::string saveCrops(const std::string& directory, const Crops& crops);
 [[nodiscard]] Crops loadCrops(const std::string& directory, const std::vector<int>& ids);
 
 /**
- * @brief Reads a snapshot written by saveWorld().
+ * @brief Reads a world saveWorld() wrote.
  * @details Does not throw: a missing, damaged or impossible file is reported through @p error.
  * @param directory The world's directory.
  * @param error     Set to what failed when nothing is returned.
- * @return The snapshot, or std::nullopt when the world cannot be read.
+ * @return The world, or std::nullopt when it cannot be read.
  */
-std::optional<WorldSnapshot> loadWorld(const std::string& directory, std::string& error);
+std::optional<SavedWorld> loadWorld(const std::string& directory, std::string& error);
 
 /**
  * @brief Moves a saved world out of @p directory into a new subdirectory, @p aside, so a world

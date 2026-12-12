@@ -72,3 +72,32 @@ TEST(Stillness, AWindowTheSamplesDoNotCoverIsNot)
     EXPECT_FALSE(canopy::stillOver(samples, 5.0, 1.0, 0.05, 0.05));
     EXPECT_FALSE(canopy::stillOver({}, 1.0, 1.0, 0.05, 0.05));
 }
+
+TEST(Stillness, ASteadyWalkIsSteadyAndAFastTurnIsNot)
+{
+    const auto walk = odometry(
+        [](double t) { return canopy::MotionSample{ .x = 0.4 * t, .vx = 0.4, .wz = 0.05 }; });
+    EXPECT_FALSE(canopy::stillOver(walk, 1.5, 1.0, 0.05, 0.05));
+    EXPECT_TRUE(canopy::steadyOver(walk, 1.5, 1.0, 0.3, 0.05));
+    const auto turn =
+        odometry([](double t) { return canopy::MotionSample{ .yaw = 0.8 * t, .wz = 0.8 }; });
+    EXPECT_FALSE(canopy::steadyOver(turn, 1.5, 1.0, 0.3, 0.05));
+    // One quick swing within the window is enough to blur the frame's pose.
+    const auto swing = odometry([](double t) {
+        return canopy::MotionSample{ .wz = std::abs(t - 1.2) < 0.03 ? 0.6 : 0.0 };
+    });
+    EXPECT_FALSE(canopy::steadyOver(swing, 1.5, 1.0, 0.3, 0.05));
+    EXPECT_TRUE(canopy::steadyOver(swing, 1.9, 0.5, 0.3, 0.05));
+}
+
+TEST(Stillness, AFrameFarFromAnyOdometryIsNotSteady)
+{
+    std::deque<canopy::MotionSample> sparse;
+    for (const double stamp : { 0.0, 0.5, 1.0 })
+    {
+        sparse.push_back({ .stamp_s = stamp, .vx = 0.4 });
+    }
+    EXPECT_TRUE(canopy::steadyOver(sparse, 1.0, 1.0, 0.3, 0.05));
+    EXPECT_FALSE(canopy::steadyOver(sparse, 0.75, 1.0, 0.3, 0.05));
+    EXPECT_FALSE(canopy::steadyOver({}, 0.75, 1.0, 0.3, 0.05));
+}

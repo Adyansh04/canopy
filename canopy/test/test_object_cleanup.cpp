@@ -72,10 +72,10 @@ TEST(ObjectMap, MergesTwoSidesOfATableThatShareNoVoxels)
     ObjectMap    map;
     Frame        first =
         render(camera, camera.pose(1.75, 0.0, std::numbers::pi / 2.0), { table }, { left }, 1.0);
-    map.integrate(first.inputs, first.input);
+    fuse(map, first);
     Frame second =
         render(camera, camera.pose(3.25, 0.0, std::numbers::pi / 2.0), { table }, { right }, 2.0);
-    map.integrate(second.inputs, second.input);
+    fuse(map, second);
     ASSERT_EQ(countActive(map), 2);
 
     EXPECT_EQ(map.mergeDuplicates(), 1);
@@ -100,7 +100,7 @@ TEST(ObjectMap, JoinsTheEndsOfATableButNotTwoChairs)
                                                            { 5.75, { chair_a, chair_b } } })
     {
         Frame frame = render(camera, camera.pose(x, -0.2, std::numbers::pi / 2.0), scene, masks, x);
-        map.integrate(frame.inputs, frame.input);
+        fuse(map, frame);
     }
     ASSERT_EQ(countActive(map), 4);
 
@@ -118,9 +118,9 @@ TEST(ObjectMap, MergesALowFragmentUnderTheBedItBelongsTo)
     ObjectMap    map;
     const auto   pose  = camera.pose(2.0, 0.2, std::numbers::pi / 2.0);
     Frame        first = render(camera, pose, { bed, leg }, { bed }, 1.0);
-    map.integrate(first.inputs, first.input);
+    fuse(map, first);
     Frame second = render(camera, pose, { bed, leg }, { leg }, 2.0);
-    map.integrate(second.inputs, second.input);
+    fuse(map, second);
     ASSERT_EQ(countActive(map), 2);
 
     map.mergeDuplicates();
@@ -134,9 +134,9 @@ TEST(ObjectMap, DropsAFragmentNoSecondSightingConfirms)
     ObjectMap    map;
     const auto   pose  = camera.pose(2.6, 0.6, std::numbers::pi / 2.0);
     Frame        first = render(camera, pose, { kTable, vase, kWall }, { kTable, vase }, 1.0);
-    map.integrate(first.inputs, first.input);
+    fuse(map, first);
     Frame second = render(camera, pose, { kTable, vase, kWall }, { kTable }, 2.0);
-    map.integrate(second.inputs, second.input);
+    fuse(map, second);
 
     const double window = ObjectMapParams{}.confirm_s;
     EXPECT_EQ(map.pruneUnconfirmed(window - 10.0), 0);  // Within the window: it may yet be seen.
@@ -167,18 +167,18 @@ TEST(ObjectMap, JoinsTwoGlimpsesOfATableBeforeDroppingEither)
     const Box       left{ "table", { 1.0, 1.0, 0.0 }, { 2.5, 1.8, 0.75 } };
     const Box       right{ "table", { 2.55, 1.0, 0.0 }, { 4.0, 1.8, 0.75 } };
     ObjectMapParams params;
-    params.merge_every = 1;
+    params.housekeeping_period_s = 0.0;
     ObjectMap map(params);
     Frame     first =
         render(camera, camera.pose(1.75, 0.0, std::numbers::pi / 2.0), { table }, { left }, 1.0);
-    map.integrate(first.inputs, first.input);
+    fuse(map, first);
     Frame second = render(
         camera,
         camera.pose(3.25, 0.0, std::numbers::pi / 2.0),
         { table },
         { right },
         params.confirm_s + 10.0);
-    map.integrate(second.inputs, second.input);
+    fuse(map, second);
 
     ASSERT_EQ(countActive(map), 1);
     EXPECT_GT(byLabel(map, "table")->box_size.maxCoeff(), 2.5);

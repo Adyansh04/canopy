@@ -21,6 +21,7 @@ using detail::findContacts;
 using detail::mergeSmallRegions;
 using detail::outlineOf;
 using detail::persistenceLabels;
+using detail::separatePieces;
 using detail::splitCorridors;
 
 namespace
@@ -89,6 +90,8 @@ Segmentation segmentRooms(
         count = persistenceLabels(cells, clearance, params, result.labels);
         mergeSmallRegions(result.labels, count, min_room_cells);
         count = splitCorridors(result.labels, count, clearance, geometry, params);
+        // A corridor's floor at a door can stay with the room the corridor left, cut off from it.
+        count = separatePieces(result.labels, count, min_room_cells);
         count = compactLabels(result.labels, count);
     }
     else

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -87,7 +88,7 @@ bool WorldModelNode::applyRestore()
     {
         return false;
     }
-    WorldSnapshot snapshot = std::move(*pending_restore_);
+    SavedWorld snapshot = std::move(*pending_restore_);
     pending_restore_.reset();
     // Voxel keys only mean something at the edge they were made with.
     const bool other_voxel =
@@ -106,13 +107,26 @@ bool WorldModelNode::applyRestore()
     }
     // Everything kept per object id belongs to the world being replaced; the crops come back from
     // disk below, and the map fit on the next publish.
-    fitted_.clear();
+    fitted_ = std::make_shared<const FittedBoxes>();
     crops_.clear();
     describe_scheduler_.clear();
     looked_again_.clear();
+    // Simulated time starts again with each run: the saved stamps go on in this run's clock.
+    shiftTimes(
+        snapshot,
+        sessionShift(
+            snapshot,
+            now().seconds(),
+            std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch())
+                .count()));
     objects_.restore(std::move(snapshot.objects), snapshot.next_object);
     objects_.restoreEvents(std::move(snapshot.events));
     coverage_.restoreLayers(snapshot.quality, snapshot.surface_quality, snapshot.flags);
+    // A world saved without the times counts what it saw as seen now.
+    coverage_.restoreSeen(
+        snapshot.seen_at.empty() ? now().seconds() : snapshot.seen_origin_s,
+        snapshot.seen_at,
+        snapshot.surface_seen_at);
     coverage_.setSurfaces(objects_.surfaces());
     walls_.restore(std::move(snapshot.structure_hits), std::move(snapshot.band_clear));
     // Fresh ids for regions no record lands in start past the saved ones, so none repeats.

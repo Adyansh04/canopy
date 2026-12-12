@@ -12,12 +12,11 @@
 #include <utility>
 
 #include "canopy/objects/detail/object_support.hpp"
+#include "canopy/observations/voxel_keys.hpp"
 
 namespace canopy
 {
 
-using detail::kKeyMask;
-using detail::kKeyOffset;
 using detail::thinned;
 using detail::touching;
 using detail::trimmedRange;
@@ -57,24 +56,69 @@ ObjectMap::ObjectMap(ObjectMapParams params)
 
 std::uint64_t ObjectMap::keyOf(const Eigen::Vector3d& point) const
 {
-    const auto axis = [this](double value) {
-        const auto cell = static_cast<std::int64_t>(std::floor(value / params_.voxel)) + kKeyOffset;
-        return static_cast<std::uint64_t>(std::clamp<std::int64_t>(cell, 0, kKeyMask));
-    };
-    return (axis(point.x()) << 42U) | (axis(point.y()) << 21U) | axis(point.z());
+    return VoxelGrid(params_.voxel).key(point);
 }
 
 Eigen::Vector3d ObjectMap::centreOf(std::uint64_t key) const
 {
-    const auto axis = [this](std::uint64_t bits) {
-        return (static_cast<double>(static_cast<std::int64_t>(bits & kKeyMask) - kKeyOffset) + 0.5) *
-               params_.voxel;
-    };
-    return { axis(key >> 42U), axis(key >> 21U), axis(key) };
+    return VoxelGrid(params_.voxel).centre(key);
+}
+
+SurvivalPrior ExistenceParams::priorFor(std::string_view label) const
+{
+    for (std::size_t i = 0; i < labels.size() && i < mean_life_s.size(); ++i)
+    {
+        if (labels[i] == label)
+        {
+            return { .mean_life_s = mean_life_s[i] };
+        }
+    }
+    return { .mean_life_s = default_mean_life_s };
+}
+
+void ObjectMap::setReliabilities(std::vector<SensorReliability> reliabilities)
+{
+    reliabilities_ = std::move(reliabilities);
+}
+
+SensorReliability ObjectMap::reliabilityOf(SourceId source) const
+{
+    return source < reliabilities_.size() ? reliabilities_[source] : SensorReliability{};
+}
+
+void ObjectMap::settle(MappedObject& object, double now) const
+{
+    if (object.state == ObjectState::kRemoved)
+    {
+        return;  // Gone for good, unless an operator brings it back.
+    }
+    // Missing means looked at and not found: time alone lowers the belief, and the low belief
+    // becomes a state only once a look has seen through the object's place since it was detected.
+    if (!object.existence.missedSinceDetected())
+    {
+        object.state = ObjectState::kActive;
+        return;
+    }
+    const double belief = object.existence.probability(now);
+    object.state        = belief < params_.existence.remove_below ? ObjectState::kRemoved :
+                          belief < params_.existence.stale_below  ? ObjectState::kStale :
+                                                                    ObjectState::kActive;
+}
+
+LiftParams ObjectMap::liftParams() const
+{
+    return { .voxel      = params_.voxel,
+             .min_depth  = params_.min_depth,
+             .max_depth  = params_.max_depth,
+             .floor_cut  = params_.floor_cut,
+             .max_points = params_.max_points,
+             .min_voxels = params_.min_voxels,
+             .self_box   = params_.self_box };
 }
 
 void ObjectMap::setFrame(double yaw)
 {
+    ++version_;
     frame_yaw_ = yaw;
     for (MappedObject& object : objects_)
     {
@@ -173,7 +217,10 @@ std::vector<const MappedObject*> ObjectMap::glimpses() const
     std::vector<const MappedObject*> out;
     for (const MappedObject& object : objects_)
     {
-        if (object.state == ObjectState::kRemoved || confirmed(object))
+        // One sighting from a moving frame is a blur's worth of evidence: worth a walk back once a
+        // second sighting, still or moving, agrees.
+        if (object.state == ObjectState::kRemoved || confirmed(object) ||
+            (!object.still_seen && object.observations < 2))
         {
             continue;
         }
@@ -192,8 +239,31 @@ std::vector<const MappedObject*> ObjectMap::glimpses() const
 
 void ObjectMap::relateSupports()
 {
-    for (MappedObject& object : objects_)
+    ++version_;
+    // A mask's edge drags a little of what an object stands on into its voxels: its bottom is
+    // where nine in ten of them lie above, not its lowest voxel.
+    std::vector<double> bottoms(objects_.size());
+    std::vector<double> heights;
+    for (std::size_t slot = 0; slot < objects_.size(); ++slot)
     {
+        heights.clear();
+        for (const std::uint64_t key : objects_[slot].voxels)
+        {
+            heights.push_back(centreOf(key).z());
+        }
+        if (heights.empty())
+        {
+            bottoms[slot] = objects_[slot].z_min;
+            continue;
+        }
+        const auto tenth = heights.begin() + static_cast<std::ptrdiff_t>(heights.size() / 10);
+        std::nth_element(heights.begin(), tenth, heights.end());
+        bottoms[slot] = std::max(objects_[slot].z_min, *tenth - (0.5 * params_.voxel));
+    }
+    for (std::size_t slot = 0; slot < objects_.size(); ++slot)
+    {
+        MappedObject& object   = objects_[slot];
+        const double  bottom   = bottoms[slot];
         object.support         = 0;
         double       best_top  = -1.0;
         const double footprint = object.box_size.x() * object.box_size.y();
@@ -204,8 +274,8 @@ void ObjectMap::relateSupports()
             {
                 continue;
             }
-            if (object.z_min < under.top - params_.support_below ||
-                object.z_min > under.top + params_.support_above)
+            if (bottom < under.top - params_.support_below ||
+                bottom > under.top + params_.support_above)
             {
                 continue;
             }
@@ -260,6 +330,8 @@ std::vector<Surface> ObjectMap::surfaces() const
 
 MappedObject* ObjectMap::find(int id)
 {
+    // The caller may change what it finds.
+    ++version_;
     const auto found = std::find_if(objects_.begin(), objects_.end(), [id](const MappedObject& o) {
         return o.id == id;
     });
@@ -276,6 +348,7 @@ const MappedObject* ObjectMap::find(int id) const
 
 void ObjectMap::restore(std::vector<MappedObject> objects, int next_id)
 {
+    ++version_;
     objects_ = std::move(objects);
     next_id_ = std::max(next_id, 1);
     for (MappedObject& object : objects_)
@@ -283,6 +356,8 @@ void ObjectMap::restore(std::vector<MappedObject> objects, int next_id)
         next_id_ = std::max(next_id_, object.id + 1);
         std::sort(object.voxels.begin(), object.voxels.end());
         refreshShape(object);
+        // Lifetimes are configuration, not saved: each belief takes its label's.
+        object.existence.setPrior(params_.existence.priorFor(object.label()));
     }
     // What rests on what is not saved: re-derived here, as integrate() would on the next frame.
     relateSupports();
@@ -292,13 +367,14 @@ void ObjectMap::restore(std::vector<MappedObject> objects, int next_id)
     {
         if (confirmed(object))
         {
-            noted_.emplace(object.id, Noted{ object.state, object.box_centre });
+            noted_.emplace(object.id, Noted{ object.state, object.box() });
         }
     }
 }
 
 void ObjectMap::restoreEvents(std::vector<ObjectEvent> events)
 {
+    ++version_;
     events_.assign(std::make_move_iterator(events.begin()), std::make_move_iterator(events.end()));
     while (events_.size() > static_cast<std::size_t>(std::max(params_.max_events, 0)))
     {

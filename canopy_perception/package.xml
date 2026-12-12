@@ -16,11 +16,13 @@
   <buildtool_depend>ament_cmake_python</buildtool_depend>
 
   <depend>canopy_msgs</depend>
+  <depend>libopencv-dev</depend>
   <depend>rclcpp</depend>
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
   <depend>tf2</depend>
   <depend>tf2_geometry_msgs</depend>
+  <depend>tf2_ros</depend>
   <depend>vision_msgs</depend>
 
   <!-- For the scripts, which talk to the host model servers so torch stays out of the robot's
@@ -41,6 +43,7 @@
   <test_depend>launch_ros</test_depend>
   <test_depend>launch_testing</test_depend>
   <test_depend>launch_testing_ament_cmake</test_depend>
+  <test_depend>sensor_msgs_py</test_depend>
   <test_depend>ament_cmake_lint_cmake</test_depend>
   <test_depend>ament_cmake_xmllint</test_depend>
 

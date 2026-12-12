@@ -20,8 +20,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <map>
 #include <opencv2/core.hpp>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "canopy/map/grid.hpp"
@@ -55,6 +59,9 @@ struct CoverageParams
     double surface_incidence_limit = 1.48;
     double well_seen               = 0.35;  ///< Quality at which a target counts as seen.
     int    pixel_stride            = 4;     ///< Every n-th pixel in each direction is sampled.
+    /// Seen longer ago than this, a target counts as unseen again to a search that asks, s; 0
+    /// never ages.
+    double max_age_s = 86400.0;
 };
 
 /// Pinhole intrinsics of the depth image, in pixels.
@@ -77,6 +84,14 @@ struct DepthImage
     int          width      = 0;
     int          height     = 0;
     std::size_t  row_stride = 0;
+
+    /// The depth at pixel (@p u, @p v), m; data borrowed from a message need not be aligned.
+    [[nodiscard]] float at(int u, int v) const
+    {
+        float value = 0.0F;
+        std::memcpy(&value, data + (static_cast<std::size_t>(v) * row_stride) + u, sizeof(float));
+        return value;
+    }
 };
 
 /// The top of a support object, registered once the object map knows it.
@@ -105,6 +120,28 @@ struct CoverageTally
  * Targets are indexed by cell, row major on the grid's geometry. A surface's cells keep a quality
  * of their own, besides the quality of the floor or face in the same cell.
  */
+/**
+ * @brief What a planner wrote on a coverage map: targets written off, visits counted, and the
+ *        last plan's predicted cells.
+ * @details A planner on another thread works on a copy of the map that records these; the map it
+ * was copied from replays them, so both agree without the map being shared across threads.
+ */
+struct CoverageJournal
+{
+    /// One write, by the method that made it.
+    enum class Mark : std::uint8_t
+    {
+        kUnobservable,
+        kSurfaceUnobservable,
+        kAttempt,
+        kSurfaceAttempt,
+    };
+
+    std::uint64_t                            revision = 0;  ///< The grid the indices refer to.
+    std::vector<std::pair<Mark, int>>        marks;         ///< In the order they were made.
+    std::optional<std::vector<std::uint8_t>> planned;       ///< The last setPlanned(), if any.
+};
+
 class CoverageMap
 {
 public:
@@ -128,11 +165,12 @@ public:
      * @param depth           The frame, in metres.
      * @param intrinsics      Its pinhole model.
      * @param map_from_camera Pose of the optical frame (z forward, x right, y down) in the map.
+     * @param stamp_s         When the frame was taken, s: what it sees well is seen as of then.
      * @return Targets whose quality improved.
      */
     std::size_t integrate(
         const DepthImage& depth, const Intrinsics& intrinsics,
-        const Eigen::Isometry3d& map_from_camera);
+        const Eigen::Isometry3d& map_from_camera, double stamp_s = 0.0);
 
     /**
      * @brief The quality of one view of a target; the measure prediction and measurement share.
@@ -202,14 +240,23 @@ public:
     /// Marks a target no reachable standing pose can see, so the planner stops trying.
     void markUnobservable(int index)
     {
+        note(CoverageJournal::Mark::kUnobservable, index);
         flags_[static_cast<std::size_t>(index)] |= kUnobservableFlag;
     }
 
     /// Counts a visit that was predicted to cover the target; returns the new count.
-    int countAttempt(int index) { return bumpAttempts(index, kAttemptShift); }
+    int countAttempt(int index)
+    {
+        note(CoverageJournal::Mark::kAttempt, index);
+        return bumpAttempts(index, kAttemptShift);
+    }
 
     /// The same for the surface over cell @p index, which keeps a count of its own.
-    int countSurfaceAttempt(int index) { return bumpAttempts(index, kSurfaceAttemptShift); }
+    int countSurfaceAttempt(int index)
+    {
+        note(CoverageJournal::Mark::kSurfaceAttempt, index);
+        return bumpAttempts(index, kSurfaceAttemptShift);
+    }
 
     /// Whether a target still needs a view: exists, not seen well enough, not written off.
     [[nodiscard]] bool pending(int index) const
@@ -225,6 +272,7 @@ public:
 
     void markSurfaceUnobservable(int index)
     {
+        note(CoverageJournal::Mark::kSurfaceUnobservable, index);
         flags_[static_cast<std::size_t>(index)] |= kSurfaceUnobservableFlag;
     }
 
@@ -239,8 +287,25 @@ public:
      * Targets written off unseen are left out of the floor, face and surface counts, which are
      * therefore of what can be seen. `unobservable` counts every target written off, seen after
      * all or not.
+     *
+     * @param now_s With `max_age_s` set, targets last seen well more than that before @p now_s
+     *              count as unseen; NaN (the default) counts every well-seen target.
      */
-    [[nodiscard]] std::vector<CoverageTally> tally(const cv::Mat& labels, int count) const;
+    [[nodiscard]] std::vector<CoverageTally> tally(
+        const cv::Mat& labels, int count,
+        double now_s = std::numeric_limits<double>::quiet_NaN()) const;
+
+    /// When the target at @p index was last seen well, s; minus infinity if never.
+    [[nodiscard]] double seenAt(int index) const
+    {
+        return origin_s_ + seen_at_[static_cast<std::size_t>(index)];
+    }
+
+    /// When the surface at @p index was last seen well, s; minus infinity if never.
+    [[nodiscard]] double surfaceSeenAt(int index) const
+    {
+        return origin_s_ + surface_seen_at_[static_cast<std::size_t>(index)];
+    }
 
     /// The room label a target counts for: its cell's, or for a face the cell's it faces, since
     /// faces sit in occupied cells outside every room. Surfaces take @p index minus cellCount().
@@ -253,7 +318,45 @@ public:
 
     /// Marks, for statusGrid() alone, which targets the last plan could see: @p predicted holds
     /// one flag per cell, then one per surface cell, as the planner counts them.
-    void setPlanned(const std::vector<std::uint8_t>& predicted) { planned_ = predicted; }
+    void setPlanned(const std::vector<std::uint8_t>& predicted)
+    {
+        ++version_;
+        if (journal_)
+        {
+            journal_->planned = predicted;
+        }
+        planned_ = predicted;
+    }
+
+    /// Starts recording the planner's writes on this map, a copy the planner owns.
+    void startJournal()
+    {
+        journal_ = CoverageJournal{ .revision = revision_, .marks = {}, .planned = {} };
+    }
+
+    /// @return What was recorded since startJournal(); recording stops.
+    [[nodiscard]] CoverageJournal takeJournal()
+    {
+        CoverageJournal journal =
+            journal_.value_or(CoverageJournal{ .revision = revision_, .marks = {}, .planned = {} });
+        journal_.reset();
+        return journal;
+    }
+
+    /**
+     * @brief Makes the writes recorded on a copy of this map.
+     * @param journal What the copy recorded.
+     * @return False, with nothing written, when this map's grid changed since the copy: its
+     *         indices then point at other cells.
+     */
+    bool replay(const CoverageJournal& journal);
+
+    /// @return Counts the grid changes that move cell indices, so a journal knows its grid.
+    [[nodiscard]] std::uint64_t revision() const { return revision_; }
+
+    /// @return Moves with every change to the map, so a reader that keeps a copy knows when the
+    ///         copy is behind.
+    [[nodiscard]] std::uint64_t version() const { return version_; }
 
     [[nodiscard]] const GridGeometry&   geometry() const { return geometry_; }
     [[nodiscard]] const cv::Mat&        cells() const { return cells_; }
@@ -270,13 +373,41 @@ public:
         const std::vector<std::uint8_t>& quality, const std::vector<std::uint8_t>& surface_quality,
         const std::vector<std::uint8_t>& flags);
 
+    /// When each target and surface was last seen well, as offsets from seenOrigin(), s, for
+    /// persistence.
+    [[nodiscard]] std::array<const std::vector<float>*, 2> seenLayers() const
+    {
+        return { &seen_at_, &surface_seen_at_ };
+    }
+    [[nodiscard]] double seenOrigin() const { return origin_s_; }
+
+    /**
+     * @brief Restores when targets were last seen, after restoreLayers().
+     * @details Empty layers, from a world saved without them, have every well-seen target seen at
+     * @p origin_s.
+     * @return False on a size mismatch.
+     */
+    bool restoreSeen(
+        double origin_s, const std::vector<float>& seen_at,
+        const std::vector<float>& surface_seen_at);
+
 private:
     static constexpr std::uint8_t kUnobservableFlag        = 0x01U;
     static constexpr int          kAttemptShift            = 1;  ///< 3 bits: 0x0E.
     static constexpr std::uint8_t kSurfaceUnobservableFlag = 0x10U;
     static constexpr int          kSurfaceAttemptShift     = 5;  ///< 3 bits: 0xE0.
 
-    int bumpAttempts(int index, int shift);
+    static constexpr float kNeverSeen = -std::numeric_limits<float>::infinity();
+
+    int  bumpAttempts(int index, int shift);
+    void note(CoverageJournal::Mark mark, int index)
+    {
+        ++version_;
+        if (journal_)
+        {
+            journal_->marks.emplace_back(mark, index);
+        }
+    }
 
     struct PixelRay
     {
@@ -289,7 +420,7 @@ private:
     };
 
     void rebuildRays(const Intrinsics& intrinsics);
-    void credit(std::size_t index, float quality);
+    void credit(std::size_t index, float quality, float seen_at);
     void rebuildNearestFaces();
     /// The face a wall sample belongs to: the nearest one that faces the camera, or -1.
     [[nodiscard]] int faceFacing(
@@ -303,12 +434,21 @@ private:
     std::vector<std::uint8_t> quality_;
     std::vector<std::uint8_t> surface_quality_;
     std::vector<std::uint8_t> flags_;
-    std::vector<std::uint8_t> planned_;  // From the last plan, for display; empty before one.
-    std::vector<cv::Vec2f>    normal_;
-    std::vector<int>          nearest_face_;  // Per cell, the face within face_reach, or -1.
-    std::vector<int>          surface_at_;
-    std::vector<double>       surface_height_;
-    std::map<int, double>     surface_top_;  // Per owner, the height its top was credited at.
+    // When each target and surface was last seen well, s after origin_s_; float keeps the
+    // layers small, and a session's offsets stay well within its precision.
+    std::vector<float>             seen_at_;
+    std::vector<float>             surface_seen_at_;
+    double                         origin_s_   = 0.0;
+    bool                           origin_set_ = false;  // Set by the first frame or a restore.
+    std::vector<std::uint8_t>      planned_;  // From the last plan, for display; empty before one.
+    std::uint64_t                  revision_ = 0;
+    std::uint64_t                  version_  = 0;
+    std::optional<CoverageJournal> journal_;  // Recording, on a planner's copy only.
+    std::vector<cv::Vec2f>         normal_;
+    std::vector<int>               nearest_face_;  // Per cell, the face within face_reach, or -1.
+    std::vector<int>               surface_at_;
+    std::vector<double>            surface_height_;
+    std::map<int, double>          surface_top_;  // Per owner, the height its top was credited at.
 
     Intrinsics            rays_for_;
     int                   rays_stride_ = 0;

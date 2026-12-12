@@ -111,6 +111,16 @@ void ViewpointPlanner::mapUpdated()
     // saw from a pose is not in the map, and the frontiers there only look unexplored.
     trail_.insert(trail_.end(), pending_trail_.begin(), pending_trail_.end());
     pending_trail_.clear();
+    for (const cv::Point2d& target : unjudged_frontiers_)
+    {
+        countFailure(exhausted_frontiers_, target.x, target.y, kExhaustedFrontierRadius);
+    }
+    unjudged_frontiers_.clear();
+}
+
+bool ViewpointPlanner::awaitingMap() const
+{
+    return !pending_trail_.empty() || !unjudged_frontiers_.empty();
 }
 
 bool ViewpointPlanner::stuck(const Pose2D& robot, Plan& plan)
@@ -160,12 +170,20 @@ void ViewpointPlanner::report(CoverageMap& coverage, std::uint32_t id, bool reac
         [id](const IssuedFrontier& entry) { return entry.id == id; });
     if (frontier != issued_frontiers_.end() && reached)
     {
-        // Twice reached and still a frontier: glass, a mirror, or space the LiDAR cannot see.
-        countFailure(
-            exhausted_frontiers_,
-            frontier->target_x,
-            frontier->target_y,
-            kExhaustedFrontierRadius);
+        // Twice reached and still a frontier: glass, a mirror, or space the LiDAR cannot see. A
+        // visit counts once the map has taken it in, or at once if the robot looked all round.
+        if (frontier->looked_around)
+        {
+            countFailure(
+                exhausted_frontiers_,
+                frontier->target_x,
+                frontier->target_y,
+                kExhaustedFrontierRadius);
+        }
+        else
+        {
+            unjudged_frontiers_.emplace_back(frontier->target_x, frontier->target_y);
+        }
     }
     if (frontier != issued_frontiers_.end())
     {

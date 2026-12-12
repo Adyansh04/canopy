@@ -6,11 +6,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
+#include <tuple>
 #include <utility>
 
 #include "canopy/node/detail/node_support.hpp"
+#include "canopy/node/detail/tracing.hpp"
 #include "canopy/node/world_model_node.hpp"
 
 namespace canopy
@@ -60,7 +63,7 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
         const auto color = camera.pending_color.front();
         camera.pending_color.pop_front();
         const double stamp = seconds(color->header.stamp);
-        if (!wasStill(stamp))
+        if (!wasStill(camera.robot, stamp))
         {
             continue;
         }
@@ -82,11 +85,12 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
         {
             continue;  // The next frame of this view is tried instead.
         }
-        camera.keyframes.push_back({ .stamp_s         = stamp,
-                                     .color           = color,
-                                     .depth           = depth,
-                                     .map_from_camera = *pose,
-                                     .map_from_base = mapFrom(base_frame_, color->header.stamp) });
+        camera.keyframes.push_back(
+            { .stamp_s         = stamp,
+              .color           = color,
+              .depth           = depth,
+              .map_from_camera = *pose,
+              .map_from_base   = mapFrom(robots_[camera.robot].base_frame, color->header.stamp) });
         while (camera.keyframes.size() > keyframe_max_)
         {
             camera.keyframes.pop_front();
@@ -108,6 +112,10 @@ void WorldModelNode::onMasks(
 {
     // Held like depth: a fast detector answers before its frame's transform, or the frame itself,
     // has arrived here. Empty ones too: finding nothing is how an object that has gone is noticed.
+    trace::observationReceived(
+        camera.name.c_str(),
+        seconds(masks->header.stamp),
+        static_cast<std::uint32_t>(masks->instances.size()));
     camera.pending_masks.push_back(masks);
     while (camera.pending_masks.size() > keyframe_max_)
     {
@@ -128,6 +136,7 @@ void WorldModelNode::integrateMasks(
     sensor_msgs::msg::Image::ConstSharedPtr color;
     std::optional<Eigen::Isometry3d>        pose;
     std::optional<Eigen::Isometry3d>        base;
+    FrameMotion                             motion = FrameMotion::kStill;
     // A keyframe's masks use the depth and poses kept with it, however late they come back.
     const auto keyframe = std::ranges::find_if(camera.keyframes, [stamp](const Keyframe& kept) {
         return std::abs(kept.stamp_s - stamp) < 1e-4;
@@ -142,10 +151,15 @@ void WorldModelNode::integrateMasks(
     }
     else
     {
-        if (!wasStill(stamp))
+        if (!wasStill(camera.robot, stamp))
         {
-            ++mask_tally_.moving;
-            return;  // Masks cut from a frame taken mid-turn would land the objects out of place.
+            // Too loose in pose to place what it sees, it still shows what is gone and what is new.
+            if (!wasSteady(camera.robot, stamp))
+            {
+                ++mask_tally_.moving;
+                return;
+            }
+            motion = FrameMotion::kMoving;
         }
         depth = camera.depth_history.at(stamp);
         if (depth == nullptr)
@@ -154,7 +168,7 @@ void WorldModelNode::integrateMasks(
             return;
         }
         pose  = mapFrom(depth->header.frame_id, depth->header.stamp);
-        base  = mapFrom(base_frame_, masks.header.stamp);
+        base  = mapFrom(robots_[camera.robot].base_frame, masks.header.stamp);
         color = camera.color_history.at(stamp);
     }
     const auto view = depthView(*depth);
@@ -185,29 +199,98 @@ void WorldModelNode::integrateMasks(
         input.embedding = instance.embedding;
         inputs.push_back(std::move(input));
     }
-    const FrameInput               frame{ .stamp           = stamp,
-                                          .depth           = *view,
-                                          .intrinsics      = *camera.intrinsics,
-                                          .map_from_camera = *pose,
-                                          .base_from_map = base ? std::optional(base->inverse()) : std::nullopt };
-    const std::vector<MaskOutcome> outcomes = objects_.integrate(inputs, frame);
-    dirty_                                  = true;
+    const Intrinsics& k = *camera.intrinsics;
+    const FrameInput  frame{ .stamp           = stamp,
+                             .depth           = *view,
+                             .intrinsics      = k,
+                             .map_from_camera = *pose,
+                             .base_from_map = base ? std::optional(base->inverse()) : std::nullopt };
+    // One batch per frame: each mask lifted through the frame's depth, and the frame itself,
+    // which shows what is gone.
+    batch_.clear();
+    const LiftParams         lift = objects_.liftParams();
+    std::vector<std::size_t> lifted_from;  // The mask behind each observation.
+    for (std::size_t slot = 0; slot < inputs.size(); ++slot)
+    {
+        std::optional<Observation> observation = liftMask(inputs[slot], frame, lift, batch_);
+        if (!observation)
+        {
+            continue;
+        }
+        observation->source = camera.source;
+        observation->motion = motion;
+        observation->crop   = CropView{ .x            = inputs[slot].x,
+                                        .y            = inputs[slot].y,
+                                        .width        = inputs[slot].width,
+                                        .height       = inputs[slot].height,
+                                        .image_width  = k.width,
+                                        .image_height = k.height,
+                                        .cx           = static_cast<float>(k.cx),
+                                        .cy           = static_cast<float>(k.cy) };
+        batch_.add(*observation);
+        lifted_from.push_back(slot);
+    }
+    const DepthView seen{ .source           = camera.source,
+                          .stamp            = stamp,
+                          .depth            = *view,
+                          .intrinsics       = k,
+                          .map_from_camera  = *pose,
+                          .motion           = motion,
+                          .credits_coverage = false };
+    batch_.add(SourceView{ seen });
+    const FusionOutcome fused = objects_.integrate(batch_, stamp);
+    dirty_                    = true;
+    publishEvents(fused.events);
     for (const std::string& label : objects_.takeDropped())
     {
         RCLCPP_INFO(get_logger(), "dropped a '%s' nothing confirmed", label.c_str());
     }
 
-    for (std::size_t slot = 0; slot < outcomes.size(); ++slot)
+    for (std::size_t index = 0; index < fused.outcomes.size(); ++index)
     {
-        if (outcomes[slot].best_view && color != nullptr)
+        if (fused.outcomes[index].best_view && color != nullptr)
         {
-            if (const MappedObject* object = objects_.find(outcomes[slot].object))
+            if (const MappedObject* object =
+                    std::as_const(objects_).find(fused.outcomes[index].object))
             {
-                storeCrop(*object, *color, inputs[slot]);
+                storeCrop(*object, *color, inputs[lifted_from[index]]);
             }
         }
     }
+    // An object no mask has outlined, from a LiDAR or a 3D detector, takes its crop from the first
+    // still frame that shows it whole; the describer then names it as any other.
+    if (motion == FrameMotion::kStill && color != nullptr)
+    {
+        cropUnseen(seen, *color);
+    }
     coverage_.setSurfaces(objects_.surfaces());
+}
+
+void WorldModelNode::cropUnseen(const DepthView& view, const sensor_msgs::msg::Image& color)
+{
+    int taken = 0;
+    for (const MappedObject& object : std::as_const(objects_).objects())
+    {
+        if (taken >= kCropsPerFrame || object.state != ObjectState::kActive ||
+            !objects_.confirmed(object) || crops_.contains(object.id))
+        {
+            continue;
+        }
+        const auto shown = objects_.silhouette(object, view, describe_min_crop_);
+        if (!shown)
+        {
+            continue;
+        }
+        MaskInput input;
+        input.label  = object.label();
+        input.x      = shown->x;
+        input.y      = shown->y;
+        input.width  = shown->width;
+        input.height = shown->height;
+        input.mask   = shown->mask.data();
+        storeCrop(object, color, input);
+        ++taken;
+    }
 }
 
 void WorldModelNode::storeCrop(
@@ -244,13 +327,12 @@ void WorldModelNode::storeCrop(
             }
         }
     }
-    std::vector<std::uint8_t> jpeg;
-    cv::imencode(".jpg", crop, jpeg, { cv::IMWRITE_JPEG_QUALITY, 85 });
-    crops_[object.id] = std::move(jpeg);
-    if (!object.operator_named)
-    {
-        describe_scheduler_.redescribe(object.id);  // A better view is worth another description.
-    }
+    // Encoded on the saver's thread; a full queue drops this view, and a later one comes along.
+    std::ignore = saver_worker_->post([this, id = object.id, crop] {
+        auto jpeg = std::make_shared<std::vector<std::uint8_t>>();
+        cv::imencode(".jpg", crop, *jpeg, { cv::IMWRITE_JPEG_QUALITY, 85 });
+        postCompletion([this, id, jpeg] { keepCrop(id, std::move(*jpeg)); });
+    });
 }
 
 void WorldModelNode::storeRoomView()
@@ -285,14 +367,12 @@ void WorldModelNode::storeRoomView()
     {
         cv::resize(view, view, cv::Size(), scale, scale, cv::INTER_AREA);
     }
-    std::vector<std::uint8_t> jpeg;
-    cv::imencode(".jpg", view, jpeg, { cv::IMWRITE_JPEG_QUALITY, 85 });
-    auto& views = room_views_[room->id];
-    views.push_back(std::move(jpeg));
-    while (static_cast<int>(views.size()) > describe_room_views_)
-    {
-        views.pop_front();
-    }
+    // Encoded on the saver's thread; a full queue drops this view, and a later stop takes another.
+    std::ignore = saver_worker_->post([this, room_id = room->id, view] {
+        auto jpeg = std::make_shared<std::vector<std::uint8_t>>();
+        cv::imencode(".jpg", view, *jpeg, { cv::IMWRITE_JPEG_QUALITY, 85 });
+        postCompletion([this, room_id, jpeg] { keepRoomView(room_id, std::move(*jpeg)); });
+    });
 }
 
 }  // namespace canopy

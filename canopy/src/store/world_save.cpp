@@ -8,6 +8,7 @@
 #include <charconv>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 
 #include "canopy/objects/object_search.hpp"
@@ -75,7 +76,7 @@ std::string writeAtomically(
 
 }  // namespace
 
-std::string saveWorld(const std::string& directory, const WorldSnapshot& snapshot)
+std::string saveWorld(const std::string& directory, const SavedWorld& world)
 {
     std::error_code error;
     std::filesystem::create_directories(directory, error);
@@ -89,17 +90,21 @@ std::string saveWorld(const std::string& directory, const WorldSnapshot& snapsho
     yaml << YAML::BeginMap;
     yaml << YAML::Key << "version" << YAML::Value << kVersion;
     yaml << YAML::Key << "grid" << YAML::Value << YAML::Flow << YAML::BeginMap;
-    yaml << YAML::Key << "resolution" << YAML::Value << snapshot.geometry.resolution;
-    yaml << YAML::Key << "origin_x" << YAML::Value << snapshot.geometry.origin_x;
-    yaml << YAML::Key << "origin_y" << YAML::Value << snapshot.geometry.origin_y;
-    yaml << YAML::Key << "width" << YAML::Value << snapshot.geometry.width;
-    yaml << YAML::Key << "height" << YAML::Value << snapshot.geometry.height;
+    yaml << YAML::Key << "resolution" << YAML::Value << world.geometry.resolution;
+    yaml << YAML::Key << "origin_x" << YAML::Value << world.geometry.origin_x;
+    yaml << YAML::Key << "origin_y" << YAML::Value << world.geometry.origin_y;
+    yaml << YAML::Key << "width" << YAML::Value << world.geometry.width;
+    yaml << YAML::Key << "height" << YAML::Value << world.geometry.height;
     yaml << YAML::EndMap;
-    yaml << YAML::Key << "next_room" << YAML::Value << snapshot.next_room;
-    yaml << YAML::Key << "next_object" << YAML::Value << snapshot.next_object;
-    yaml << YAML::Key << "voxel" << YAML::Value << snapshot.voxel;
+    yaml << YAML::Key << "next_room" << YAML::Value << world.next_room;
+    yaml << YAML::Key << "next_object" << YAML::Value << world.next_object;
+    yaml << YAML::Key << "voxel" << YAML::Value << world.voxel;
+    yaml << YAML::Key << "saved" << YAML::Value << YAML::Flow << YAML::BeginMap;
+    yaml << YAML::Key << "stamp" << YAML::Value << world.saved_stamp_s;
+    yaml << YAML::Key << "wall" << YAML::Value << world.saved_wall_s;
+    yaml << YAML::EndMap;
     yaml << YAML::Key << "rooms" << YAML::Value << YAML::BeginSeq;
-    for (const RoomRecord& room : snapshot.rooms)
+    for (const RoomRecord& room : world.rooms)
     {
         yaml << YAML::Flow << YAML::BeginMap;
         yaml << YAML::Key << "id" << YAML::Value << YAML::DoubleQuoted << room.id;
@@ -121,7 +126,7 @@ std::string saveWorld(const std::string& directory, const WorldSnapshot& snapsho
     }
     yaml << YAML::EndSeq;
     yaml << YAML::Key << "objects" << YAML::Value << YAML::BeginSeq;
-    for (const MappedObject& object : snapshot.objects)
+    for (const MappedObject& object : world.objects)
     {
         yaml << YAML::BeginMap;
         yaml << YAML::Key << "id" << YAML::Value << object.id;
@@ -142,8 +147,14 @@ std::string saveWorld(const std::string& directory, const WorldSnapshot& snapsho
         yaml << YAML::Key << "observations" << YAML::Value << object.observations;
         yaml << YAML::Key << "first_seen" << YAML::Value << object.first_seen;
         yaml << YAML::Key << "last_seen" << YAML::Value << object.last_seen;
-        yaml << YAML::Key << "misses" << YAML::Value << object.misses;
+        const ExistenceBelief::State belief = object.existence.state();
+        yaml << YAML::Key << "existence" << YAML::Value << YAML::Flow << YAML::BeginMap << YAML::Key
+             << "probability" << YAML::Value << belief.probability << YAML::Key << "updated"
+             << YAML::Value << belief.updated << YAML::Key << "last_detected" << YAML::Value
+             << belief.last_detected << YAML::Key << "last_absent" << YAML::Value
+             << belief.last_absent << YAML::EndMap;
         yaml << YAML::Key << "top_seen" << YAML::Value << object.top_seen;
+        yaml << YAML::Key << "still_seen" << YAML::Value << object.still_seen;
         yaml << YAML::Key << "state" << YAML::Value << stateName(object.state);
         yaml << YAML::Key << "best_view_score" << YAML::Value << object.best_view_score;
         yaml << YAML::Key << "operator_label" << YAML::Value << YAML::DoubleQuoted
@@ -156,7 +167,7 @@ std::string saveWorld(const std::string& directory, const WorldSnapshot& snapsho
     }
     yaml << YAML::EndSeq;
     yaml << YAML::Key << "events" << YAML::Value << YAML::BeginSeq;
-    for (const ObjectEvent& event : snapshot.events)
+    for (const ObjectEvent& event : world.events)
     {
         yaml << YAML::Flow << YAML::BeginMap;
         yaml << YAML::Key << "t" << YAML::Value << event.stamp;
@@ -173,6 +184,11 @@ std::string saveWorld(const std::string& directory, const WorldSnapshot& snapsho
         {
             yaml << YAML::Key << "detail" << YAML::Value << YAML::DoubleQuoted << event.detail;
         }
+        if (event.from)
+        {
+            yaml << YAML::Key << "from" << YAML::Value << YAML::BeginSeq << event.from->x()
+                 << event.from->y() << YAML::EndSeq;
+        }
         yaml << YAML::EndMap;
     }
     yaml << YAML::EndSeq;
@@ -181,8 +197,8 @@ std::string saveWorld(const std::string& directory, const WorldSnapshot& snapsho
     std::ostringstream objects(std::ios::binary);
     put(objects, kMagic);
     put(objects, kVersion);
-    put(objects, static_cast<std::uint32_t>(snapshot.objects.size()));
-    for (const MappedObject& object : snapshot.objects)
+    put(objects, static_cast<std::uint32_t>(world.objects.size()));
+    for (const MappedObject& object : world.objects)
     {
         put(objects, static_cast<std::int32_t>(object.id));
         put(objects, static_cast<std::uint32_t>(object.voxels.size()));
@@ -198,26 +214,33 @@ std::string saveWorld(const std::string& directory, const WorldSnapshot& snapsho
     std::ostringstream coverage(std::ios::binary);
     put(coverage, kMagic);
     put(coverage, kCoverageVersion);
-    put(coverage, static_cast<std::uint32_t>(snapshot.cells.size()));
-    for (const auto* layer : { &snapshot.cells,
-                               &snapshot.plan,
-                               &snapshot.quality,
-                               &snapshot.surface_quality,
-                               &snapshot.flags })
+    put(coverage, static_cast<std::uint32_t>(world.cells.size()));
+    for (const auto* layer :
+         { &world.cells, &world.plan, &world.quality, &world.surface_quality, &world.flags })
     {
-        if (layer->size() != snapshot.cells.size())
+        if (layer->size() != world.cells.size())
         {
             return "coverage layers differ in size";
         }
         putLayer(coverage, *layer);
     }
-    for (const auto* layer : { &snapshot.structure_hits, &snapshot.band_clear })
+    for (const auto* layer : { &world.structure_hits, &world.band_clear })
     {
-        if (layer->size() != snapshot.cells.size())
+        if (layer->size() != world.cells.size())
         {
             return "coverage layers differ in size";
         }
         putLayer(coverage, *layer);
+    }
+    put(coverage, world.seen_origin_s);
+    const std::vector<float> never(world.cells.size(), -std::numeric_limits<float>::infinity());
+    for (const auto* layer : { &world.seen_at, &world.surface_seen_at })
+    {
+        if (!layer->empty() && layer->size() != world.cells.size())
+        {
+            return "coverage layers differ in size";
+        }
+        putLayer(coverage, layer->empty() ? never : *layer);
     }
 
     // world.yaml last: it names the objects, so a save cut short leaves the old names over new

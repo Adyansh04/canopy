@@ -4,6 +4,9 @@
  */
 
 #include <algorithm>
+#include <format>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include "canopy/node/detail/node_support.hpp"
@@ -35,7 +38,28 @@ nav_msgs::msg::OccupancyGrid WorldModelNode::gridMessage(const cv::Mat& cells) c
     return grid;
 }
 
-canopy_msgs::msg::WorldObject WorldModelNode::toMessage(const MappedObject& object) const
+namespace
+{
+
+/// A published object as a vision_msgs box: its id, label and belief.
+vision_msgs::msg::Detection3D detectionOf(const canopy_msgs::msg::WorldObject& object)
+{
+    vision_msgs::msg::Detection3D box;
+    box.id          = object.id;
+    box.bbox.center = object.pose;
+    box.bbox.size   = object.size;
+    vision_msgs::msg::ObjectHypothesisWithPose hypothesis;
+    hypothesis.hypothesis.class_id = object.label;
+    hypothesis.hypothesis.score    = object.existence;
+    hypothesis.pose.pose           = object.pose;
+    box.results.push_back(std::move(hypothesis));
+    return box;
+}
+
+}  // namespace
+
+canopy_msgs::msg::WorldObject
+WorldModelNode::toMessage(const WorldSnapshot& world, const MappedObject& object, double now_s) const
 {
     canopy_msgs::msg::WorldObject out;
     out.id         = objectId(object.id);
@@ -43,22 +67,69 @@ canopy_msgs::msg::WorldObject WorldModelNode::toMessage(const MappedObject& obje
     out.name       = object.name;
     out.caption    = object.caption;
     out.confidence = object.confidence();
-    if (const Room* room =
-            rooms_.byLabel(rooms_.labelAt(object.box_centre.x(), object.box_centre.y())))
+    if (const Room* room = world.roomAt(object.box_centre.x(), object.box_centre.y()))
     {
         out.room_id = room->id;
     }
     out.support_id      = object.support > 0 ? objectId(object.support) : std::string{};
-    const Footprint box = footprintOf(object);
+    const Footprint box = world.footprintOf(object);
     out.pose = poseOf(box.centre.x(), box.centre.y(), 0.5 * (object.z_min + object.z_max), box.yaw);
     out.size.x       = box.size.x();
     out.size.y       = box.size.y();
     out.size.z       = object.height();
     out.observations = static_cast<std::uint32_t>(object.observations);
-    out.first_seen   = rclcpp::Time(static_cast<std::int64_t>(object.first_seen * 1e9));
-    out.last_seen    = rclcpp::Time(static_cast<std::int64_t>(object.last_seen * 1e9));
+    out.first_seen   = detail::stampOf(object.first_seen);
+    out.last_seen    = detail::stampOf(object.last_seen);
     out.state        = static_cast<std::uint8_t>(object.state);
+    out.existence    = static_cast<float>(object.existence.probability(now_s));
+    out.robot        = robotOfSource(object.seen_by);
+    for (std::size_t source = 0; source < source_names_.size() && source < 32; ++source)
+    {
+        if ((object.sources & (1U << source)) != 0U)
+        {
+            out.sources.push_back(source_names_[source]);
+        }
+    }
     return out;
+}
+
+void WorldModelNode::publishTiming()
+{
+    diagnostic_msgs::msg::DiagnosticArray array;
+    array.header.stamp = now();
+    const auto ms      = [](double seconds) { return std::format("{:.3f}", seconds * 1e3); };
+    const auto entry   = [](std::string key, std::string value) {
+        diagnostic_msgs::msg::KeyValue pair;
+        pair.key   = std::move(key);
+        pair.value = std::move(value);
+        return pair;
+    };
+    const auto report = [&](std::string_view path, LatencyHistogram& histogram) {
+        diagnostic_msgs::msg::DiagnosticStatus status;
+        status.level       = diagnostic_msgs::msg::DiagnosticStatus::OK;
+        status.name        = std::format("canopy: {}", path);
+        status.hardware_id = "canopy";
+        status.message     = std::format(
+            "p50 {} ms, p99 {} ms, {} runs",
+            ms(histogram.quantile(0.5)),
+            ms(histogram.quantile(0.99)),
+            histogram.count());
+        status.values = { entry("count", std::to_string(histogram.count())),
+                          entry("mean_ms", ms(histogram.mean())),
+                          entry("p50_ms", ms(histogram.quantile(0.5))),
+                          entry("p90_ms", ms(histogram.quantile(0.9))),
+                          entry("p99_ms", ms(histogram.quantile(0.99))),
+                          entry("max_ms", ms(histogram.max())) };
+        array.status.push_back(std::move(status));
+        histogram.reset();
+    };
+    report("depth", depth_timing_.since_publish);
+    report("masks", mask_timing_.since_publish);
+    report("cloud", cloud_timing_.since_publish);
+    report("observations", observation_timing_.since_publish);
+    report("state", state_timing_.since_publish);
+    report("plan", plan_timing_.since_publish);
+    timing_pub_->publish(array);
 }
 
 void WorldModelNode::publishState()
@@ -79,8 +150,10 @@ void WorldModelNode::publishState()
     typeRooms();
     // The map's outline under each floor object, its sides then set by what they face.
     const cv::Mat plan = structureReady() ? floorPlan() : cv::Mat();
-    fitted_ = fitToMap(objects_.objects(), furnitureCells(plan), geometry_, map_fit_params_, plan);
-    settleSides(fitted_, plan, walls_.walls(0), geometry_, map_fit_params_);
+    FittedBoxes   fitted =
+        fitToMap(objects_.objects(), furnitureCells(plan), geometry_, map_fit_params_, plan);
+    settleSides(fitted, plan, walls_.walls(0), geometry_, map_fit_params_);
+    fitted_ = std::make_shared<const FittedBoxes>(std::move(fitted));
 
     const auto                       stamp = now();
     const std::vector<CoverageTally> tallies =
@@ -144,16 +217,23 @@ void WorldModelNode::publishState()
     }
     rooms_pub_->publish(rooms);
 
+    // The list queries answer from, with the boxes just fitted.
+    publishSnapshot();
+    const auto                         snapshot = world();
     canopy_msgs::msg::WorldObjectArray objects;
     objects.header = rooms.header;
-    for (const MappedObject& object : objects_.objects())
+    vision_msgs::msg::Detection3DArray boxes;
+    boxes.header = rooms.header;
+    for (const auto& object : snapshot->objects)
     {
-        if (shown(object))
+        if (snapshot->shown(*object))
         {
-            objects.objects.push_back(toMessage(object));
+            objects.objects.push_back(toMessage(*snapshot, *object, stamp.seconds()));
+            boxes.detections.push_back(detectionOf(objects.objects.back()));
         }
     }
     objects_pub_->publish(objects);
+    detections_pub_->publish(boxes);
 
     nav_msgs::msg::OccupancyGrid coverage;
     coverage.header                    = rooms.header;

@@ -52,6 +52,27 @@ TEST(TravelField, StandsNearestTheMiddleAStepBackFromIt)
     EXPECT_FALSE(field.standable(0.1, 0.1, 0.5));
 }
 
+TEST(TravelField, FindsARoomsMostOpenSpotOnlyWhereItCanWalk)
+{
+    // One 4 x 4 m room labelled 1 with a pillar in its middle, and a sealed room labelled 2.
+    cv::Mat            cells(cellsOf(4.0), cellsOf(8.0), CV_8UC1, cv::Scalar(kFree));
+    const GridGeometry geometry{ kResolution, 0.0, 0.0, cells.cols, cells.rows };
+    cv::rectangle(cells, cv::Rect(0, 0, cells.cols, cells.rows), cv::Scalar(kOccupied), 2);
+    cells.colRange(cellsOf(4.0), cellsOf(4.1)).setTo(kOccupied);
+    cells(cv::Rect(cellsOf(1.8), cellsOf(1.8), cellsOf(0.4), cellsOf(0.4))).setTo(kOccupied);
+    cv::Mat labels(cells.size(), CV_32S, cv::Scalar(1));
+    labels.colRange(cellsOf(4.0), cells.cols).setTo(2);
+    TravelField field;
+    field.compute(cells, geometry, 0.3, 1.0, 1.0);
+
+    const auto spot = field.mostOpenSpot(labels, 1);
+    ASSERT_TRUE(spot.has_value());
+    // On a diagonal, as far from the walls as from the pillar's corner: t = sqrt(2) (1.8 - t).
+    EXPECT_NEAR(spot->clearance_m, 1.05, 0.1);
+    EXPECT_FALSE(field.mostOpenSpot(labels, 2).has_value());  // Walled off.
+    EXPECT_FALSE(field.mostOpenSpot(labels, 3).has_value());  // No such room.
+}
+
 TEST(TravelField, KeepsOutOfADoorwayNav2WouldNotPlanThrough)
 {
     // The left room's door, 1.2 m, narrowed to 0.9 m: twice the robot radius.

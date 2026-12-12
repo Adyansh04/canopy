@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<!--
+  Explores a building into canopy's world model with its default strategy (room_by_room unless
+  configured otherwise), then tidies and saves the world. Needs Nav2, canopy and a detector.
+-->
+<root BTCPP_format="4" main_tree_to_execute="Explore">
+  <include path="visit_viewpoints.xml"/>
+  <BehaviorTree ID="Explore">
+    <Sequence name="explore_then_save">
+      <SubTree ID="VisitViewpoints" _autoremap="true" name="explore_the_building" strategy="" target=""
+               dwell_s="2.0" found="{found}"/>
+      <!-- What canopy can tell is not an object goes before anyone checks the map by hand; the
+           save must not wait on it. -->
+      <ForceSuccess name="tidy_even_if_it_fails">
+        <CleanUpWorld name="clean_up_the_world"/>
+      </ForceSuccess>
+      <SaveWorld name="save_the_world"/>
+    </Sequence>
+  </BehaviorTree>
+</root>

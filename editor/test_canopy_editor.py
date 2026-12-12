@@ -54,13 +54,13 @@ class MirrorsCanopyTest(unittest.TestCase):
 
     def test_the_voxel_keys_are_object_maps(self):
         offset = canopy_constant(
-            "include/canopy/objects/detail/object_support.hpp",
-            r"kKeyOffset\s*=\s*std::int64_t\{ 1 \} << (\d+);",
+            "include/canopy/observations/voxel_keys.hpp",
+            r"kVoxelKeyOffset\s*=\s*std::int64_t\{ 1 \} << (\d+);",
         )
         self.assertEqual(geometry.KEY_OFFSET, 1 << int(offset))
         bits = canopy_constant(
-            "include/canopy/objects/detail/object_support.hpp",
-            r"kKeyMask\s*=\s*\(std::uint64_t\{ 1 \} << (\d+)\)",
+            "include/canopy/observations/voxel_keys.hpp",
+            r"kVoxelKeyMask\s*=\s*\(std::uint64_t\{ 1 \} << (\d+)\)",
         )
         self.assertEqual(geometry.KEY_BITS, int(bits))
         trim = canopy_constant(

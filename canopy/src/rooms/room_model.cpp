@@ -38,6 +38,7 @@ std::string roomAlias(int number)
 void RoomModel::resegment(
     const cv::Mat& walls_only, const GridGeometry& geometry, const RoomSegmentationParams& params)
 {
+    ++version_;
     Segmentation segmentation = segmentRooms(walls_only, geometry, params);
 
     const int              previous_count = static_cast<int>(rooms_.size());
@@ -74,6 +75,7 @@ void RoomModel::resegment(
 
 void RoomModel::resample(const GridGeometry& geometry)
 {
+    ++version_;
     if (!labels_.empty() && !(geometry == geometry_))
     {
         labels_ = resampleLabels(labels_, geometry_, geometry);
@@ -81,10 +83,15 @@ void RoomModel::resample(const GridGeometry& geometry)
     geometry_ = geometry;
 }
 
-void RoomModel::reserveIds(int next_room) { next_room_ = std::max(next_room_, next_room); }
+void RoomModel::reserveIds(int next_room)
+{
+    ++version_;
+    next_room_ = std::max(next_room_, next_room);
+}
 
 void RoomModel::applyRecords(const std::vector<RoomRecord>& records)
 {
+    ++version_;
     for (const RoomRecord& record : records)
     {
         const int label = labelAt(record.x, record.y);
@@ -130,6 +137,7 @@ std::vector<RoomRecord> RoomModel::records() const
 
 bool RoomModel::typeFromObjects(const ObjectMap& objects, const RoomTypeTable& table, double settled)
 {
+    ++version_;
     if (table.types.empty())
     {
         return false;
@@ -166,6 +174,7 @@ bool RoomModel::typeFromObjects(const ObjectMap& objects, const RoomTypeTable& t
 
 bool RoomModel::takeDescription(std::string_view id, std::string_view type, double confidence)
 {
+    ++version_;
     // "other" is the describer finding none of the types fit: no answer to keep.
     if (type.empty() || type == "other")
     {

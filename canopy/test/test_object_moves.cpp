@@ -1,0 +1,295 @@
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+#include <vector>
+
+#include "object_scene.hpp"
+
+namespace canopy
+{
+namespace
+{
+
+/// A camera pitched for a long view: two places 2 m apart, 3 m ahead, in one frame.
+Camera longView()
+{
+    Camera camera;
+    camera.pitch = 0.3;
+    return camera;
+}
+
+const Box kHere{ "table", { 0.2, 1.0, 0.0 }, { 1.0, 1.6, 0.75 } };
+const Box kThere{ "table", { 2.2, 1.0, 0.0 }, { 3.0, 1.6, 0.75 } };
+
+std::vector<ObjectEvent::Kind> kindsOf(const ObjectMap& map, int id)
+{
+    std::vector<ObjectEvent::Kind> kinds;
+    for (const ObjectEvent& event : map.events())
+    {
+        if (event.id == id)
+        {
+            kinds.push_back(event.kind);
+        }
+    }
+    return kinds;
+}
+
+TEST(ObjectMoves, ATableMoved2mKeepsItsIdAndTakesItsNewPlace)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, pose, { kHere }, { kHere }, stamp));
+    }
+    const MappedObject* table = byLabel(map, "table");
+    ASSERT_NE(table, nullptr);
+    ASSERT_TRUE(map.confirmed(*table));
+    const int id = table->id;
+
+    // Moved: its old place is seen through, and it is found 2 m away.
+    for (const double stamp : { 3.0, 4.0, 5.0 })
+    {
+        fuse(map, render(camera, pose, { kThere }, { kThere }, stamp));
+    }
+    ASSERT_EQ(countActive(map), 1);
+    const MappedObject* moved = byLabel(map, "table");
+    ASSERT_NE(moved, nullptr);
+    EXPECT_EQ(moved->id, id);
+    EXPECT_NEAR(moved->box_centre.x(), 2.6, 0.15);
+    using K = ObjectEvent::Kind;
+    EXPECT_THAT(kindsOf(map, id), ::testing::ElementsAre(K::kAppeared, K::kMoved));
+    const auto move = std::ranges::find_if(map.events(), [](const ObjectEvent& event) {
+        return event.kind == ObjectEvent::Kind::kMoved;
+    });
+    ASSERT_NE(move, map.events().end());
+    ASSERT_TRUE(move->from.has_value());
+    EXPECT_NEAR(move->from->x(), 0.6, 0.15);
+}
+
+TEST(ObjectMoves, AMoveIsReportedWhenTheHistoryIsFull)
+{
+    const Camera    camera = longView();
+    const auto      pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMapParams params;
+    params.max_events = 1;  // Full from the first event on: each new one drops an old one.
+    ObjectMap map(params);
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, pose, { kHere }, { kHere }, stamp));
+    }
+    ASSERT_EQ(map.events().size(), 1U);
+
+    std::vector<ObjectEvent::Kind> reported;
+    for (const double stamp : { 3.0, 4.0, 5.0 })
+    {
+        for (const ObjectEvent& event :
+             fuse(map, render(camera, pose, { kThere }, { kThere }, stamp)).events)
+        {
+            reported.push_back(event.kind);
+        }
+    }
+    EXPECT_THAT(reported, ::testing::Contains(ObjectEvent::Kind::kMoved));
+}
+
+TEST(ObjectMoves, ATableSeenAtItsNewPlaceFirstKeepsItsIdOnceTheOldIsSeenEmpty)
+{
+    const Camera camera = longView();
+    // Two cameras: one sees only the old place, one only the new.
+    const auto here  = camera.pose(-0.4, -1.5, std::numbers::pi / 2.0);
+    const auto there = camera.pose(3.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap  map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, here, { kHere }, { kHere }, stamp));
+    }
+    const int id = byLabel(map, "table")->id;
+    // Found at its new place before the old place is looked at again: two tables until then.
+    for (const double stamp : { 3.0, 4.0 })
+    {
+        fuse(map, render(camera, there, { kThere }, { kThere }, stamp));
+    }
+    ASSERT_EQ(countActive(map), 2);
+    for (const double stamp : { 5.0, 6.0, 7.0 })
+    {
+        fuse(map, render(camera, here, { kThere }, {}, stamp));
+    }
+    EXPECT_EQ(countActive(map), 1);
+    const MappedObject* table = std::as_const(map).find(id);
+    ASSERT_NE(table, nullptr);
+    EXPECT_EQ(table->state, ObjectState::kActive);
+    EXPECT_NEAR(table->box_centre.x(), 2.6, 0.15);
+    using K = ObjectEvent::Kind;
+    EXPECT_THAT(kindsOf(map, id), ::testing::Contains(K::kMoved));
+}
+
+TEST(ObjectMoves, ATableMovedWhileTheRobotWasAwayKeepsItsIdHoursLater)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, pose, { kHere }, { kHere }, stamp));
+    }
+    const int id = byLabel(map, "table")->id;
+
+    // A resumed world, three relink windows later: the old place empty, the table 2 m away.
+    const double back = 3.0 * ObjectMapParams{}.relink_s;
+    for (const double stamp : { back, back + 1.0, back + 2.0 })
+    {
+        fuse(map, render(camera, pose, { kThere }, { kThere }, stamp));
+    }
+    ASSERT_EQ(countActive(map), 1);
+    const MappedObject* moved = byLabel(map, "table");
+    ASSERT_NE(moved, nullptr);
+    EXPECT_EQ(moved->id, id);
+    EXPECT_THAT(kindsOf(map, id), ::testing::Contains(ObjectEvent::Kind::kMoved));
+}
+
+TEST(ObjectMoves, ATableFoundLongAfterItsKinWentMissingIsAnotherTable)
+{
+    const Camera camera = longView();
+    const auto   here   = camera.pose(-0.4, -1.5, std::numbers::pi / 2.0);
+    const auto   there  = camera.pose(3.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, here, { kHere }, { kHere }, stamp));
+    }
+    const int id = byLabel(map, "table")->id;
+    for (const double stamp : { 3.0, 4.0, 5.0 })
+    {
+        fuse(map, render(camera, here, {}, {}, stamp));
+    }
+
+    // Two relink windows after its place was found empty, a table turns up somewhere else.
+    const double later = 5.0 + 2.0 * ObjectMapParams{}.relink_s;
+    for (const double stamp : { later, later + 1.0, later + 2.0 })
+    {
+        fuse(map, render(camera, there, { kThere }, { kThere }, stamp));
+    }
+    const auto found = std::ranges::find_if(map.objects(), [](const MappedObject& object) {
+        return object.label() == "table" && object.state == ObjectState::kActive &&
+               std::abs(object.box_centre.x() - 2.6) < 0.3;
+    });
+    ASSERT_NE(found, map.objects().end());
+    EXPECT_NE(found->id, id);
+    EXPECT_THAT(kindsOf(map, id), ::testing::Not(::testing::Contains(ObjectEvent::Kind::kMoved)));
+}
+
+TEST(ObjectMoves, ASecondTableBesideOneStillThereMakesTwo)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, pose, { kHere }, { kHere }, stamp));
+    }
+    // The first table stays, seen and detected; a second one comes into view.
+    for (const double stamp : { 3.0, 4.0, 5.0 })
+    {
+        fuse(map, render(camera, pose, { kHere, kThere }, { kHere, kThere }, stamp));
+    }
+    EXPECT_EQ(countActive(map), 2);
+}
+
+TEST(ObjectMoves, AnObjectGoneForGoodFallsBelowRemoveBelow)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, pose, { kHere }, { kHere }, stamp));
+    }
+    const int id = byLabel(map, "table")->id;
+    for (int step = 0; step < 12; ++step)
+    {
+        fuse(map, render(camera, pose, {}, {}, 3.0 + step));
+    }
+    const MappedObject* gone = std::as_const(map).find(id);
+    ASSERT_NE(gone, nullptr);
+    EXPECT_EQ(gone->state, ObjectState::kRemoved);
+    EXPECT_LT(gone->existence.probability(15.0), map.params().existence.remove_below);
+}
+
+TEST(ObjectMoves, AnObjectSeenOnlyWhileMovingStaysACandidate)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0, 3.0 })
+    {
+        fuse(map, render(camera, pose, { kHere }, { kHere }, stamp), FrameMotion::kMoving);
+    }
+    const MappedObject* table = byLabel(map, "table");
+    ASSERT_NE(table, nullptr);
+    EXPECT_FALSE(map.confirmed(*table));
+    EXPECT_EQ(table->best_view_score, 0.0);  // No crop from a blurred frame.
+    fuse(map, render(camera, pose, { kHere }, { kHere }, 4.0));
+    table = byLabel(map, "table");
+    ASSERT_NE(table, nullptr);
+    EXPECT_TRUE(map.confirmed(*table));
+    EXPECT_GT(table->best_view_score, 0.0);
+}
+
+TEST(ObjectMoves, ACandidateSeenOnlyWhileMovingIsDroppedAtConfirmS)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0, 3.0 })
+    {
+        fuse(map, render(camera, pose, { kHere }, { kHere }, stamp), FrameMotion::kMoving);
+    }
+    const double window = ObjectMapParams{}.confirm_s;
+    EXPECT_EQ(map.pruneUnconfirmed(window - 10.0), 0);  // A still look may yet confirm it.
+    EXPECT_EQ(map.pruneUnconfirmed(window + 10.0), 1);
+    EXPECT_EQ(byLabel(map, "table"), nullptr);
+}
+
+TEST(ObjectMoves, AGlimpseSeenOnceWhileMovingWaitsForASecondSighting)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    fuse(map, render(camera, pose, { kHere }, { kHere }, 1.0), FrameMotion::kMoving);
+    ASSERT_NE(byLabel(map, "table"), nullptr);
+    EXPECT_TRUE(map.glimpses().empty());
+    // A second sighting agrees: now it is worth a look.
+    fuse(map, render(camera, pose, { kHere }, { kHere }, 2.0), FrameMotion::kMoving);
+    ASSERT_EQ(map.glimpses().size(), 1U);
+    EXPECT_EQ(map.glimpses().front()->label(), "table");
+}
+
+TEST(ObjectMoves, AMovingViewShowsAbsenceButKeepsTheVoxels)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, pose, { kHere }, { kHere }, stamp));
+    }
+    const MappedObject* table = byLabel(map, "table");
+    ASSERT_NE(table, nullptr);
+    const int         id     = table->id;
+    const std::size_t voxels = table->voxels.size();
+    const double      before = table->existence.probability(3.0);
+    // A confirmed object is not reshaped by a moving frame either.
+    fuse(map, render(camera, pose, { kThere }, { kThere }, 3.0), FrameMotion::kMoving);
+    const MappedObject* after = std::as_const(map).find(id);
+    ASSERT_NE(after, nullptr);
+    EXPECT_LT(after->existence.probability(3.0), before);
+    EXPECT_EQ(after->voxels.size(), voxels);
+    EXPECT_NEAR(after->box_centre.x(), 0.6, 0.15);
+}
+
+}  // namespace
+}  // namespace canopy

@@ -1,20 +1,51 @@
 /**
  * @file viewpoints.cpp
- * @brief The exploration services: the next viewpoint, its report, and second looks at glimpses.
+ * @brief The exploration services: the next viewpoint, planned on the planner's thread, its
+ *        report, and second looks at glimpses.
  */
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <format>
+#include <memory>
 #include <numbers>
+#include <string>
+#include <tuple>
 #include <utility>
 
 #include "canopy/node/detail/node_support.hpp"
+#include "canopy/node/detail/tracing.hpp"
 #include "canopy/node/world_model_node.hpp"
+#include "canopy/objects/object_search.hpp"
 
 namespace canopy
 {
+namespace
+{
+
+/// The name next_viewpoint answers @p kind with.
+std::string kindName(ViewpointKind kind)
+{
+    using Response = canopy_msgs::srv::NextViewpoint::Response;
+    switch (kind)
+    {
+        case ViewpointKind::kFrontier:
+            return Response::KIND_FRONTIER;
+        case ViewpointKind::kCoverage:
+            return Response::KIND_COVERAGE;
+        case ViewpointKind::kLookAround:
+            return Response::KIND_LOOK_AROUND;
+        case ViewpointKind::kVerify:
+            return Response::KIND_VERIFY;
+        case ViewpointKind::kReverify:
+            return Response::KIND_REVERIFY;
+    }
+    return Response::KIND_COVERAGE;
+}
+
+}  // namespace
 
 using detail::poseOf;
 
@@ -29,126 +60,303 @@ void WorldModelNode::endSecondLook()
 
 bool WorldModelNode::atSecondLook(double stamp) const
 {
-    const auto base = mapFrom(base_frame_, rclcpp::Time(static_cast<std::int64_t>(stamp * 1e9)));
+    const auto base = mapFrom(
+        robots_[second_look_robot_].base_frame,
+        rclcpp::Time(static_cast<std::int64_t>(stamp * 1e9)));
     return second_look_spot_ && base &&
            (base->translation().head<2>() - *second_look_spot_).norm() <=
                second_look_limits_.same_spot_m;
 }
 
 void WorldModelNode::onNextViewpoint(
-    const canopy_msgs::srv::NextViewpoint::Request::SharedPtr&  request,
-    const canopy_msgs::srv::NextViewpoint::Response::SharedPtr& response)
+    const std::shared_ptr<rmw_request_id_t>&                   header,
+    const canopy_msgs::srv::NextViewpoint::Request::SharedPtr& request)
 {
-    using Response   = canopy_msgs::srv::NextViewpoint::Response;
-    const auto robot = robotPose();
+    using Response           = canopy_msgs::srv::NextViewpoint::Response;
+    const std::string& asked = request->strategy.empty() ? default_strategy_ : request->strategy;
+    trace::planRequested(asked.c_str());
+    const auto refuse = [&](std::uint8_t status, std::string message) {
+        Response response;
+        response.status  = status;
+        response.message = std::move(message);
+        next_viewpoint_srv_->send_response(*header, response);
+        trace::planReplied(0, status);
+    };
+    if (!active())
+    {
+        refuse(Response::STATUS_UNAVAILABLE, "next_viewpoint: canopy is not active");
+        return;
+    }
+    const auto asker = robotNamed(request->robot);
+    if (!asker)
+    {
+        std::string known;
+        for (const RobotFeed& feed : robots_)
+        {
+            known += (known.empty() ? "" : ", ") + feed.id;
+        }
+        refuse(
+            Response::STATUS_REFUSED,
+            std::format("no robot '{}'; known: {}", request->robot, known));
+        return;
+    }
+    const auto robot = robotPose(*asker);
     if (cells_.empty() || !robot)
     {
-        response->status  = Response::STATUS_UNAVAILABLE;
-        response->message = cells_.empty() ? "no map yet" : "no robot pose on TF yet";
+        refuse(
+            Response::STATUS_UNAVAILABLE,
+            cells_.empty() ? "no map yet" : "no robot pose on TF yet");
         return;
     }
     if (map_changed_)
     {
         resegment();
     }
-    const bool frontier = request->mode == canopy_msgs::srv::NextViewpoint::Request::MODE_FRONTIER;
+    auto&      strategies = strategies_[*asker];
+    const auto found      = strategies.find(asked);
+    if (found == strategies.end())
+    {
+        std::string known;
+        for (const auto& [name, unused] : strategies)
+        {
+            known += (known.empty() ? "" : ", ") + name;
+        }
+        refuse(Response::STATUS_REFUSED, std::format("no strategy '{}'; known: {}", asked, known));
+        return;
+    }
+    ExplorationStrategy& strategy = *found->second;
+    const StrategyNeeds  needs    = strategy.needs();
+    if (needs.target && request->target.empty())
+    {
+        refuse(Response::STATUS_REFUSED, std::format("{} needs a target", asked));
+        return;
+    }
     // The camera pass predicts what each camera will see, so it waits for their real mounts.
-    if (!frontier && std::ranges::none_of(cameras_, [](const CameraFeed& camera) {
+    if (needs.cameras && std::ranges::none_of(cameras_, [](const CameraFeed& camera) {
             return camera.model.has_value();
         }))
     {
-        response->status  = Response::STATUS_UNAVAILABLE;
-        response->message = "no camera mount on TF yet";
+        refuse(Response::STATUS_UNAVAILABLE, "no camera mount on TF yet");
         return;
     }
-    const auto               started = std::chrono::steady_clock::now();
-    std::optional<Viewpoint> look    = frontier ? std::nullopt : secondLook(*robot);
-    if (!look)
+    // The plan reads the world as it is now, journals replayed here included.
+    publishSnapshot();
+    PlanJob job{ .strategy         = &strategy,
+                 .asker            = *asker,
+                 .robot            = *robot,
+                 .world            = world(),
+                 .second_look      = std::nullopt,
+                 .floor_known      = {},
+                 .target           = request->target,
+                 .room_id          = request->room_id,
+                 .now_s            = now().seconds(),
+                 .map_changed_s    = last_map_change_.seconds(),
+                 .journals_applied = journals_applied_,
+                 .started          = std::chrono::steady_clock::now() };
+    if (needs.second_looks)
     {
-        endSecondLook();
-    }
-    Plan plan = look     ? Plan{ PlanStatus::kViewpoint, std::move(*look), {} } :
-                frontier ? planner_.nextFrontier(plan_cells_, geometry_, *robot) :
-                           planner_.nextCoverage(coverage_, rooms_.labels(), *robot, plan_cells_);
-    // The frontier pass leaves corners of the map too small to walk to, behind a wardrobe or in a
-    // notch of a room, and the camera pass maps most of them on its way: the rest get a look.
-    if (!frontier && plan.status == PlanStatus::kDone)
-    {
-        Plan pocket =
-            planner_.nextPocketLook(plan_cells_, floorPlan() != kUnknown, geometry_, *robot);
-        if (pocket.status == PlanStatus::kViewpoint)
+        job.second_look = secondLookSpot(*robot);
+        if (!job.second_look)
         {
-            RCLCPP_INFO(
-                get_logger(),
-                "looking into a pocket of unknown from (%.2f, %.2f), %.0f cells of its edge "
-                "unknown; %s",
-                pocket.viewpoint.x,
-                pocket.viewpoint.y,
-                pocket.viewpoint.gain,
-                pocket.reason.c_str());
-            plan = std::move(pocket);
-        }
-        else if (pocket.status == PlanStatus::kDone)
-        {
-            plan.reason += "; " + pocket.reason;
+            endSecondLook();
         }
     }
-    const double took_ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    if (needs.cameras)
+    {
+        job.floor_known = floorPlan() != kUnknown;
+    }
+    const bool queued = planner_worker_->post([this, header, job = std::move(job)]() mutable {
+        auto outcome = std::make_shared<PlanOutcome>(runPlan(std::move(job)));
+        postCompletion([this, header, outcome] { finishPlan(header, std::move(*outcome)); });
+    });
+    if (!queued)
+    {
+        refuse(Response::STATUS_UNAVAILABLE, "the planner is busy");
+    }
+}
 
-    response->message = plan.reason;
+WorldModelNode::PlanOutcome WorldModelNode::runPlan(PlanJob job)
+{
+    // A map nothing has changed since the last visits, SLAM's republished or a map server's only
+    // one, judges them once SLAM has had map_catch_up_s to take them in.
+    const double unchanged_s = job.now_s - std::max(job.map_changed_s, stale_judged_s_);
+    if (planner_.awaitingMap() && unchanged_s >= map_catch_up_s_)
+    {
+        RCLCPP_INFO(
+            get_logger(),
+            "the map has not changed for %.0f s: judging the viewpoints since on it",
+            unchanged_s);
+        planner_.mapUpdated();
+        stale_judged_s_ = job.now_s;
+    }
+    const StrategyNeeds needs = job.strategy->needs();
+    // A plan writes its targets' attempts on a copy, handed back as a journal.
+    std::optional<CoverageMap> coverage;
+    if (needs.cameras)
+    {
+        coverage.emplace(*job.world->coverage);
+        catchUp(*coverage, job.journals_applied);
+    }
+    PlanningContext context{ .world       = job.world.get(),
+                             .robot       = job.robot,
+                             .planner     = &planner_,
+                             .coverage    = coverage ? &*coverage : nullptr,
+                             .second_look = std::nullopt,
+                             .floor_known = job.floor_known,
+                             .target      = job.target,
+                             .room_id     = job.room_id,
+                             .now_s       = job.now_s,
+                             .room_types  = &room_types_,
+                             .search      = &search_,
+                             .approach    = &approach_params_,
+                             .robot_id    = robots_[job.asker].id,
+                             .claims      = claims_.get() };
+    if (job.second_look)
+    {
+        context.second_look = SecondLookView{ .spot         = job.second_look->spot,
+                                              .headings_rad = job.second_look->group.headings_rad };
+    }
+    StrategyPlan planned = job.strategy->next(context);
+    PlanOutcome  outcome{ .plan = std::move(planned.plan),
+                          .pass = std::move(planned.pass),
+                          .second_look =
+                             planned.used_second_look ? std::move(job.second_look) : std::nullopt,
+                          .journal     = {},
+                          .journal_seq = 0,
+                          .started     = job.started,
+                          .asker       = job.asker };
+    if (coverage && !planned.used_second_look)
+    {
+        std::tie(outcome.journal, outcome.journal_seq) = keepJournal(*coverage);
+    }
+    return outcome;
+}
+
+void WorldModelNode::catchUp(CoverageMap& copy, std::uint64_t journals_applied)
+{
+    // Journals the fusion thread has replayed are in the copy already; the rest are applied here.
+    std::erase_if(unconfirmed_journals_, [&](const auto& kept) {
+        return kept.first <= journals_applied;
+    });
+    for (const auto& [seq, journal] : unconfirmed_journals_)
+    {
+        copy.replay(journal);
+    }
+    copy.startJournal();
+}
+
+std::pair<CoverageJournal, std::uint64_t> WorldModelNode::keepJournal(CoverageMap& copy)
+{
+    CoverageJournal     journal = copy.takeJournal();
+    const std::uint64_t seq     = ++journals_made_;
+    unconfirmed_journals_.emplace_back(seq, journal);
+    return { std::move(journal), seq };
+}
+
+void WorldModelNode::applyJournal(const CoverageJournal& journal, std::uint64_t seq)
+{
+    // A journal from before the grid moved points at other cells: it is dropped, not replayed.
+    coverage_.replay(journal);
+    journals_applied_ = seq;
+}
+
+void WorldModelNode::finishPlan(const std::shared_ptr<rmw_request_id_t>& header, PlanOutcome outcome)
+{
+    using Response = canopy_msgs::srv::NextViewpoint::Response;
+    if (outcome.journal_seq > 0)
+    {
+        applyJournal(outcome.journal, outcome.journal_seq);
+    }
+    const auto   took    = std::chrono::steady_clock::now() - outcome.started;
+    const double took_ms = std::chrono::duration<double, std::milli>(took).count();
+    plan_timing_.record(took);
+    const Plan& plan = outcome.plan;
+    Response    response;
+    response.message = plan.reason;
+    if (plan.viewpoint.target != 0)
+    {
+        response.target_id = objectId(plan.viewpoint.target);
+    }
+    const auto reply = [&] {
+        if (next_viewpoint_srv_)
+        {
+            next_viewpoint_srv_->send_response(*header, response);
+        }
+        trace::planReplied(response.viewpoint_id, response.status);
+    };
     switch (plan.status)
     {
         case PlanStatus::kDone:
-            response->status = Response::STATUS_DONE;
-            RCLCPP_INFO(
-                get_logger(),
-                "%s done: %s",
-                frontier ? "frontier" : "coverage",
-                plan.reason.c_str());
+            response.status = Response::STATUS_DONE;
+            RCLCPP_INFO(get_logger(), "%s done: %s", outcome.pass.c_str(), plan.reason.c_str());
             dirty_ = true;
             heading_to_.reset();
+            reply();
             return;
         case PlanStatus::kUnavailable:
-            response->status = Response::STATUS_UNAVAILABLE;
+            response.status = Response::STATUS_UNAVAILABLE;
+            reply();
             return;
         case PlanStatus::kStuck:
-            response->status = Response::STATUS_STUCK;
+            response.status = Response::STATUS_STUCK;
             RCLCPP_WARN(get_logger(), "%s", plan.reason.c_str());
+            reply();
             return;
         case PlanStatus::kViewpoint:
             break;
     }
-    const Viewpoint& viewpoint     = plan.viewpoint;
-    heading_to_                    = viewpoint;
-    response->status               = Response::STATUS_VIEWPOINT;
-    response->viewpoint_id         = viewpoint.id;
-    response->pose.header.frame_id = map_frame_;
-    response->pose.header.stamp    = now();
-    response->pose.pose            = poseOf(
+    const Viewpoint& viewpoint = plan.viewpoint;
+    if (outcome.second_look)
+    {
+        looked_again_.claim(viewpoint.id, outcome.second_look->group.ids);
+        second_look_spot_  = outcome.second_look->spot;
+        second_look_robot_ = outcome.asker;
+        for (CameraFeed& camera : cameras_)
+        {
+            camera.force_keyframe = true;
+        }
+        RCLCPP_INFO(
+            get_logger(),
+            "second look at %zu glimpses seen from (%.2f, %.2f), %zu headings",
+            outcome.second_look->group.ids.size(),
+            outcome.second_look->spot.x(),
+            outcome.second_look->spot.y(),
+            viewpoint.headings.size());
+    }
+    heading_to_                   = viewpoint;
+    response.status               = Response::STATUS_VIEWPOINT;
+    response.viewpoint_id         = viewpoint.id;
+    response.kind                 = kindName(viewpoint.kind);
+    response.pose.header.frame_id = map_frame_;
+    response.pose.header.stamp    = now();
+    response.pose.pose            = poseOf(
         viewpoint.x,
         viewpoint.y,
         0.0,
         viewpoint.headings.empty() ? 0.0 : viewpoint.headings.front());
     for (const double heading : viewpoint.headings)
     {
-        response->headings.push_back(static_cast<float>(heading));
+        response.headings.push_back(static_cast<float>(heading));
     }
     if (const Room* room = rooms_.byLabel(rooms_.labelAt(viewpoint.x, viewpoint.y)))
     {
-        response->room_id = room->id;
+        response.room_id = room->id;
     }
-    response->expected_gain = static_cast<float>(viewpoint.gain);
+    response.expected_gain = static_cast<float>(viewpoint.gain);
     // The mapped area rides along, as the frontier pass's stopping rule counts it, and what became
     // of the detector's masks on the way here.
     RCLCPP_INFO(
         get_logger(),
-        "viewpoint %u at (%.2f, %.2f), %zu headings, gain %.0f, cost %.1f s, planned in %.0f ms, "
+        "%s viewpoint %u (%s) in %s at (%.2f, %.2f), %zu headings, gain %.0f, cost %.1f s, "
+        "planned in %.0f ms, "
         "%.1f m2 mapped; since the last: %d keyframes, %d still frames turning; mask frames %d "
         "used, %d moving, %d without "
         "depth, %d without pose, %d dropped; work ms mean/max (count): depth %.1f/%.1f (%d), "
         "masks %.1f/%.1f (%d), cloud %.1f/%.1f (%d), state %.1f/%.1f (%d)",
+        outcome.pass.c_str(),
         viewpoint.id,
+        response.kind.c_str(),
+        response.room_id.empty() ? "no room" : response.room_id.c_str(),
         viewpoint.x,
         viewpoint.y,
         viewpoint.headings.size(),
@@ -163,31 +371,34 @@ void WorldModelNode::onNextViewpoint(
         mask_tally_.no_depth,
         mask_tally_.no_pose,
         mask_tally_.dropped,
-        depth_timing_.meanMs(),
-        depth_timing_.max_ms,
-        depth_timing_.count,
-        mask_timing_.meanMs(),
-        mask_timing_.max_ms,
-        mask_timing_.count,
-        cloud_timing_.meanMs(),
-        cloud_timing_.max_ms,
-        cloud_timing_.count,
-        state_timing_.meanMs(),
-        state_timing_.max_ms,
-        state_timing_.count);
+        depth_timing_.since_viewpoint.mean() * 1e3,
+        depth_timing_.since_viewpoint.max() * 1e3,
+        static_cast<int>(depth_timing_.since_viewpoint.count()),
+        mask_timing_.since_viewpoint.mean() * 1e3,
+        mask_timing_.since_viewpoint.max() * 1e3,
+        static_cast<int>(mask_timing_.since_viewpoint.count()),
+        cloud_timing_.since_viewpoint.mean() * 1e3,
+        cloud_timing_.since_viewpoint.max() * 1e3,
+        static_cast<int>(cloud_timing_.since_viewpoint.count()),
+        state_timing_.since_viewpoint.mean() * 1e3,
+        state_timing_.since_viewpoint.max() * 1e3,
+        static_cast<int>(state_timing_.since_viewpoint.count()));
     mask_tally_      = {};
     depth_tally_     = {};
     keyframes_taken_ = 0;
     views_moving_    = 0;
-    depth_timing_    = {};
-    mask_timing_     = {};
-    cloud_timing_    = {};
-    state_timing_    = {};
-    predicted_on_    = geometry_;
-    visits_.push_back({ viewpoint.x, viewpoint.y, viewpoint.id, look.has_value(), std::nullopt });
+    depth_timing_.since_viewpoint.reset();
+    mask_timing_.since_viewpoint.reset();
+    cloud_timing_.since_viewpoint.reset();
+    observation_timing_.since_viewpoint.reset();
+    state_timing_.since_viewpoint.reset();
+    predicted_on_ = geometry_;
+    visits_.push_back(
+        { viewpoint.x, viewpoint.y, viewpoint.id, outcome.second_look.has_value(), std::nullopt });
+    reply();
 }
 
-std::optional<Viewpoint> WorldModelNode::secondLook(const Pose2D& robot)
+std::optional<WorldModelNode::SecondLook> WorldModelNode::secondLookSpot(const Pose2D& robot)
 {
     const double        stamp         = now().seconds();
     const MappedObject* best          = nullptr;
@@ -214,18 +425,13 @@ std::optional<Viewpoint> WorldModelNode::secondLook(const Pose2D& robot)
         // around the spot since, and a stop inside an obstacle's inflation leaves Nav2 no way out.
         if (!prepared)
         {
-            reach_.compute(
-                plan_cells_,
-                geometry_,
-                planner_.params().walkClearance(),
-                robot.x,
-                robot.y);
+            reach_.compute(plan_cells_, geometry_, planner_params_.walkClearance(), robot.x, robot.y);
             prepared = true;
         }
         if (!reach_.standable(
                 object->seen_from.x(),
                 object->seen_from.y(),
-                planner_.params().standClearance()))
+                planner_params_.standClearance()))
         {
             // Never looked at again, a glimpse is dropped at confirm_s: say why it was passed over.
             RCLCPP_INFO(
@@ -253,23 +459,7 @@ std::optional<Viewpoint> WorldModelNode::secondLook(const Pose2D& robot)
                                    .box_centre = object->box_centre });
         }
     }
-    const GlimpseGroup group = groupGlimpses(candidates, spot, second_look_limits_);
-    Viewpoint          view  = planner_.glance(spot.x(), spot.y(), 0.0);
-    view.headings            = group.headings_rad;
-    looked_again_.claim(view.id, group.ids);
-    second_look_spot_ = spot;
-    for (CameraFeed& camera : cameras_)
-    {
-        camera.force_keyframe = true;
-    }
-    RCLCPP_INFO(
-        get_logger(),
-        "second look at %zu glimpses seen from (%.2f, %.2f), %zu headings",
-        group.ids.size(),
-        spot.x(),
-        spot.y(),
-        view.headings.size());
-    return view;
+    return SecondLook{ .spot = spot, .group = groupGlimpses(candidates, spot, second_look_limits_) };
 }
 
 void WorldModelNode::onReportViewpoint(
@@ -316,7 +506,16 @@ void WorldModelNode::onReportViewpoint(
             std::abs(std::remainder(robot->yaw - last, 2.0 * std::numbers::pi)) * 180.0 /
                 std::numbers::pi);
     }
-    planner_.report(coverage_, request->viewpoint_id, request->reached);
+    onPlanner([this,
+               copy             = coverage_,
+               journals_applied = journals_applied_,
+               id               = request->viewpoint_id,
+               reached          = request->reached]() mutable {
+        catchUp(copy, journals_applied);
+        planner_.report(copy, id, reached);
+        auto [journal, seq] = keepJournal(copy);
+        postCompletion([this, journal = std::move(journal), seq] { applyJournal(journal, seq); });
+    });
     looked_again_.settle(request->viewpoint_id, request->reached);
     if (heading_to_ && heading_to_->id == request->viewpoint_id)
     {

@@ -15,6 +15,16 @@ may publish them. camera_transport:=compressed reads each camera's compressed co
 compressedDepth images instead of the raw ones and decodes them here under /decoded<namespace>,
 for a link too slow for raw images, such as WiFi to a robot; camera_info still comes from the
 camera.
+
+observation_sources lists name=topic pairs of 3D detectors (canopy_msgs/Observation3DArray), each
+an observations_3d source fused beside the cameras: a LiDAR object detector, or canopy_perception's
+mock_observation_source in simulation. overrides_file loads a YAML over params_file, for one run's
+settings.
+
+canopy is a lifecycle node: autostart:=true (the default) has it configure and activate itself, and
+container:=<name> loads it into that component container instead of a process of its own, so
+sources composed there hand it their messages without serialization; a multi-threaded container
+(component_container_mt) answers queries while canopy fuses.
 """
 
 from __future__ import annotations
@@ -27,7 +37,8 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node
+from launch_ros.actions import LifecycleNode, LoadComposableNodes, Node
+from launch_ros.descriptions import ComposableLifecycleNode
 from launch_ros.parameter_descriptions import ParameterValue
 
 if TYPE_CHECKING:
@@ -51,6 +62,18 @@ def cameras_of(context: LaunchContext) -> list[tuple[str, str]]:
     return pairs
 
 
+def observation_sources_of(context: LaunchContext) -> list[tuple[str, str]]:
+    """(name, topic) per 3D observation source, from name=topic entries."""
+    pairs = []
+    for entry in LaunchConfiguration("observation_sources").perform(context).split(","):
+        name, _, topic = entry.strip().partition("=")
+        if name:
+            if not topic:
+                raise ValueError(f"observation_sources has {entry!r}; each entry is name=topic")
+            pairs.append((name, topic))
+    return pairs
+
+
 def decoder(name: str, namespace: str, stream: str) -> Node:
     """Decodes one of a camera's compressed images into the raw image under /decoded<namespace>."""
     transport = TRANSPORTS[stream]
@@ -70,7 +93,7 @@ def decoder(name: str, namespace: str, stream: str) -> Node:
 def nodes(context: LaunchContext) -> list[Node]:
     cameras = cameras_of(context)
     compressed = LaunchConfiguration("camera_transport").perform(context) == "compressed"
-    remappings = []
+    sources = {}
     detectors = []
     decoders = []
     detector_parameters = [
@@ -84,12 +107,13 @@ def nodes(context: LaunchContext) -> list[Node]:
         images = f"/decoded{namespace}" if compressed else namespace
         if compressed:
             decoders += [decoder(name, namespace, stream) for stream in TRANSPORTS]
-        remappings += [
-            (f"{name}/depth/image_raw", f"{images}/aligned_depth_to_color/image_raw"),
-            (f"{name}/depth/camera_info", f"{namespace}/aligned_depth_to_color/camera_info"),
-            (f"{name}/color/image_raw", f"{images}/color/image_raw"),
-            (f"{name}/instance_masks", masks),
-        ]
+        sources |= {
+            f"source.{name}.type": "camera_masks",
+            f"source.{name}.depth_topic": f"{images}/aligned_depth_to_color/image_raw",
+            f"source.{name}.info_topic": f"{namespace}/aligned_depth_to_color/camera_info",
+            f"source.{name}.color_topic": f"{images}/color/image_raw",
+            f"source.{name}.masks_topic": masks,
+        }
         detectors.append(
             Node(
                 package="canopy_perception",
@@ -104,41 +128,87 @@ def nodes(context: LaunchContext) -> list[Node]:
                 ],
             )
         )
+    observation_sources = observation_sources_of(context)
+    for name, topic in observation_sources:
+        sources |= {f"source.{name}.type": "observations_3d", f"source.{name}.topic": topic}
     parameters = [
         os.path.join(SHARE, "config", "canopy.yaml"),
         {
             "world_dir": LaunchConfiguration("world_dir"),
             "describe": ParameterValue(LaunchConfiguration("describe"), value_type=bool),
             "room_types_file": os.path.join(SHARE, "config", "room_types.yaml"),
-            "cameras": [name for name, _ in cameras],
+            # A source per camera, the LiDAR's, which builds the wall band, and any 3D detectors.
+            "sources": [name for name, _ in cameras]
+            + ["lidar"]
+            + [name for name, _ in observation_sources],
+            **sources,
+            "source.lidar.type": "scan_view",
+            "source.lidar.topic": LaunchConfiguration("cloud_topic"),
+            # The node configures and activates itself, which a component container needs: the
+            # launch may be gone by the time it is loaded.
+            "autostart": ParameterValue(LaunchConfiguration("autostart"), value_type=bool),
         },
     ]
     robot = LaunchConfiguration("params_file").perform(context)
     if robot:
         parameters.append(robot)
-    return [
-        Node(
+    overrides = LaunchConfiguration("overrides_file").perform(context)
+    if overrides:
+        parameters.append(overrides)
+    strategy = LaunchConfiguration("strategy").perform(context)
+    if strategy:
+        parameters.append({"default_strategy": strategy})
+    remappings = [
+        ("map", LaunchConfiguration("map_topic")),
+        ("odom", LaunchConfiguration("odom_topic")),
+        ("descriptions", "/object_describer/descriptions"),
+    ]
+    container = LaunchConfiguration("container").perform(context)
+    if container:
+        world_model = LoadComposableNodes(
+            target_container=container,
+            composable_node_descriptions=[
+                ComposableLifecycleNode(
+                    package="canopy",
+                    plugin="canopy::WorldModelNode",
+                    name="canopy",
+                    namespace="",
+                    parameters=parameters,
+                    remappings=remappings,
+                    extra_arguments=[{"use_intra_process_comms": True}],
+                )
+            ],
+        )
+    else:
+        world_model = LifecycleNode(
             package="canopy",
             executable="world_model",
             name="canopy",
+            namespace="",
             output="both",
             parameters=parameters,
-            remappings=remappings
-            + [
-                ("map", LaunchConfiguration("map_topic")),
-                ("odom", LaunchConfiguration("odom_topic")),
-                ("cloud", LaunchConfiguration("cloud_topic")),
-                ("descriptions", "/object_describer/descriptions"),
-            ],
-        ),
-        *detectors,
-        *decoders,
-    ]
+            remappings=remappings,
+        )
+    return [world_model, *detectors, *decoders]
 
 
 def generate_launch_description() -> LaunchDescription:
     return LaunchDescription(
         [
+            DeclareLaunchArgument(
+                "autostart",
+                default_value="true",
+                choices=["true", "false"],
+                description="Configure and activate canopy at start; false leaves it unconfigured "
+                "for a lifecycle manager or `ros2 lifecycle set /canopy configure`.",
+            ),
+            DeclareLaunchArgument(
+                "container",
+                default_value="",
+                description="A running component container to load canopy into, with "
+                "intra-process communication on; a multi-threaded one answers queries while "
+                "canopy fuses. Empty runs it in a process of its own.",
+            ),
             DeclareLaunchArgument(
                 "world_dir",
                 default_value="",
@@ -193,6 +263,25 @@ def generate_launch_description() -> LaunchDescription:
                 "params_file",
                 default_value="",
                 description="The robot's own values, loaded over config/canopy.yaml.",
+            ),
+            DeclareLaunchArgument(
+                "overrides_file",
+                default_value="",
+                description="A YAML loaded over params_file, for one run's settings; empty loads "
+                "none.",
+            ),
+            DeclareLaunchArgument(
+                "observation_sources",
+                default_value="",
+                description="3D detectors as name=topic pairs, comma-separated: each an "
+                "observations_3d source canopy fuses beside the cameras; empty adds none.",
+            ),
+            DeclareLaunchArgument(
+                "strategy",
+                default_value="",
+                description="The exploration strategy next_viewpoint uses when a request names none "
+                "(room_by_room, two_pass, frontier, coverage), over default_strategy in the "
+                "parameter files; empty keeps theirs.",
             ),
             DeclareLaunchArgument(
                 "rviz",

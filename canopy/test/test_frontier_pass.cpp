@@ -50,6 +50,52 @@ TEST(ViewpointPlanner, ReachesAFrontierBeforeTheMapHasWalls)
     EXPECT_EQ(cells.at<std::uint8_t>(goal.y, goal.x), kFree);
 }
 
+TEST(ViewpointPlanner, LooksAllRoundWhereTheMapHasNotTakenInTheLastVisit)
+{
+    // SLAM's first map, which it grows only once the robot has moved or turned far enough.
+    const GridGeometry geometry{ kResolution, 0.0, 0.0, cellsOf(10.0), cellsOf(10.0) };
+    cv::Mat            cells(geometry.height, geometry.width, CV_8UC1, cv::Scalar(kUnknown));
+    cells(cv::Rect(cellsOf(3.5), cellsOf(4.0), cellsOf(3.0), cellsOf(2.0))) = kFree;
+    CoverageMap coverage;
+    coverage.setMap(cells, geometry);
+    const Pose2D        robot{ 5.0, 5.0, 0.0 };
+    const PlannerParams params;
+
+    ViewpointPlanner planner(params);
+    EXPECT_FALSE(planner.awaitingMap());
+    const Plan first = planner.nextFrontier(cells, geometry, robot);
+    ASSERT_EQ(first.status, PlanStatus::kViewpoint) << first.reason;
+    EXPECT_EQ(first.viewpoint.headings.size(), 1U);
+    planner.report(coverage, first.viewpoint.id, true);
+    EXPECT_TRUE(planner.awaitingMap());
+
+    // The map unchanged, the same spot again: this time facing all round from it.
+    const Plan again = planner.nextFrontier(cells, geometry, robot);
+    ASSERT_EQ(again.status, PlanStatus::kViewpoint) << again.reason;
+    EXPECT_NEAR(again.viewpoint.x, first.viewpoint.x, 0.1);
+    EXPECT_NEAR(again.viewpoint.y, first.viewpoint.y, 0.1);
+    EXPECT_EQ(again.viewpoint.headings.size(), static_cast<std::size_t>(params.max_headings));
+    planner.report(coverage, again.viewpoint.id, true);
+
+    // Two visits, one judged: the first waits for a map that has taken it in, so the frontier is
+    // still offered.
+    const Plan third = planner.nextFrontier(cells, geometry, robot);
+    ASSERT_EQ(third.status, PlanStatus::kViewpoint) << third.reason;
+    EXPECT_NEAR(third.viewpoint.x, first.viewpoint.x, 0.1);
+    EXPECT_NEAR(third.viewpoint.y, first.viewpoint.y, 0.1);
+
+    // Judged once the map has changed: that spot is not offered again.
+    planner.mapUpdated();
+    EXPECT_FALSE(planner.awaitingMap());
+    const Plan after = planner.nextFrontier(cells, geometry, robot);
+    if (after.status == PlanStatus::kViewpoint)
+    {
+        EXPECT_GT(
+            std::hypot(after.viewpoint.x - first.viewpoint.x, after.viewpoint.y - first.viewpoint.y),
+            0.75);
+    }
+}
+
 TEST(ViewpointPlanner, LooksPastTheGapsBetweenBeamsInAYoungMap)
 {
     // SLAM after one sweep: known all round the robot to 1.5 m, then only along beams 5 deg apart

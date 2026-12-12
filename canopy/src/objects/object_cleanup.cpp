@@ -119,6 +119,7 @@ void ObjectMap::mergeInto(MappedObject& keep, MappedObject& drop) const
 
 int ObjectMap::mergeDuplicates()
 {
+    ++version_;
     int merged = 0;
     for (std::size_t i = 0; i < objects_.size(); ++i)
     {
@@ -164,7 +165,9 @@ int ObjectMap::mergeDuplicates()
                          .label  = gone.label(),
                          .at     = gone.box_centre,
                          .other  = (keep_a ? a : b).id,
-                         .detail = {} });
+                         .detail = {},
+                         .from   = std::nullopt,
+                         .source = kNoSource });
             }
             mergeInto(keep_a ? a : b, keep_a ? b : a);
             objects_.erase(objects_.begin() + static_cast<std::ptrdiff_t>(keep_a ? j : i));
@@ -177,10 +180,11 @@ int ObjectMap::mergeDuplicates()
 
 int ObjectMap::pruneUnconfirmed(double now)
 {
+    ++version_;
     const auto before = objects_.size();
     std::erase_if(objects_, [&](const MappedObject& object) {
-        const bool drop = object.observations < params_.min_observations &&
-                          now - object.first_seen > params_.confirm_s;
+        // Too few sightings, or none from a still camera: a second look had confirm_s to settle it.
+        const bool drop = !confirmed(object) && now - object.first_seen > params_.confirm_s;
         if (drop)
         {
             dropped_.push_back(object.label());
@@ -192,6 +196,7 @@ int ObjectMap::pruneUnconfirmed(double now)
 
 std::vector<std::string> ObjectMap::cleanUp(const CleanupParams& params)
 {
+    ++version_;
     const auto weight = [](const MappedObject& object) {
         double sum = 0.0;
         for (const auto& [label, votes] : object.votes)

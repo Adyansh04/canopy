@@ -7,15 +7,21 @@ find_package(ament_cmake REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(canopy_msgs REQUIRED)
 find_package(canopy_perception REQUIRED)
+find_package(diagnostic_msgs REQUIRED)
+find_package(lifecycle_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(nlohmann_json REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
 find_package(rclcpp REQUIRED)
+find_package(rclcpp_components REQUIRED)
+find_package(rclcpp_lifecycle REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_eigen REQUIRED)
 find_package(tf2_ros REQUIRED)
+find_package(vision_msgs REQUIRED)
 find_package(visualization_msgs REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
@@ -28,17 +34,28 @@ add_library(canopy_core
   src/map/coverage_map.cpp
   src/map/grid.cpp
   src/map/wall_layers.cpp
+  src/metrics/latency_histogram.cpp
+  src/objects/existence_belief.cpp
   src/objects/object_cleanup.cpp
   src/objects/object_footprints.cpp
   src/objects/object_fusion.cpp
   src/objects/object_history.cpp
-  src/objects/object_lifting.cpp
   src/objects/object_map.cpp
+  src/objects/object_moves.cpp
+  src/objects/object_views.cpp
+  src/query/object_query.cpp
   src/objects/object_search.cpp
+  src/objects/ray_clearing.cpp
+  src/observations/box_sampling.cpp
+  src/observations/camera_lift.cpp
+  src/observations/observation_batch.cpp
   src/planning/approach_pose.cpp
+  src/planning/candidates.cpp
+  src/planning/cost.cpp
   src/planning/coverage_pass.cpp
   src/planning/coverage_round.cpp
   src/planning/frontier_pass.cpp
+  src/planning/gain.cpp
   src/planning/pocket_looks.cpp
   src/planning/second_look.cpp
   src/planning/tour.cpp
@@ -46,6 +63,7 @@ add_library(canopy_core
   src/planning/unknown_space.cpp
   src/planning/view_prediction.cpp
   src/planning/viewpoint_planner.cpp
+  src/registry/params.cpp
   src/rooms/room_matching.cpp
   src/rooms/room_model.cpp
   src/rooms/room_outlines.cpp
@@ -54,9 +72,18 @@ add_library(canopy_core
   src/rooms/room_segmentation.cpp
   src/rooms/room_typing.cpp
   src/store/world_load.cpp
+  src/store/scene_graph.cpp
   src/store/world_render.cpp
   src/store/world_save.cpp
   src/store/world_store.cpp
+  src/store/world_times.cpp
+  src/strategies/registry.cpp
+  src/strategies/reverify.cpp
+  src/strategies/room_claims.cpp
+  src/strategies/room_by_room.cpp
+  src/strategies/target_search.cpp
+  src/strategies/two_pass.cpp
+  src/world/world_snapshot.cpp
 )
 canopy_target_defaults(canopy_core)
 target_link_libraries(canopy_core PUBLIC
@@ -65,6 +92,8 @@ target_link_libraries(canopy_core PUBLIC
   opencv_imgproc
   yaml-cpp
 )
+# The scene graph's JSON stays inside canopy_core.
+target_link_libraries(canopy_core PRIVATE nlohmann_json::nlohmann_json)
 
 add_library(canopy_node
   src/node/detections.cpp
@@ -75,8 +104,14 @@ add_library(canopy_node
   src/node/rooms.cpp
   src/node/sensing.cpp
   src/node/services.cpp
+  src/node/source_input.cpp
+  src/node/sources/detections_3d.cpp
+  src/node/sources/observations_3d.cpp
+  src/node/sources/scan_view.cpp
+  src/node/sources/source_adapter.cpp
   src/node/structure.cpp
   src/node/viewpoints.cpp
+  src/node/worker.cpp
   src/node/world_model_node.cpp
 )
 canopy_target_defaults(canopy_node)
@@ -85,28 +120,48 @@ target_link_libraries(canopy_node PUBLIC
   canopy_perception::canopy_perception_core
   opencv_imgcodecs
   rclcpp::rclcpp
+  rclcpp_components::component
+  rclcpp_lifecycle::rclcpp_lifecycle
   tf2_ros::tf2_ros
   tf2_eigen::tf2_eigen
   ${canopy_msgs_TARGETS}
+  ${diagnostic_msgs_TARGETS}
   ${geometry_msgs_TARGETS}
+  ${lifecycle_msgs_TARGETS}
   ${nav_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
+  ${vision_msgs_TARGETS}
   ${std_srvs_TARGETS}
   ${visualization_msgs_TARGETS}
 )
+
+# canopy's LTTng-UST tracepoints (include/canopy/node/detail/tracing.hpp): off unless asked for, as
+# they need liblttng-ust-dev; without them the trace calls compile to nothing.
+option(CANOPY_TRACING "Build canopy's LTTng-UST tracepoints" OFF)
+if(CANOPY_TRACING)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(LTTNG_UST REQUIRED IMPORTED_TARGET lttng-ust)
+  target_sources(canopy_node PRIVATE src/node/tracing_provider.c)
+  target_compile_definitions(canopy_node PUBLIC CANOPY_TRACING)
+  target_link_libraries(canopy_node PUBLIC PkgConfig::LTTNG_UST)
+endif()
+
+# Loadable into a component container, beside the sources it reads, as well as run on its own.
+rclcpp_components_register_nodes(canopy_node "canopy::WorldModelNode")
 
 add_executable(world_model src/node/world_model_main.cpp)
 canopy_target_defaults(world_model)
 target_link_libraries(world_model PUBLIC canopy_node)
 
 install(DIRECTORY include/ DESTINATION include)
-install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY config launch schema DESTINATION share/${PROJECT_NAME})
 install(TARGETS canopy_core canopy_node EXPORT export_${PROJECT_NAME} DESTINATION lib)
 install(TARGETS world_model DESTINATION lib/${PROJECT_NAME})
 install(
   PROGRAMS
     scripts/track_run.py
     scripts/snapshot_map.py
+    scripts/upgrade_world.py
   DESTINATION lib/${PROJECT_NAME})
 
 # Timings, not tests: -DCANOPY_BENCHMARKS=ON, then run bench_canopy from the build directory.
@@ -114,11 +169,13 @@ install(
 option(CANOPY_BENCHMARKS "Build the benchmarks in bench/" OFF)
 if(CANOPY_BENCHMARKS)
   find_package(benchmark REQUIRED)
-  add_executable(bench_canopy bench/bench_core.cpp)
+  add_executable(bench_canopy bench/bench_fusion.cpp bench/bench_planning.cpp bench/bench_query.cpp)
   canopy_target_defaults(bench_canopy)
   target_compile_definitions(bench_canopy PRIVATE
-    CANOPY_BENCH_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/test/maps")
-  target_link_libraries(bench_canopy PRIVATE canopy_core opencv_imgcodecs benchmark::benchmark)
+    CANOPY_BENCH_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/test/maps"
+    CANOPY_BENCH_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/config")
+  target_link_libraries(bench_canopy PRIVATE
+    canopy_core opencv_imgcodecs benchmark::benchmark benchmark::benchmark_main)
 endif()
 
 if(BUILD_TESTING)
@@ -166,6 +223,36 @@ if(BUILD_TESTING)
   ament_add_gmock(test_keyframes test/test_keyframes.cpp)
   target_link_libraries(test_keyframes canopy_core)
 
+  ament_add_gmock(test_latency_histogram test/test_latency_histogram.cpp)
+  target_link_libraries(test_latency_histogram canopy_core)
+
+  ament_add_gmock(test_worker test/test_worker.cpp)
+  target_link_libraries(test_worker canopy_node)
+
+  ament_add_gmock(test_world_snapshot test/test_world_snapshot.cpp)
+  target_link_libraries(test_world_snapshot canopy_core)
+
+  ament_add_gmock(test_existence_belief test/test_existence_belief.cpp)
+  target_link_libraries(test_existence_belief canopy_core)
+
+  ament_add_gmock(test_object_moves test/test_object_moves.cpp)
+  target_link_libraries(test_object_moves canopy_core)
+
+  ament_add_gmock(test_ray_clearing test/test_ray_clearing.cpp)
+  target_link_libraries(test_ray_clearing canopy_core)
+
+  ament_add_gmock(test_object_query test/test_object_query.cpp)
+  target_link_libraries(test_object_query canopy_core)
+
+  ament_add_gmock(test_registry test/test_registry.cpp)
+  target_link_libraries(test_registry canopy_core)
+
+  ament_add_gmock(test_observation_batch test/test_observation_batch.cpp)
+  target_link_libraries(test_observation_batch canopy_core)
+
+  ament_add_gmock(test_camera_lift test/test_camera_lift.cpp)
+  target_link_libraries(test_camera_lift canopy_core)
+
   ament_add_gmock(test_second_look test/test_second_look.cpp)
   target_link_libraries(test_second_look canopy_core)
 
@@ -204,9 +291,52 @@ if(BUILD_TESTING)
   ament_add_gmock(test_viewpoint_planner test/test_viewpoint_planner.cpp TIMEOUT 300)
   target_link_libraries(test_viewpoint_planner canopy_core)
 
+  ament_add_gmock(test_room_claims test/test_room_claims.cpp TIMEOUT 300)
+  target_link_libraries(test_room_claims canopy_core)
+
+  ament_add_gmock(test_scene_graph test/test_scene_graph.cpp)
+  target_link_libraries(test_scene_graph canopy_core nlohmann_json::nlohmann_json)
+  target_compile_definitions(test_scene_graph PRIVATE
+    CANOPY_SCHEMA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/schema")
+
+  ament_add_gmock(test_strategies test/test_strategies.cpp)
+  target_link_libraries(test_strategies canopy_core)
+
+  ament_add_gmock(test_reverify test/test_reverify.cpp)
+  target_link_libraries(test_reverify canopy_core)
+
+  ament_add_gmock(test_target_search test/test_target_search.cpp)
+  target_link_libraries(test_target_search canopy_core)
+
+  ament_add_gmock(test_room_by_room test/test_room_by_room.cpp TIMEOUT 600)
+  target_link_libraries(test_room_by_room canopy_core opencv_imgcodecs)
+  target_compile_definitions(test_room_by_room PRIVATE
+    CANOPY_TEST_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/test/maps")
+
+  # The coverage plans recorded in test/golden/: the planner must keep producing them.
+  ament_add_gmock(test_plan_golden test/test_plan_golden.cpp TIMEOUT 300)
+  target_link_libraries(test_plan_golden canopy_core opencv_imgcodecs)
+  target_compile_definitions(test_plan_golden PRIVATE
+    CANOPY_TEST_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/test/maps"
+    CANOPY_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test/golden")
+
   # A world edited by hand, taken by a running node: no simulator, the map comes from the test.
   find_package(launch_testing_ament_cmake REQUIRED)
   add_launch_test(test/test_world_edit.launch.py TARGET test_world_edit TIMEOUT 120)
+  # Configure, activate, deactivate and cleanup through the lifecycle services; no simulator.
+  add_launch_test(test/test_lifecycle.launch.py TARGET test_lifecycle TIMEOUT 120)
+  # canopy in a component container starts itself, with no launch left to drive it.
+  add_launch_test(test/test_container.launch.py TARGET test_container TIMEOUT 120)
+  # A 3D source beside the camera, fed by the stand-in detector; no simulator.
+  add_launch_test(test/test_sources.launch.py TARGET test_sources TIMEOUT 120)
+  # Two robots, a mock 3D source on each, one canopy; no simulator.
+  add_launch_test(test/test_two_robots.launch.py TARGET test_two_robots TIMEOUT 120)
+  # Plans answered from the planner's thread, the reply deferred; no simulator.
+  add_launch_test(test/test_deferred_plan.launch.py TARGET test_deferred_plan TIMEOUT 120)
+  # A cabinet moved under the LiDAR's eye keeps its id: appeared, then moved; no simulator.
+  add_launch_test(test/test_live_changes.launch.py TARGET test_live_changes TIMEOUT 120)
+  # find_objects' relations and distance, and the objects as vision_msgs boxes; no simulator.
+  add_launch_test(test/test_find_objects.launch.py TARGET test_find_objects TIMEOUT 120)
 
   canopy_add_lint_tests()
 endif()

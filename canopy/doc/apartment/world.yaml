@@ -1,13 +1,14 @@
 version: 1
 grid: {resolution: 0.05000000074505806, origin_x: -5.5110455299999996, origin_y: -6.0000725700000004, width: 401, height: 241}
-next_room: 45
+next_room: 51
 next_object: 248
 voxel: 0.040000000000000001
+saved: {stamp: 1797004344.9243681, wall: 1797004344.9243684}
 rooms:
-  - {id: "R4", name: "room D", type: "office", type_confidence: 0.89746317077062177, type_source: "objects", x: 6.0959073290866055, y: -3.393198965208597, checked: true, outline: [[9.4139546923998303, -1.0750724966117815], [6.763954652911754, -1.0750724966117815], [6.5639546499315218, -0.92507249437660732], [5.5139546342853025, -0.92507249437660732], [5.3139546313050703, -1.0750724966117815], [2.6639545918169931, -1.0750724966117815], [2.6639545918169931, -2.7750725219437555], [3.1639545992675737, -2.7750725219437555], [3.1639545992675737, -3.9250725390800909], [2.6639545918169931, -3.975072539825149], [2.6639545918169931, -5.8250725673922972], [4.9639546260896639, -5.8250725673922972], [5.0139546268347219, -5.5250725629219488], [7.0639546573821024, -5.4750725621768908], [7.1139546581271604, -5.8750725681373552], [9.3639546916547722, -5.8250725673922972]]}
+  - {id: "R4", name: "room D", type: "office", type_confidence: 0.99445029749788494, type_source: "objects", x: 6.0959073290866055, y: -3.393198965208597, checked: true, outline: [[9.4139546923998303, -1.0750724966117815], [6.763954652911754, -1.0750724966117815], [6.5639546499315218, -0.92507249437660732], [5.5139546342853025, -0.92507249437660732], [5.3139546313050703, -1.0750724966117815], [2.6639545918169931, -1.0750724966117815], [2.6639545918169931, -2.7750725219437555], [3.1639545992675737, -2.7750725219437555], [3.1639545992675737, -3.9250725390800909], [2.6639545918169931, -3.975072539825149], [2.6639545918169931, -5.8250725673922972], [4.9639546260896639, -5.8250725673922972], [5.0139546268347219, -5.5250725629219488], [7.0639546573821024, -5.4750725621768908], [7.1139546581271604, -5.8750725681373552], [9.3639546916547722, -5.8250725673922972]]}
   - {id: "R6", name: "room F", type: "storage room", type_confidence: 1, type_source: "operator", x: 11.980992605829355, y: -3.2756680510806584, checked: true, outline: [[10.663954711026282, -5.8750725681373552], [10.763954712516398, -5.6250725644120649], [10.96395471549663, -5.675072565157123], [10.763954712516398, -5.5250725629219488], [10.813954713261456, -5.1250725569614843], [13.213954749024243, -5.1250725569614843], [13.313954750514359, -5.5250725629219488], [13.213954749024243, -5.6250725644120649], [13.363954751259417, -5.7250725659021811], [13.363954751259417, -5.8750725681373552], [14.363954766160578, -5.8750725681373552], [14.413954766905636, -4.3250725450405554], [14.013954760945172, -4.1750725428053812], [14.013954760945172, -3.0250725256690458], [14.413954766905636, -2.9750725249239878], [14.363954766160578, -1.0750724966117815], [11.613954725182385, -0.97507249512166538], [11.463954722947211, -1.0750724966117815], [9.6639546961251206, -1.0750724966117815], [9.6639546961251206, -5.8750725681373552]]}
-  - {id: "R1", name: "room A", type: "living room", type_confidence: 1, type_source: "operator", x: -1.2864297321057052, y: 0.035583047661485082, checked: true, outline: [[-2.7360454886492773, -5.7750725666472391], [-2.7360454886492773, -5.4250725614318327], [-2.6860454879042193, -5.5250725629219488], [-2.5860454864141031, -5.4250725614318327], [-0.786045459592013, -5.4250725614318327], [-0.38604545363154852, -5.3250725599417166], [-0.18604545065131628, -5.4250725614318327], [-0.23604545139637434, -5.8250725673922972], [2.3639545873466448, -5.8250725673922972], [2.4139545880917028, -0.8250724928864912], [2.7139545925620512, -0.52507248841614285], [2.8639545947972254, -0.12507248245567837], [2.8139545940521673, 0.47492752648501835], [2.4139545880917028, 0.97492753393559894], [2.4639545888367609, 5.9249276076963469], [-0.98604546257224523, 5.9749276084414049], [-1.0360454633173033, 5.4749276009908243], [-1.636045472258, 5.5749276024809404], [-3.4360454990800902, 5.5249276017358824], [-3.4860454998251482, 5.3249275987556501], [-4.3860455132361933, 5.3249275987556501], [-4.4860455147263094, 5.0249275942853018], [-5.2860455266472384, 5.0249275942853018], [-5.3360455273922964, -0.72507249139637509], [-4.7360455184515997, -0.77507249214143314], [-4.7360455184515997, -2.1750725130030588], [-5.3360455273922964, -2.2250725137481169], [-5.3360455273922964, -5.2250725584516005], [-5.2860455266472384, -4.9250725539812521], [-4.8360455199417158, -4.9250725539812521], [-4.8860455206867739, -5.4250725614318327], [-4.5360455154713675, -5.5250725629219488], [-4.6360455169614836, -5.7250725659021811]]}
-  - {id: "R8", name: "room H", type: "hallway", type_confidence: 0.80000000000000004, type_source: "objects", x: 8.6181295331927679, y: 0.016424327118444933, checked: true, outline: [[14.413954766905636, 0.82492753170042477], [12.163954733378024, 0.82492753170042477], [12.113954732632966, 0.97492753393559894], [11.563954724437327, 0.82492753170042477], [11.013954716241688, 0.97492753393559894], [10.96395471549663, 0.82492753170042477], [6.2139546447161154, 0.87492753244548283], [6.1639546439710573, 1.024927534680657], [5.6139546357754186, 0.87492753244548283], [4.9639546260896639, 1.024927534680657], [4.9139546253446058, 0.87492753244548283], [2.6139545910719351, 0.87492753244548283], [2.8639545947972254, 0.47492752648501835], [2.9139545955422834, -0.12507248245567837], [2.563954590326877, -0.77507249214143314], [5.3639546320501283, -0.8250724928864912], [5.4139546327951864, -0.92507249437660732], [6.0139546417358831, -0.77507249214143314], [6.6139546506765798, -0.92507249437660732], [6.713954652166696, -0.8250724928864912], [11.413954722202153, -0.8250724928864912], [11.513954723692269, -0.97507249512166538], [12.113954732632966, -0.87507249363154926], [12.563954739338488, -0.97507249512166538], [12.663954740828604, -0.8250724928864912], [14.413954766905636, -0.87507249363154926]]}
+  - {id: "R1", name: "room A", type: "living room", type_confidence: 1, type_source: "operator", x: -1.3136974800152583, y: 0.03400830781009672, checked: true, outline: [[-2.7360454886492773, -5.7750725666472391], [-2.7360454886492773, -5.4250725614318327], [-2.6860454879042193, -5.5250725629219488], [-2.5860454864141031, -5.4250725614318327], [-0.786045459592013, -5.4250725614318327], [-0.38604545363154852, -5.3250725599417166], [-0.18604545065131628, -5.4250725614318327], [-0.23604545139637434, -5.8250725673922972], [2.3639545873466448, -5.8250725673922972], [2.4139545880917028, -0.8250724928864912], [2.7139545925620512, -0.52507248841614285], [2.8639545947972254, -0.12507248245567837], [2.8139545940521673, 0.47492752648501835], [2.4139545880917028, 0.97492753393559894], [2.4639545888367609, 5.9249276076963469], [-0.98604546257224523, 5.9749276084414049], [-1.0360454633173033, 5.4749276009908243], [-1.636045472258, 5.5749276024809404], [-3.4360454990800902, 5.5249276017358824], [-3.4860454998251482, 5.3249275987556501], [-4.3860455132361933, 5.3249275987556501], [-4.4860455147263094, 5.0249275942853018], [-5.2860455266472384, 5.0249275942853018], [-5.3360455273922964, -0.72507249139637509], [-4.7360455184515997, -0.77507249214143314], [-4.7360455184515997, -2.1750725130030588], [-5.3360455273922964, -2.2250725137481169], [-5.3360455273922964, -5.2250725584516005], [-5.2860455266472384, -4.9250725539812521], [-4.8360455199417158, -4.9250725539812521], [-4.8860455206867739, -5.4250725614318327], [-4.5360455154713675, -5.5250725629219488], [-4.6360455169614836, -5.7250725659021811]]}
+  - {id: "R8", name: "room H", type: "hallway", type_confidence: 0.80000000000000004, type_source: "objects", x: 8.6114504359587958, y: 0.023350997806005414, checked: true, outline: [[14.413954766905636, 0.82492753170042477], [12.163954733378024, 0.82492753170042477], [12.113954732632966, 0.97492753393559894], [11.013954716241688, 0.97492753393559894], [10.96395471549663, 0.82492753170042477], [6.2139546447161154, 0.87492753244548283], [6.1639546439710573, 1.024927534680657], [4.9639546260896639, 1.024927534680657], [4.9139546253446058, 0.87492753244548283], [2.6139545910719351, 0.87492753244548283], [2.8639545947972254, 0.47492752648501835], [2.9139545955422834, -0.12507248245567837], [2.563954590326877, -0.77507249214143314], [5.3639546320501283, -0.8250724928864912], [5.4139546327951864, -0.92507249437660732], [6.6639546514216379, -0.92507249437660732], [6.713954652166696, -0.8250724928864912], [11.413954722202153, -0.8250724928864912], [11.513954723692269, -0.97507249512166538], [12.563954739338488, -0.97507249512166538], [12.663954740828604, -0.8250724928864912], [14.413954766905636, -0.87507249363154926]]}
   - {id: "R7", name: "room G", type: "study", type_confidence: 1, type_source: "operator", x: 11.589799655238807, y: 3.4152333546402867, checked: true, outline: [[10.46395470804605, 1.1249275361707731], [11.013954716241688, 1.024927534680657], [14.413954766905636, 1.0749275354257151], [14.413954766905636, 2.9249275629928633], [14.06395476169023, 2.724927560012631], [14.013954760945172, 3.6249275734236761], [14.163954763180346, 3.6749275741687342], [14.463954767650694, 3.4749275711885019], [14.463954767650694, 5.8249276062062307], [13.413954752004475, 5.8749276069512888], [13.163954748279185, 5.4749276009908243], [11.21395471922192, 5.4749276009908243], [11.163954718476862, 5.8749276069512888], [8.7139546819690175, 5.8749276069512888], [8.7139546819690175, 4.4249275853446051], [9.1139546879294819, 4.374927584599547], [9.1139546879294819, 3.2749275682082697], [8.7139546819690175, 3.2249275674632116], [8.7139546819690175, 1.1249275361707731]]}
   - {id: "R3", name: "room C", type: "bedroom", type_confidence: 0.94999998807907104, type_source: "describer", x: 5.4994071098795487, y: 3.2264415117087526, checked: true, outline: [[2.9139545955422834, 1.824927546601586], [2.9639545962873415, 1.5749275428762957], [3.3139546015027479, 1.7249275451114698], [3.363954602247806, 1.1249275361707731], [8.4139546774986691, 1.1249275361707731], [8.4639546782437272, 3.3749275696983858], [7.4139546625975088, 3.3749275696983858], [7.3139546611073927, 3.4749275711885019], [7.3139546611073927, 5.174927596520476], [7.4639546633425669, 5.2749275980105921], [8.2639546752634949, 5.2749275980105921], [8.2639546752634949, 5.8749276069512888], [5.6139546357754186, 5.9249276076963469], [5.7139546372655348, 5.8249276062062307], [5.6639546365204767, 3.9249275778940245], [4.1639546141687349, 3.8249275764039083], [4.0639546126786188, 3.9249275778940245], [4.0639546126786188, 5.4749276009908243], [3.5639546052280382, 5.4749276009908243], [3.413954602992864, 5.9249276076963469], [2.7639545933071092, 5.9249276076963469], [2.6639545918169931, 1.7249275451114698]]}
 objects:
@@ -22,8 +23,9 @@ objects:
     observations: 6
     first_seen: 1790574879.7835202
     last_seen: 1790574881.1778324
-    misses: 4
+    existence: {probability: 0, updated: 1790574881.1778324, last_detected: 1790574881.1778324, last_absent: 1790574881.1788323}
     top_seen: true
+    still_seen: true
     state: removed
     best_view_score: 11253.5185546875
     operator_label: ""
@@ -42,8 +44,9 @@ objects:
     observations: 70
     first_seen: 1790574891.6839433
     last_seen: 1790577233.6777554
-    misses: 0
+    existence: {probability: 1, updated: 1790577233.6777554, last_detected: 1790577233.6777554, last_absent: 1790577232.6777554}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 92418.623434465553
     operator_label: ""
@@ -62,8 +65,9 @@ objects:
     observations: 64
     first_seen: 1790574891.6839433
     last_seen: 1790577233.6777554
-    misses: 0
+    existence: {probability: 1, updated: 1790577233.6777554, last_detected: 1790577233.6777554, last_absent: 1790577232.6777554}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 57561.819662537891
     operator_label: ""
@@ -82,8 +86,9 @@ objects:
     observations: 150
     first_seen: 1790574891.6839433
     last_seen: 1790577233.6777554
-    misses: 0
+    existence: {probability: 1, updated: 1790577233.6777554, last_detected: 1790577233.6777554, last_absent: 1790577232.6777554}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 90980.175012869295
     operator_label: "dining table"
@@ -102,8 +107,9 @@ objects:
     observations: 2
     first_seen: 1790574898.8799365
     last_seen: 1790574899.3838646
-    misses: 10
+    existence: {probability: 0, updated: 1790574899.3838646, last_detected: 1790574899.3838646, last_absent: 1790574899.3848646}
     top_seen: true
+    still_seen: true
     state: removed
     best_view_score: 1203.2594773237361
     operator_label: ""
@@ -122,8 +128,9 @@ objects:
     observations: 35
     first_seen: 1790574898.8799365
     last_seen: 1790577208.8777158
-    misses: 0
+    existence: {probability: 1, updated: 1790577208.8777158, last_detected: 1790577208.8777158, last_absent: 1790577207.8777158}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 73711.272624859703
     operator_label: ""
@@ -142,8 +149,9 @@ objects:
     observations: 79
     first_seen: 1790574898.8799365
     last_seen: 1790577233.6777554
-    misses: 0
+    existence: {probability: 1, updated: 1790577233.6777554, last_detected: 1790577233.6777554, last_absent: 1790577232.6777554}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 81442.212291694537
     operator_label: ""
@@ -162,8 +170,9 @@ objects:
     observations: 70
     first_seen: 1790574898.8799365
     last_seen: 1790577233.6777554
-    misses: 0
+    existence: {probability: 1, updated: 1790577233.6777554, last_detected: 1790577233.6777554, last_absent: 1790577232.6777554}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 45266.723971667234
     operator_label: ""
@@ -182,8 +191,9 @@ objects:
     observations: 70
     first_seen: 1790574934.7756655
     last_seen: 1790577107.8779168
-    misses: 0
+    existence: {probability: 1, updated: 1790577107.8779168, last_detected: 1790577107.8779168, last_absent: 1790577106.8779168}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 91433.556511436153
     operator_label: "bed"
@@ -202,8 +212,9 @@ objects:
     observations: 36
     first_seen: 1790575026.6756561
     last_seen: 1790577171.277627
-    misses: 0
+    existence: {probability: 1, updated: 1790577171.277627, last_detected: 1790577171.277627, last_absent: 1790577170.277627}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 64751.219505819026
     operator_label: ""
@@ -222,8 +233,9 @@ objects:
     observations: 31
     first_seen: 1790575026.6756561
     last_seen: 1790575935.7777345
-    misses: 0
+    existence: {probability: 1, updated: 1790575935.7777345, last_detected: 1790575935.7777345, last_absent: 1790575934.7777345}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 3128.9850472602993
     operator_label: ""
@@ -242,8 +254,9 @@ objects:
     observations: 73
     first_seen: 1790575026.6756561
     last_seen: 1790577171.277627
-    misses: 0
+    existence: {probability: 1, updated: 1790577171.277627, last_detected: 1790577171.277627, last_absent: 1790577170.277627}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 71442.784273246187
     operator_label: ""
@@ -262,8 +275,9 @@ objects:
     observations: 24
     first_seen: 1790575026.6756561
     last_seen: 1790577171.277627
-    misses: 0
+    existence: {probability: 1, updated: 1790577171.277627, last_detected: 1790577171.277627, last_absent: 1790577170.277627}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 693.06475562858395
     operator_label: ""
@@ -282,8 +296,9 @@ objects:
     observations: 49
     first_seen: 1790575026.6759558
     last_seen: 1790575954.6779437
-    misses: 0
+    existence: {probability: 1, updated: 1790575954.6779437, last_detected: 1790575954.6779437, last_absent: 1790575953.6779437}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 76261.571836362709
     operator_label: "armchair"
@@ -302,8 +317,9 @@ objects:
     observations: 30
     first_seen: 1790575030.7816894
     last_seen: 1790575917.7797382
-    misses: 0
+    existence: {probability: 1, updated: 1790575917.7797382, last_detected: 1790575917.7797382, last_absent: 1790575916.7797382}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 43962.192266504659
     operator_label: "cabinet"
@@ -322,8 +338,9 @@ objects:
     observations: 13
     first_seen: 1790575030.782089
     last_seen: 1790575917.7797382
-    misses: 0
+    existence: {probability: 1, updated: 1790575917.7797382, last_detected: 1790575917.7797382, last_absent: 1790575916.7797382}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 9129.6967346873134
     operator_label: ""
@@ -342,8 +359,9 @@ objects:
     observations: 7
     first_seen: 1790575033.7949071
     last_seen: 1790575954.6779437
-    misses: 0
+    existence: {probability: 1, updated: 1790575954.6779437, last_detected: 1790575954.6779437, last_absent: 1790575953.6779437}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 4631.2361933174543
     operator_label: ""
@@ -362,8 +380,9 @@ objects:
     observations: 33
     first_seen: 1790575033.7949071
     last_seen: 1790577225.375916
-    misses: 0
+    existence: {probability: 1, updated: 1790577225.375916, last_detected: 1790577225.375916, last_absent: 1790577224.375916}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 51532.972431628034
     operator_label: "bookshelf"
@@ -382,8 +401,9 @@ objects:
     observations: 39
     first_seen: 1790575080.277765
     last_seen: 1790576875.8781857
-    misses: 0
+    existence: {probability: 1, updated: 1790576875.8781857, last_detected: 1790576875.8781857, last_absent: 1790576874.8781857}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 115219.83575907815
     operator_label: "armchair"
@@ -402,8 +422,9 @@ objects:
     observations: 23
     first_seen: 1790575087.809943
     last_seen: 1790576986.7788413
-    misses: 0
+    existence: {probability: 1, updated: 1790576986.7788413, last_detected: 1790576986.7788413, last_absent: 1790576985.7788413}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 41422.11769612506
     operator_label: "crate"
@@ -422,8 +443,9 @@ objects:
     observations: 33
     first_seen: 1790575162.7779591
     last_seen: 1790576398.7779605
-    misses: 0
+    existence: {probability: 1, updated: 1790576398.7779605, last_detected: 1790576398.7779605, last_absent: 1790576397.7779605}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 78776.146049213363
     operator_label: ""
@@ -442,8 +464,9 @@ objects:
     observations: 17
     first_seen: 1790575185.8159606
     last_seen: 1790576398.7779605
-    misses: 0
+    existence: {probability: 1, updated: 1790576398.7779605, last_detected: 1790576398.7779605, last_absent: 1790576397.7779605}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 1475.6729279877618
     operator_label: "mug"
@@ -462,8 +485,9 @@ objects:
     observations: 37
     first_seen: 1790575162.7779591
     last_seen: 1790576398.7779605
-    misses: 0
+    existence: {probability: 1, updated: 1790576398.7779605, last_detected: 1790576398.7779605, last_absent: 1790576397.7779605}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 139004.53486041375
     operator_label: ""
@@ -482,8 +506,9 @@ objects:
     observations: 24
     first_seen: 1790575284.6779604
     last_seen: 1790575970.5846915
-    misses: 0
+    existence: {probability: 1, updated: 1790575970.5846915, last_detected: 1790575970.5846915, last_absent: 1790575969.5846915}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 7678.2433186308481
     operator_label: ""
@@ -502,8 +527,9 @@ objects:
     observations: 21
     first_seen: 1790575284.6779604
     last_seen: 1790577214.7779119
-    misses: 0
+    existence: {probability: 1, updated: 1790577214.7779119, last_detected: 1790577214.7779119, last_absent: 1790577213.7779119}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 10291.007881731168
     operator_label: ""
@@ -522,8 +548,9 @@ objects:
     observations: 25
     first_seen: 1790575284.6779604
     last_seen: 1790575851.4836323
-    misses: 0
+    existence: {probability: 1, updated: 1790575851.4836323, last_detected: 1790575851.4836323, last_absent: 1790575850.4836323}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 20491.899318361284
     operator_label: ""
@@ -542,8 +569,9 @@ objects:
     observations: 11
     first_seen: 1790575284.6779604
     last_seen: 1790577208.8777158
-    misses: 0
+    existence: {probability: 1, updated: 1790577208.8777158, last_detected: 1790577208.8777158, last_absent: 1790577207.8777158}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 4753.2997990376316
     operator_label: ""
@@ -562,8 +590,9 @@ objects:
     observations: 23
     first_seen: 1790575284.6779604
     last_seen: 1790577214.7779119
-    misses: 0
+    existence: {probability: 1, updated: 1790577214.7779119, last_detected: 1790577214.7779119, last_absent: 1790577213.7779119}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 42501.32303327322
     operator_label: "counter"
@@ -582,8 +611,9 @@ objects:
     observations: 17
     first_seen: 1790575347.8778119
     last_seen: 1790575983.8759081
-    misses: 0
+    existence: {probability: 1, updated: 1790575983.8759081, last_detected: 1790575983.8759081, last_absent: 1790575982.8759081}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 6512.5981823501643
     operator_label: ""
@@ -602,8 +632,9 @@ objects:
     observations: 3
     first_seen: 1790575368.8799489
     last_seen: 1790575436.2757437
-    misses: 0
+    existence: {probability: 0, updated: 1790575436.2757437, last_detected: 1790575436.2757437, last_absent: 1790575436.2767437}
     top_seen: true
+    still_seen: true
     state: removed
     best_view_score: 1011.6314827732276
     operator_label: ""
@@ -622,8 +653,9 @@ objects:
     observations: 2
     first_seen: 1790575825.3858347
     last_seen: 1790575954.6779437
-    misses: 0
+    existence: {probability: 0, updated: 1790575954.6779437, last_detected: 1790575954.6779437, last_absent: 1790575954.6789436}
     top_seen: true
+    still_seen: true
     state: removed
     best_view_score: 94178.790234375017
     operator_label: ""
@@ -642,8 +674,9 @@ objects:
     observations: 45
     first_seen: 1790576011.8783784
     last_seen: 1790577275.0779135
-    misses: 0
+    existence: {probability: 1, updated: 1790577275.0779135, last_detected: 1790577275.0779135, last_absent: 1790577274.0779135}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 53046.691789147633
     operator_label: "wardrobe"
@@ -662,8 +695,9 @@ objects:
     observations: 2
     first_seen: 1790576065.7961373
     last_seen: 1790576068.879679
-    misses: 0
+    existence: {probability: 0, updated: 1790576068.879679, last_detected: 1790576068.879679, last_absent: 1790576068.8806789}
     top_seen: true
+    still_seen: true
     state: removed
     best_view_score: 2177.1289789419825
     operator_label: ""
@@ -682,8 +716,9 @@ objects:
     observations: 3
     first_seen: 1790576083.6784198
     last_seen: 1790576888.6797519
-    misses: 0
+    existence: {probability: 0, updated: 1790576888.6797519, last_detected: 1790576888.6797519, last_absent: 1790576888.6807518}
     top_seen: false
+    still_seen: true
     state: removed
     best_view_score: 13789.777580022812
     operator_label: ""
@@ -702,8 +737,9 @@ objects:
     observations: 147
     first_seen: 1790576083.8799255
     last_seen: 1790577367.5776579
-    misses: 0
+    existence: {probability: 1, updated: 1790577367.5776579, last_detected: 1790577367.5776579, last_absent: 1790577366.5776579}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 94466.133265774901
     operator_label: "bed"
@@ -722,8 +758,9 @@ objects:
     observations: 56
     first_seen: 1790576186.8803077
     last_seen: 1790577317.6777325
-    misses: 0
+    existence: {probability: 1, updated: 1790577317.6777325, last_detected: 1790577317.6777325, last_absent: 1790577316.6777325}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 63283.71900903713
     operator_label: "shelf"
@@ -742,8 +779,9 @@ objects:
     observations: 5
     first_seen: 1790576224.7820146
     last_seen: 1790576333.7860842
-    misses: 0
+    existence: {probability: 1, updated: 1790576333.7860842, last_detected: 1790576333.7860842, last_absent: 1790576332.7860842}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 1592.9276567874476
     operator_label: ""
@@ -762,8 +800,9 @@ objects:
     observations: 15
     first_seen: 1790576228.6817753
     last_seen: 1790576398.7779605
-    misses: 0
+    existence: {probability: 1, updated: 1790576398.7779605, last_detected: 1790576398.7779605, last_absent: 1790576397.7779605}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 10496.263204183488
     operator_label: ""
@@ -782,8 +821,9 @@ objects:
     observations: 5
     first_seen: 1790576465.878417
     last_seen: 1790576540.8778517
-    misses: 0
+    existence: {probability: 1, updated: 1790576540.8778517, last_detected: 1790576540.8778517, last_absent: 1790576539.8778517}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 37875.756879558612
     operator_label: "potted plant"
@@ -802,8 +842,9 @@ objects:
     observations: 14
     first_seen: 1790576472.7775502
     last_seen: 1790577104.5779071
-    misses: 0
+    existence: {probability: 1, updated: 1790577104.5779071, last_detected: 1790577104.5779071, last_absent: 1790577103.5779071}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 21035.189386724029
     operator_label: ""
@@ -822,8 +863,9 @@ objects:
     observations: 8
     first_seen: 1790576472.7776501
     last_seen: 1790577095.6779258
-    misses: 0
+    existence: {probability: 1, updated: 1790577095.6779258, last_detected: 1790577095.6779258, last_absent: 1790577094.6779258}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 815.7218800066039
     operator_label: ""
@@ -842,8 +884,9 @@ objects:
     observations: 2
     first_seen: 1790576498.7756124
     last_seen: 1790576499.7775259
-    misses: 0
+    existence: {probability: 0, updated: 1790576499.7775259, last_detected: 1790576499.7775259, last_absent: 1790576499.7785258}
     top_seen: true
+    still_seen: true
     state: removed
     best_view_score: 45557.550656944513
     operator_label: ""
@@ -862,8 +905,9 @@ objects:
     observations: 2
     first_seen: 1790576524.6839409
     last_seen: 1790576536.7835574
-    misses: 0
+    existence: {probability: 0, updated: 1790576536.7835574, last_detected: 1790576536.7835574, last_absent: 1790576536.7845573}
     top_seen: false
+    still_seen: true
     state: removed
     best_view_score: 4058.876879978925
     operator_label: ""
@@ -882,8 +926,9 @@ objects:
     observations: 10
     first_seen: 1790576661.3816352
     last_seen: 1790576889.779814
-    misses: 0
+    existence: {probability: 1, updated: 1790576889.779814, last_detected: 1790576889.779814, last_absent: 1790576888.779814}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 2404.7542590228841
     operator_label: ""
@@ -902,8 +947,9 @@ objects:
     observations: 3
     first_seen: 1790576757.5816326
     last_seen: 1790576829.591634
-    misses: 0
+    existence: {probability: 0, updated: 1790576829.591634, last_detected: 1790576829.591634, last_absent: 1790576829.592634}
     top_seen: true
+    still_seen: true
     state: removed
     best_view_score: 56025.500094417694
     operator_label: ""
@@ -922,8 +968,9 @@ objects:
     observations: 4
     first_seen: 1790576884.6141834
     last_seen: 1790576885.6859708
-    misses: 0
+    existence: {probability: 0, updated: 1790576885.6859708, last_detected: 1790576885.6859708, last_absent: 1790576885.6869707}
     top_seen: true
+    still_seen: true
     state: removed
     best_view_score: 75761.154089283664
     operator_label: ""
@@ -942,8 +989,9 @@ objects:
     observations: 14
     first_seen: 1790576924.6778355
     last_seen: 1790577055.7779424
-    misses: 0
+    existence: {probability: 1, updated: 1790577055.7779424, last_detected: 1790577055.7779424, last_absent: 1790577054.7779424}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 18283.297678697272
     operator_label: "crate"
@@ -962,8 +1010,9 @@ objects:
     observations: 21
     first_seen: 1790576093.7819872
     last_seen: 1790577051.6819651
-    misses: 0
+    existence: {probability: 1, updated: 1790577051.6819651, last_detected: 1790577051.6819651, last_absent: 1790577050.6819651}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 58607.944414645317
     operator_label: "shelf"
@@ -982,8 +1031,9 @@ objects:
     observations: 3
     first_seen: 1790576924.6776333
     last_seen: 1790577051.6819651
-    misses: 0
+    existence: {probability: 1, updated: 1790577051.6819651, last_detected: 1790577051.6819651, last_absent: 1790577050.6819651}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 6881.8702208753675
     operator_label: "cardboard box"
@@ -1002,8 +1052,9 @@ objects:
     observations: 2
     first_seen: 1790606722.4193652
     last_seen: 1790606722.4193652
-    misses: 0
+    existence: {probability: 1, updated: 1790606722.4193652, last_detected: 1790606722.4193652, last_absent: 1790606721.4193652}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 0
     operator_label: "book"
@@ -1022,8 +1073,9 @@ objects:
     observations: 2
     first_seen: 1790606722.5014484
     last_seen: 1790606722.5014484
-    misses: 0
+    existence: {probability: 1, updated: 1790606722.5014484, last_detected: 1790606722.5014484, last_absent: 1790606721.5014484}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 0
     operator_label: "mug"
@@ -1042,8 +1094,9 @@ objects:
     observations: 2
     first_seen: 1790606722.5799725
     last_seen: 1790606722.5799725
-    misses: 0
+    existence: {probability: 1, updated: 1790606722.5799725, last_detected: 1790606722.5799725, last_absent: 1790606721.5799725}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 0
     operator_label: "bowl"
@@ -1062,8 +1115,9 @@ objects:
     observations: 8
     first_seen: 1790576761.2777901
     last_seen: 1790606722.6664555
-    misses: 0
+    existence: {probability: 1, updated: 1790606722.6664555, last_detected: 1790606722.6664555, last_absent: 1790606721.6664555}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 371.13501492887735
     operator_label: "bookshelf"
@@ -1082,8 +1136,9 @@ objects:
     observations: 2
     first_seen: 1790606722.7577851
     last_seen: 1790606722.7577851
-    misses: 0
+    existence: {probability: 1, updated: 1790606722.7577851, last_detected: 1790606722.7577851, last_absent: 1790606721.7577851}
     top_seen: true
+    still_seen: true
     state: active
     best_view_score: 0
     operator_label: "cardboard box"
@@ -1091,3 +1146,5 @@ objects:
     removed_by: ""
     box_pinned: true
     checked: true
+events:
+  []

@@ -4,6 +4,7 @@
  */
 
 #include <algorithm>
+#include <format>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -18,7 +19,7 @@ namespace
 
 /// Declares @p name with @p value as its default and leaves the parameter's value in @p value.
 template <typename T>
-void declareInto(rclcpp::Node& node, const std::string& name, T& value)
+void declareInto(rclcpp_lifecycle::LifecycleNode& node, const std::string& name, T& value)
 {
     if constexpr (std::is_same_v<T, int>)
     {
@@ -31,7 +32,7 @@ void declareInto(rclcpp::Node& node, const std::string& name, T& value)
 }
 
 /// The coverage.* parameters: what counts as a good view of the floor, faces and surfaces.
-CoverageParams coverageParams(rclcpp::Node& node)
+CoverageParams coverageParams(rclcpp_lifecycle::LifecycleNode& node)
 {
     CoverageParams coverage;
     declareInto(node, "coverage.min_range", coverage.min_range);
@@ -39,6 +40,7 @@ CoverageParams coverageParams(rclcpp::Node& node)
     declareInto(node, "coverage.max_range", coverage.max_range);
     declareInto(node, "coverage.well_seen", coverage.well_seen);
     declareInto(node, "coverage.face_redraw_reach", coverage.face_redraw_reach);
+    declareInto(node, "coverage.max_age_s", coverage.max_age_s);
     declareInto(node, "coverage.pixel_stride", coverage.pixel_stride);
     declareInto(node, "coverage.floor_incidence_limit", coverage.floor_incidence_limit);
     declareInto(node, "coverage.face_incidence_limit", coverage.face_incidence_limit);
@@ -47,7 +49,7 @@ CoverageParams coverageParams(rclcpp::Node& node)
 }
 
 /// The planner.* parameters: the robot's size and speed, and how viewpoints are chosen.
-PlannerParams plannerParams(rclcpp::Node& node)
+PlannerParams plannerParams(rclcpp_lifecycle::LifecycleNode& node)
 {
     PlannerParams planner;
     declareInto(node, "planner.robot_radius", planner.robot_radius);
@@ -96,7 +98,7 @@ PlannerParams plannerParams(rclcpp::Node& node)
  * @brief The objects.* parameters that shape the object map.
  * @throws std::invalid_argument When objects.self_box_m does not hold six values.
  */
-ObjectMapParams objectMapParams(rclcpp::Node& node)
+ObjectMapParams objectMapParams(rclcpp_lifecycle::LifecycleNode& node)
 {
     ObjectMapParams objects;
     declareInto(node, "objects.voxel", objects.voxel);
@@ -120,8 +122,42 @@ ObjectMapParams objectMapParams(rclcpp::Node& node)
     declareInto(node, "objects.min_score", objects.min_score);
     declareInto(node, "objects.min_match", objects.min_match);
     declareInto(node, "objects.position_tolerance", objects.position_tolerance);
-    declareInto(node, "objects.stale_after", objects.stale_after);
-    declareInto(node, "objects.remove_after", objects.remove_after);
+    // Whether objects are still there: a belief, worn down by each label's lifetime.
+    ExistenceParams& existence = objects.existence;
+    declareInto(node, "objects.existence.stale_below", existence.stale_below);
+    declareInto(node, "objects.existence.remove_below", existence.remove_below);
+    existence.default_mean_life_s = 3600.0 * node.declare_parameter<double>(
+                                                 "objects.existence.default_mean_life_h",
+                                                 existence.default_mean_life_s / 3600.0);
+    existence.labels = node.declare_parameter<std::vector<std::string>>(
+        "objects.existence.labels",
+        std::vector<std::string>{});
+    const auto lives_h = node.declare_parameter<std::vector<double>>(
+        "objects.existence.mean_life_h",
+        std::vector<double>{});
+    if (lives_h.size() != existence.labels.size())
+    {
+        throw std::invalid_argument(std::format(
+            "objects.existence.mean_life_h has {} values for {} labels",
+            lives_h.size(),
+            existence.labels.size()));
+    }
+    existence.mean_life_s.clear();
+    for (const double life_h : lives_h)
+    {
+        if (!(life_h > 0.0))
+        {
+            throw std::invalid_argument("objects.existence.mean_life_h must all be positive");
+        }
+        existence.mean_life_s.push_back(3600.0 * life_h);
+    }
+    if (!(existence.default_mean_life_s > 0.0) || !(existence.remove_below > 0.0) ||
+        !(existence.remove_below < existence.stale_below) || !(existence.stale_below < 1.0))
+    {
+        throw std::invalid_argument(
+            "objects.existence: default_mean_life_h must be positive and 0 < remove_below < "
+            "stale_below < 1");
+    }
     declareInto(node, "objects.merge_gap", objects.merge_gap);
     declareInto(node, "objects.support_merge_gap", objects.support_merge_gap);
     declareInto(node, "objects.top_layer_share", objects.top_layer_share);
@@ -130,9 +166,13 @@ ObjectMapParams objectMapParams(rclcpp::Node& node)
     declareInto(node, "objects.min_observations", objects.min_observations);
     declareInto(node, "objects.move_distance", objects.move_distance);
     declareInto(node, "objects.relink_s", objects.relink_s);
+    declareInto(node, "objects.moving_pose_error_rad", objects.moving_pose_error_rad);
+    declareInto(node, "objects.scan_absence_gap_s", objects.scan_absence_gap_s);
+    declareInto(node, "objects.scan_bin_rad", objects.scan_bin_rad);
     declareInto(node, "objects.max_events", objects.max_events);
     declareInto(node, "objects.confirm_s", objects.confirm_s);
     declareInto(node, "objects.sighting_gap_s", objects.sighting_gap_s);
+    declareInto(node, "objects.housekeeping_period_s", objects.housekeeping_period_s);
     declareInto(node, "objects.kin_similarity", objects.kin_similarity);
     declareInto(node, "objects.support_labels", objects.support_labels);
     return objects;
@@ -149,9 +189,23 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "still_linear", still_linear_);
     declareInto(*this, "still_angular", still_angular_);
     declareInto(*this, "settle_s", settle_s_);
+    declareInto(*this, "moving.max_angular_speed", moving_max_turn_rate_);
+    declareInto(*this, "moving.max_tf_age_s", moving_max_tf_age_s_);
     declareInto(*this, "tf_wait_s", tf_wait_s_);
     declareInto(*this, "resegment_period_s", resegment_period_s_);
+    declareInto(*this, "map_catch_up_s", map_catch_up_s_);
+    if (!(map_catch_up_s_ > 0.0))
+    {
+        throw std::invalid_argument(
+            "map_catch_up_s must be positive, got " + std::to_string(map_catch_up_s_));
+    }
     declareInto(*this, "autosave_period_s", autosave_period_s_);
+    declareInto(*this, "timing_period_s", timing_period_s_);
+    if (!(timing_period_s_ >= 0.0))
+    {
+        throw std::invalid_argument(
+            "timing_period_s must be 0 or more, got " + std::to_string(timing_period_s_));
+    }
     for (const auto& [name, period] : { std::pair{ "integrate_period_s", &integrate_period_s_ },
                                         std::pair{ "publish_period_s", &publish_period_s_ },
                                         std::pair{ "describe_period_s", &describe_period_s_ } })
@@ -194,13 +248,17 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "structure.min_clear", walls.min_clear);
     walls_ = WallLayers(walls);
 
-    coverage_ = CoverageMap(coverageParams(*this));
-    planner_  = ViewpointPlanner(plannerParams(*this));
+    coverage_       = CoverageMap(coverageParams(*this));
+    planner_        = ViewpointPlanner(plannerParams(*this));
+    planner_params_ = planner_.params();
     declareInto(*this, "floor_plan.max_wall_gap", max_wall_gap_);
     declareInto(*this, "floor_plan.max_furniture_depth", max_furniture_depth_);
     declareInto(*this, "floor_plan.min_wall_run", min_wall_run_);
     declareInto(*this, "floor_plan.max_wall_crack", max_wall_crack_);
     objects_ = ObjectMap(objectMapParams(*this));
+    // A moved object is looked for in its own room; read on the fusing thread only.
+    objects_.setRoomLookup(
+        [this](const Eigen::Vector2d& at) { return rooms_.labelAt(at.x(), at.y()); });
     declareInto(*this, "objects.fit_reach", map_fit_params_.reach);
     declareInto(*this, "objects.fit_max_growth", map_fit_params_.max_growth);
     declareInto(*this, "objects.fit_min_share", map_fit_params_.min_share);
@@ -227,7 +285,7 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "rooms.min_room_area", segmentation_params_.min_room_area);
     declareInto(*this, "rooms.split", segmentation_params_.split);
 
-    approach_params_.robot_radius = planner_.params().robot_radius;
+    approach_params_.robot_radius = planner_params_.robot_radius;
     declareInto(*this, "approach.standoff", approach_params_.standoff);
     declareInto(*this, "approach.max_standoff", approach_params_.max_standoff);
     declareInto(*this, "approach.margin", approach_params_.margin);
@@ -258,6 +316,32 @@ void WorldModelNode::declareParameters()
         1,
         declare_parameter<int>("keyframe.max", static_cast<int>(keyframe_max_))));
     declareInto(*this, "keyframe.max_age_s", keyframe_max_age_s_);
+
+    // A site's boundary and keep-out zones as Nav2's keepout filter reads them: exploration and
+    // the camera pass then plan only where the robot may go. Empty: off.
+    declareInto(*this, "planning.keepout_mask_topic", keepout_topic_);
+    // Each source's own values sit under source.<name>.; createSources() reads them at configure.
+    source_names_ = declare_parameter<std::vector<std::string>>(
+        "sources",
+        std::vector<std::string>{ "camera", "lidar" });
+    // Likewise each strategy under strategy.<name>.; createStrategies() makes them at configure.
+    strategy_names_ = declare_parameter<std::vector<std::string>>(
+        "strategies",
+        std::vector<std::string>{ "room_by_room",
+                                  "two_pass",
+                                  "frontier",
+                                  "coverage",
+                                  "target_search",
+                                  "reverify" });
+    declareInto(*this, "default_strategy", default_strategy_);
+    // Several robots: each under robot.<id>.; createRobots() reads them at configure.
+    robot_names_ =
+        declare_parameter<std::vector<std::string>>("robots", std::vector<std::string>{});
+    declareInto(*this, "claim_timeout_s", claim_timeout_s_);
+    if (!(claim_timeout_s_ > 0.0))
+    {
+        throw ConfigError("claim_timeout_s must be above 0");
+    }
 }
 
 }  // namespace canopy

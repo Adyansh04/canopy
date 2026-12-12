@@ -7,6 +7,9 @@
 # dwell_time) belong in a params file of the robot's, passed as params_file.
 /**:
   ros__parameters:
+    # Configure and activate on starting, alone or in a component container; false waits for a
+    # lifecycle manager or `ros2 lifecycle set`. world_model.launch.py sets it from autostart:=.
+    autostart: false
     map_frame: "map"
     base_frame: "base_footprint"
 
@@ -19,6 +22,8 @@
     integrate_period_s: 0.05
     publish_period_s: 1.0
     describe_period_s: 2.0
+    # How often ~/timing publishes each timed path's percentiles, s; 0 turns it off.
+    timing_period_s: 10.0
 
     # Frames count only after the base has been still for settle_s: mid-turn, a frame whose stamp
     # trails its capture, as a driver stamping arrival leaves it, lands degrees off. Judged over the
@@ -38,6 +43,13 @@
     # Raise it for a robot whose gait sways the camera more; the viewpoint log counts the frames
     # this rejects ("still frames turning").
     still_view_rad: 0.05
+    # Frames that fail the stillness gates still show what is gone and seed new candidates (never a
+    # confirmation, a box, a crop or coverage) while the base turns no faster than
+    # max_angular_speed (rad/s) at any odometry sample of settle_s, and an odometry sample lies
+    # within max_tf_age_s (s) of the frame, so its pose spans a short interpolation.
+    moving:
+      max_angular_speed: 0.3
+      max_tf_age_s: 0.05
     # Keyframes, on ~/<camera>/still_image while a detector reads them: one frame per view from a
     # still base and camera, segmented however long the detector takes. A view is new once the
     # optical axis turned keyframe.min_turn_rad (10 deg; a 17 deg posture tilt counts) or the
@@ -62,13 +74,89 @@
     # for a longer history. Keyframes keep their own depth and need none of it.
     frame_history_s: 12.0
 
-    # The cameras read. Camera N reads <prefix>depth/image_raw, <prefix>depth/camera_info,
-    # <prefix>color/image_raw and <prefix>instance_masks, prefix camera.N.prefix ("N/" unset);
-    # world_model.launch.py wires each to its driver's topics. Height, pitch and heading come from
-    # TF and camera_info, so cameras are added, moved or dropped here and in the launch alone.
-    # camera.N.coverage: false keeps a camera for objects and room views only.
-    cameras: ["camera"]
+    # What canopy observes, each configured under source.<name>. by its type:
+    #   camera_masks:    an RGB-D camera whose detector's instance masks are lifted through depth;
+    #                    depth_topic, info_topic, color_topic, masks_topic (RealSense names under
+    #                    the source's name unless set) and credits_coverage (false keeps it for
+    #                    objects and room views only). Height, pitch and heading come from TF.
+    #   observations_3d: canopy_msgs/Observation3DArray from any 3D detector; topic, queue.
+    #   detections_3d:   vision_msgs/Detection3DArray boxes; topic, queue.
+    #   scan_view:       a LiDAR's sensor_msgs/PointCloud2, for the wall band; topic.
+    # Every type also takes p_miss and p_false (0.1 and 0.05 unset): how often the source misses
+    # an object that is there, and reports one that is not, which weigh its detections and
+    # absences in the objects' beliefs. A key a source's type does not read fails configure.
+    # world_model.launch.py fills these in from its cameras:= and cloud_topic:= arguments.
+    sources: ["camera", "lidar"]
+    # How next_viewpoint plans: each name here is made from strategy.<name>.type (the name itself
+    # when unset) and its strategy.<name>.* values; a request names one or gets default_strategy.
+    # Built in: frontier, coverage, two_pass (frontiers until none is left, then coverage) and
+    # room_by_room (frontiers, then each room in turn: a look around with entry_look_headings
+    # headings, its camera viewpoints, on through the nearest doorway; a finished room opens again
+    # when SLAM grows it by reopen_area_share) and target_search (the request's target: each match
+    # looked at from verify_standoff_m, its glimpses looked at again, then the rooms it is likely in
+    # by room_types.yaml, then frontiers, then the rooms below unlikely_share; done when a verify look leaves a match believed above
+    # found_belief within verify_max_range_m, or, with nothing left to search, on a believed match
+    # it could never stand near).
+    # reverify patrols a long session: objects believed below verify_below, or not detected for
+    # verify_unseen_s, looked at again, then rooms whose floor was seen within coverage.max_age_s
+    # on less than fresh_floor_share of it looked around with look_headings headings from their
+    # most open spot.
+    strategies: ["room_by_room", "two_pass", "frontier", "coverage", "target_search", "reverify"]
+    default_strategy: "room_by_room"
+    # Several robots sharing this world model: robots, such as ["a", "b"], each with
+    # robot.<id>.base_frame and robot.<id>.odom_topic (unset: <id>/base_footprint and <id>/odom).
+    # A source names its robot in source.<name>.robot; next_viewpoint plans for the robot its
+    # request names, with strategies of its own; a room a robot works in is its own until it
+    # finishes the room or claim_timeout_s passes without a plan there, s. No robots: one robot on
+    # base_frame and odom.
+    claim_timeout_s: 120.0
+    strategy:
+      room_by_room:
+        entry_look_headings: 4
+        next_room: "nearest_doorway"
+        reopen_area_share: 0.2
+      target_search:
+        # From a match's footprint, m: about as near as the head camera sees the floor in front.
+        verify_standoff_m: 0.8
+        # Depth past this range is too coarse to confirm a small thing, m.
+        verify_max_range_m: 2.5
+        found_belief: 0.8
+        entry_look_headings: 4
+        reopen_area_share: 0.2
+        # A room whose type makes the target less likely than this share of its likeliest type
+        # waits until the frontiers are done: from a map that holds only the start room, a
+        # laptop is sought through the doors before the living room is combed for it.
+        unlikely_share: 0.5
+      reverify:
+        # Between objects.existence's stale_below (0.3) and certain: a look settles it early.
+        verify_below: 0.5
+        # Objects not detected for this long are looked at too, s; 0 looks only at doubtful ones.
+        # A patrol after furniture may have moved needs it: an old place seen empty is what lets
+        # the object found elsewhere keep its id.
+        verify_unseen_s: 0.0
+        verify_standoff_m: 0.8
+        fresh_floor_share: 0.5
+        look_headings: 4
+    source:
+      camera:
+        type: "camera_masks"
+        depth_topic: "camera/depth/image_raw"
+        info_topic: "camera/depth/camera_info"
+        color_topic: "camera/color/image_raw"
+        masks_topic: "camera/instance_masks"
+        credits_coverage: true
+        p_miss: 0.1
+        p_false: 0.05
+      lidar:
+        type: "scan_view"
+        topic: "cloud"
+        p_miss: 0.2
+        p_false: 0.05
     resegment_period_s: 5.0
+    # How long the map may stay unchanged before the viewpoints reached since are judged on it
+    # anyway, s: past a few of SLAM's map updates (slam_toolbox's map_update_interval, 5 s) and
+    # under the behaviour tree's wait for a next viewpoint (NextViewpoint's timeout_s, 30 s).
+    map_catch_up_s: 15.0
 
     coverage:
       min_range: 0.2
@@ -83,6 +171,9 @@
       # A face SLAM redraws this near an old one facing the same way keeps its credit, m: loop
       # closures move walls a cell or two, and without it the credit stays on the old cells.
       face_redraw_reach: 0.1
+      # Seen longer ago than this (s), a target counts as unsearched to find_objects again: a
+      # "not in the kitchen" from a day-old look is no answer. Exploration's goals do not age.
+      max_age_s: 86400.0
 
     # A keep-out mask (nav_msgs/OccupancyGrid, latched, cells at 100 kept out), such as a site's
     # boundary laid for Nav2's keepout filter: frontiers, the camera pass's viewpoints and the
@@ -200,13 +291,31 @@
       min_match: 0.55
       # AMCL's map drifts by about this much between visits.
       position_tolerance: 0.35
-      stale_after: 4
-      remove_after: 10
-      # The history: a box moving this far is a move, past AMCL's drift, m; an object that
-      # appears may be one of its label missing up to relink_s, s; max_events are kept.
+      # Whether an object is still there is a belief (Rosen et al.'s persistence filter):
+      # detections raise it, views that see through its place lower it, and time wears it down by
+      # its label's mean lifetime, h. Below stale_below it is stale, below remove_below removed.
+      # labels and mean_life_h are two lists of one length.
+      existence:
+        stale_below: 0.3
+        remove_below: 0.05
+        default_mean_life_h: 72.0
+        labels: ["cup", "mug", "bottle", "book", "chair", "table", "sofa", "bed", "cabinet"]
+        mean_life_h: [4.0, 4.0, 8.0, 24.0, 24.0, 720.0, 2160.0, 2160.0, 2160.0]
+      # The history: a box moving this far, past AMCL's drift, and clear of where it was is a
+      # move, m (one still over its old place has grown, as a sofa seen part at a time does); an
+      # object that appears up to relink_s from when one of its label was found missing may be
+      # that one, moved, s; max_events are kept.
       move_distance: 0.5
       relink_s: 3600.0
       max_events: 2000
+      # A view taken while moving may be turned this far from its pose (rad): it shows an object gone
+      # only where every pixel this far around (about 9 px at 433 px focal length) sees through.
+      moving_pose_error_rad: 0.02
+      # A LiDAR shows an object gone at most every scan_absence_gap_s (s): its scans repeat one
+      # look, and the belief takes each update as independent. Returns are binned by direction in
+      # scan_bin_rad steps (rad, 1 degree: about a voxel at 3 m).
+      scan_absence_gap_s: 1.0
+      scan_bin_rad: 0.0175
       # A table seen from two sides fuses into two parts that share no voxels but touch; tables and
       # shelves are also seen as legs and ends, apart, but never joined into anything longer.
       merge_gap: 0.10
@@ -218,13 +327,17 @@
       top_layer_share: 0.2
       top_clutter_height: 0.3
       # Anything real in view is detected in several frames of a dwell; one sighting that no
-      # second follows within confirm_s is a fragment cut from something else. Long enough for a
-      # later viewpoint in the same room to confirm what one at the edge of view caught once.
+      # second follows within confirm_s is a fragment cut from something else, and one seen only
+      # from a moving camera by then is blur. Long enough for a later viewpoint in the same room
+      # to confirm what one at the edge of view caught once.
       min_observations: 2
       confirm_s: 120.0
       # Detections closer together than this are one sighting, s: two cameras' frames of one
       # render arrive a few ms apart, a camera's next frame 100 ms later.
       sighting_gap_s: 0.05
+      # Between passes that merge duplicates and drop glimpses nothing confirmed, s, whatever the
+      # sources send.
+      housekeeping_period_s: 5.0
       # Embedding cosine at which two masks are the same kind of thing without sharing a label.
       # SigLIP 2 on masked crops of a test world's objects: unlike kinds median 0.69, 95th
       # percentile 0.80; at 0.85 1 % of unlike pairs pass. Lower, a bowl joins the table it
