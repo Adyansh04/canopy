@@ -107,6 +107,47 @@ TEST(ObjectHistory, KeepsTheIdOfAMugFoundElsewhereAfterItWentMissing)
     EXPECT_NEAR(moved->from->x(), 2.54, 0.05);
 }
 
+TEST(ObjectHistory, NamesTheMugThatWentMissingWhenOneAppearsInAnotherRoom)
+{
+    const Camera    camera;
+    ObjectMapParams params;
+    params.relink_s = 10.0;
+    ObjectMap map(params);
+    map.setRoomLookup([](const Eigen::Vector2d& at) { return at.x() < 4.0 ? 1 : 2; });
+    const auto pose = camera.pose(2.6, 0.6, std::numbers::pi / 2.0);
+    const Box  other_table{ "table", { 4.5, 1.0, 0.0 }, { 5.7, 1.8, 0.75 } };
+    const Box  far_mug{ "mug", { 5.0, 1.3, 0.75 }, { 5.08, 1.38, 0.85 } };
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, pose, { kTable, kMug, kWall }, { kTable, kMug }, stamp));
+    }
+    const int first = byLabel(map, "mug")->id;
+    for (int step = 0; step < 12; ++step)
+    {
+        fuse(map, render(camera, pose, { kTable, kWall }, { kTable }, 30.0 + step));
+    }
+    const auto old = std::ranges::find_if(map.objects(), [&](const MappedObject& object) {
+        return object.id == first;
+    });
+    ASSERT_NE(old, map.objects().end());
+    const double empty = old->existence.lastAbsent();
+    ASSERT_GT(empty - old->last_seen, params.relink_s);
+    // Long after its last sighting, but soon after its place was seen empty: within relink_s.
+    const auto there = camera.pose(5.1, 0.6, std::numbers::pi / 2.0);
+    for (const double stamp : { empty + 3.0, empty + 4.0 })
+    {
+        fuse(
+            map,
+            render(camera, there, { other_table, far_mug, kWall }, { other_table, far_mug }, stamp));
+    }
+    const auto appeared = std::ranges::find_if(map.events(), [&](const ObjectEvent& event) {
+        return event.kind == ObjectEvent::Kind::kAppeared && event.label == "mug" &&
+               event.id != first;
+    });
+    ASSERT_NE(appeared, map.events().end());  // Another room: a new mug, not the old one moved.
+    EXPECT_EQ(appeared->other, first);
+}
+
 TEST(ObjectHistory, ASofaSeenPartAtATimeHasNotMoved)
 {
     // 3.6 m long: the first view takes in its left part, the second all of it.

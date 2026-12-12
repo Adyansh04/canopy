@@ -71,6 +71,31 @@ TEST(ObjectMoves, ATableMoved2mKeepsItsIdAndTakesItsNewPlace)
     EXPECT_NEAR(move->from->x(), 0.6, 0.15);
 }
 
+TEST(ObjectMoves, AMoveIsReportedWhenTheHistoryIsFull)
+{
+    const Camera    camera = longView();
+    const auto      pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMapParams params;
+    params.max_events = 1;  // Full from the first event on: each new one drops an old one.
+    ObjectMap map(params);
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, pose, { kHere }, { kHere }, stamp));
+    }
+    ASSERT_EQ(map.events().size(), 1U);
+
+    std::vector<ObjectEvent::Kind> reported;
+    for (const double stamp : { 3.0, 4.0, 5.0 })
+    {
+        for (const ObjectEvent& event :
+             fuse(map, render(camera, pose, { kThere }, { kThere }, stamp)).events)
+        {
+            reported.push_back(event.kind);
+        }
+    }
+    EXPECT_THAT(reported, ::testing::Contains(ObjectEvent::Kind::kMoved));
+}
+
 TEST(ObjectMoves, ATableSeenAtItsNewPlaceFirstKeepsItsIdOnceTheOldIsSeenEmpty)
 {
     const Camera camera = longView();
@@ -212,6 +237,21 @@ TEST(ObjectMoves, AnObjectSeenOnlyWhileMovingStaysACandidate)
     ASSERT_NE(table, nullptr);
     EXPECT_TRUE(map.confirmed(*table));
     EXPECT_GT(table->best_view_score, 0.0);
+}
+
+TEST(ObjectMoves, ACandidateSeenOnlyWhileMovingIsDroppedAtConfirmS)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0, 3.0 })
+    {
+        fuse(map, render(camera, pose, { kHere }, { kHere }, stamp), FrameMotion::kMoving);
+    }
+    const double window = ObjectMapParams{}.confirm_s;
+    EXPECT_EQ(map.pruneUnconfirmed(window - 10.0), 0);  // A still look may yet confirm it.
+    EXPECT_EQ(map.pruneUnconfirmed(window + 10.0), 1);
+    EXPECT_EQ(byLabel(map, "table"), nullptr);
 }
 
 TEST(ObjectMoves, AGlimpseSeenOnceWhileMovingWaitsForASecondSighting)

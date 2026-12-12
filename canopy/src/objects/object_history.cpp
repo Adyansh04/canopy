@@ -91,6 +91,7 @@ void ObjectMap::noteChanges(double stamp)
 void ObjectMap::record(ObjectEvent event)
 {
     events_.push_back(std::move(event));
+    ++recorded_;
     while (events_.size() > static_cast<std::size_t>(std::max(params_.max_events, 0)))
     {
         events_.pop_front();
@@ -159,9 +160,11 @@ int ObjectMap::missingKin(const MappedObject& object) const
     const MappedObject* kin = nullptr;
     for (const MappedObject& other : objects_)
     {
-        const double gap = object.first_seen - other.last_seen;
+        // From the look that found it gone, as movedFrom() counts it.
+        const double apart = std::abs(object.first_seen - other.existence.lastAbsent());
         if (other.id == object.id || other.state == ObjectState::kActive || !confirmed(other) ||
-            other.label() != object.label() || gap < 0.0 || gap > params_.relink_s)
+            other.label() != object.label() || object.first_seen < other.last_seen ||
+            apart > params_.relink_s)
         {
             continue;
         }

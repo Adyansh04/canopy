@@ -327,8 +327,9 @@
       top_layer_share: 0.2
       top_clutter_height: 0.3
       # Anything real in view is detected in several frames of a dwell; one sighting that no
-      # second follows within confirm_s is a fragment cut from something else. Long enough for a
-      # later viewpoint in the same room to confirm what one at the edge of view caught once.
+      # second follows within confirm_s is a fragment cut from something else, and one seen only
+      # from a moving camera by then is blur. Long enough for a later viewpoint in the same room
+      # to confirm what one at the edge of view caught once.
       min_observations: 2
       confirm_s: 120.0
       # Detections closer together than this are one sighting, s: two cameras' frames of one

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <utility>
 #include <variant>
@@ -236,7 +237,9 @@ void ObjectMap::absorbView(
 FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
 {
     ++version_;
-    const std::span<const Observation> observations = batch.observations();
+    // Counted, not read off events_: a full history drops one old event for each new one.
+    const std::uint64_t                recorded_before = recorded_;
+    const std::span<const Observation> observations    = batch.observations();
     if (detections_.size() < observations.size())
     {
         detections_.resize(observations.size());
@@ -391,7 +394,6 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
         }
         last_housekeeping_ = now;
     }
-    const std::size_t known = events_.size();
     // An object found again elsewhere keeps its id: what the batch saw of it is the old object's.
     for (const auto& [dropped, kept] : linkMoves(now))
     {
@@ -403,9 +405,9 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
     }
     relateSupports();
     noteChanges(now);
-    fused.events.assign(
-        events_.begin() + static_cast<std::ptrdiff_t>(std::min(known, events_.size())),
-        events_.end());
+    const auto fresh = static_cast<std::ptrdiff_t>(
+        std::min<std::uint64_t>(recorded_ - recorded_before, events_.size()));
+    fused.events.assign(events_.end() - fresh, events_.end());
     std::ranges::sort(fused.changed_ids);
     fused.changed_ids.erase(
         std::unique(fused.changed_ids.begin(), fused.changed_ids.end()),

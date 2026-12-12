@@ -85,7 +85,7 @@ struct ObjectMapParams
     ExistenceParams existence;
     int             max_voxels = 20000;  ///< Per object; big furniture is thinned beyond it.
     int    min_observations    = 2;      ///< Fewer, this long after the first: a fragment, dropped.
-    double confirm_s           = 120.0;  ///< s.
+    double confirm_s           = 120.0;  ///< Unconfirmed this long after the first: dropped, s.
     double sighting_gap_s      = 0.05;   ///< Detections closer in time are one sighting, s.
     double box_trim            = 0.02;   ///< Share of footprint points left off each box side.
     double turned_area_ratio   = 0.7;    ///< A box leaves the walls only this much tighter.
@@ -353,7 +353,7 @@ public:
     /// Merges duplicates: objects close together that overlap and agree on what they are.
     int mergeDuplicates();
 
-    /// Drops objects seen fewer than min_observations times in the confirm_s after the first.
+    /// Drops objects still unconfirmed confirm_s after their first sighting.
     int pruneUnconfirmed(double now);
 
     /// Seen often enough, once from a still camera, to be real rather than a glimpse still
@@ -474,8 +474,8 @@ private:
 
     void record(ObjectEvent event);
     void note(const MappedObject& object, double stamp);
-    /// The id of a confirmed object of @p object's label that went missing in the relink_s before
-    /// it appeared, the most recent; 0 if none.
+    /// The id of a confirmed object of @p object's label whose place was seen empty within
+    /// relink_s of its appearing, the most recently seen; 0 if none.
     [[nodiscard]] int missingKin(const MappedObject& object) const;
 
     ObjectMapParams                params_;
@@ -483,8 +483,9 @@ private:
     std::vector<std::string>       dropped_;
     std::map<int, Noted>           noted_;
     std::deque<ObjectEvent>        events_;
-    std::uint64_t                  version_ = 0;
-    int                            next_id_ = 1;
+    std::uint64_t                  recorded_ = 0;  // Events ever recorded, for a step's own.
+    std::uint64_t                  version_  = 0;
+    int                            next_id_  = 1;
     std::optional<double>          last_housekeeping_;    // When merging and pruning last ran, s.
     std::vector<SensorReliability> reliabilities_;        // By SourceId.
     std::function<int(const Eigen::Vector2d&)> room_of_;  // Room label at a point; 0 outside.
