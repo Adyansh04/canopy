@@ -1,38 +1,67 @@
 # canopy
 
-A world model for ROS 2 robots that explore buildings. On top of the SLAM map it keeps:
+A world model for ROS 2 robots that explore buildings. On top of the SLAM map it keeps the
+**rooms**, the **objects** in them and how much of every room the **cameras** have seen. It plans
+where the robot should stand and look next, and answers "where is the mug" and "how do I get
+there", so missions name targets instead of carrying coordinates.
 
-- the **rooms** and the doorways between them,
-- the **objects** in each room, found by an open-vocabulary detector,
-- how much of every room the robot's **cameras** have actually seen.
+![canopy: the robot walks a building, rooms and objects appear as its cameras see them, a moved table keeps its id, and a query finds the mug](canopy/doc/architecture.svg)
 
-It plans where to stand and look next, and answers "where is the dustbin" and "how do I get
-there", so missions name targets instead of carrying coordinates. The models run on the host GPU,
-and the ROS messages never name one.
+Built for ROS 2 Lyrical (Ubuntu 26.04), C++20. The models run on the host GPU, and no ROS message
+names one.
 
-```mermaid
-flowchart LR
-    CAM[/RGB-D cameras/] --> DET[canopy_perception<br/>detector]
-    DET <-- ZMQ --> SRV[(servers/<br/>semantic_server.py)]
-    DET -- InstanceMaskArray --> WM[canopy<br/>world model]
-    CAM --> WM
-    MAP[/SLAM map, LiDAR, TF/] --> WM
-    WM -- DescribeRequest --> DES[canopy_perception<br/>object_describer]
-    DES <-- ZMQ --> SRV
-    DES -- Description --> WM
-    WM -- rooms, objects,<br/>viewpoints --> BT[your behavior tree<br/>or agent]
-```
+## What it does
+
+**Maps a building**
+
+- Rooms and the doorways between them, cut from the SLAM map and typed by what is in them
+  (kitchen, office), with a floor plan whose walls are closed.
+- Objects from an open-vocabulary detector: masks and depth lifted into 3D boxes, confirmed by a
+  second sighting, merged when two views see one thing, and named by a vision-language model.
+- Camera coverage: how much of each room's floor the cameras have seen, and when.
+
+**Keeps the map live**
+
+- Each object carries a belief that it is still there. A look that sees through its place, or a
+  LiDAR sweep across it, counts against it; a sighting counts for it.
+- An object found somewhere new keeps its id once its old place is seen empty, and every change
+  is an event: appeared, moved (and from where), missing, seen again, removed.
+
+**Explores**
+
+- `next_viewpoint` plans where to stand and which way to look, by a named strategy:
+  `room_by_room` (the default), `two_pass`, `frontier`, `coverage`, `target_search` to look for one
+  thing, and `reverify` to patrol a known building for what changed.
+- Behaviour tree nodes (`canopy_behaviors`) walk that loop with Nav2; any agent can call the
+  services instead.
+
+**Answers**
+
+- `find_objects`: by name or synonym, in a room, `on`, `in` or `under` another, near a point,
+  seen since a time, above a belief. "Not found" says how much of the place was seen.
+- `get_approach_pose`: where to stand to reach an object, square to its clearest side.
+- `object_history`: what happened to an object, oldest first.
+
+**Fits a robot**
+
+- Inputs are configuration: RGB-D cameras with a detector, 3D detectors (`vision_msgs` boxes or
+  canopy's own), and a LiDAR cloud for the walls. Mock detectors stand in for simulation.
+- One canopy serves several robots, each keeping the room it works in until it is done.
+- A lifecycle component: fusion runs on one thread and publishes a snapshot after each change;
+  queries, planning and saving read snapshots and never wait for it.
+- The world is saved to a folder (`world.yaml`, the maps, a picture, a scene graph as JSON) and
+  resumed on the next run. A web editor checks and fixes it by hand.
+
+## Packages
 
 | Part | What it is |
 |---|---|
-| [`canopy`](canopy) | The world model: rooms, camera coverage, objects, the viewpoint planner, and the ROS node around them. |
-| [`canopy_msgs`](canopy_msgs) | Its interfaces: instance masks, rooms, objects, describer requests, and the search and exploration services. |
-| [`canopy_perception`](canopy_perception) | The front end: a detector and a describer that ask the model servers, and a mock detector for simulators. |
-| [`canopy_behaviors`](canopy_behaviors) | Behavior tree nodes for canopy's services and example trees that explore, search and patrol with Nav2. |
+| [`canopy`](canopy) | The world model: rooms, coverage, objects, the strategies and planner, and the lifecycle node around them. |
+| [`canopy_msgs`](canopy_msgs) | Its interfaces: masks, 3D observations, rooms, objects, events, and the exploration and search services. |
+| [`canopy_perception`](canopy_perception) | The front end: a detector and a describer that ask the model servers, a segmenter, and mock detectors for simulators. |
+| [`canopy_behaviors`](canopy_behaviors) | Behavior tree nodes (`NextViewpoint`, `ReportViewpoint`, `LookAround`, `FindObjects`, `GetApproachPose`, `SaveWorld`), a runner, and trees that explore, search and patrol with Nav2. |
 | [`servers`](servers) | The models, on the host GPU: YOLOE-26 detection (SAM 3.1 runs in TensorRT in sam3_inference), SigLIP 2 embeddings, and Gemini or a local Qwen VLM for names and room types. Not a ROS package. |
-| [`editor`](editor) | A web page for checking a saved world by hand after a run: relabel, rename, delete, merge, split, move or add objects, and retype rooms. Not a ROS package. How to use it: [editor/doc/guide.md](editor/doc/guide.md). |
-
-Built for ROS 2 Lyrical (Ubuntu 26.04), C++20.
+| [`editor`](editor) | A web page for checking a saved world by hand: relabel, rename, delete, merge, split, move or add objects, and retype rooms. Not a ROS package. How to use it: [editor/doc/guide.md](editor/doc/guide.md). |
 
 ## In pictures
 
@@ -117,7 +146,10 @@ The robot needs:
 - its own values in `params_file`: footprint radius, walking and turning speeds, how long to wait
   for the detector;
 - something to walk it through the exploration loop that [`canopy`](canopy#the-exploration-loop)
-  describes. Nav2's `NavigateToPose` and `Spin` are enough.
+  describes. Nav2's `NavigateToPose` and `Spin` are enough, and `canopy_behaviors` has the trees.
+
+A world saved by an older canopy, in the retired `G1WM` format, is upgraded once in place with
+`canopy/scripts/upgrade_world.py <world_dir>`.
 
 ## How well it does
 
@@ -139,6 +171,22 @@ With a real detector:
 - YOLOE confuses furniture of one material on the simulator's renders (desk, cabinet, TV stand)
   and misses mugs and bowls on tables.
 - The describer names most of them correctly.
+
+The same robot in three buildings, with SAM 3.1:
+
+| Run | Building | Result |
+|---|---|---|
+| Explore, `room_by_room` | apartment, 6 rooms | 32 min, twice |
+| Explore, `room_by_room` | home, 7 rooms, L-shaped and angled | 15 and 17 min |
+| Explore, `room_by_room` | warehouse, a hall of racks, a break room and an office | 61 and 66 min |
+| Search, `target_search` | warehouse: the forklift | found in 7 and 4 min |
+| Search, `target_search` | home: the toilet | found in 3 min |
+| Search, `target_search` | apartment: a piano, a toy robot | "none found" after every room, 29 and 27 min |
+| Explore, then three `reverify` patrols, furniture moved before each | apartment, 9 tracked pieces | ids kept, round by round: 8, 5, 3 and 4 of 9 |
+
+Pieces that kept their ids include the coffee table, moved 3.5 m and back, both armchairs and the
+sofa. Look-alike chairs got new ids, and the mug and bowl riding on the moved table were not found
+again.
 
 ## Used by
 
