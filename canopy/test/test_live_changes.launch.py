@@ -10,6 +10,7 @@ through A to a wall behind it, and the cabinet turns up 2.5 m along at B. The ev
 from __future__ import annotations
 
 import os
+import re
 import time
 import unittest
 
@@ -169,7 +170,10 @@ class TestLiveChanges(unittest.TestCase):
         moved = self.wait_for("moved", B, scan=True)
         self.assertEqual(moved.id, appeared.id)
         self.assertAlmostEqual(moved.position.x, B[0], delta=0.2)
-        self.assertIn("from 2.0", moved.detail)
+        # The detail names where it moved from, "from x, y": the old place, give or take the box.
+        origin = re.search(r"from (-?[0-9.]+), (-?[0-9.]+)", moved.detail)
+        self.assertIsNotNone(origin, moved.detail)
+        self.assertAlmostEqual(float(origin.group(1)), A[0], delta=0.2)
         self.assertTrue(self.find.wait_for_service(timeout_sec=TIMEOUT_S))
         future = self.find.call_async(FindObjects.Request(query="cabinet"))
         rclpy.spin_until_future_complete(self.node, future, timeout_sec=5.0)
