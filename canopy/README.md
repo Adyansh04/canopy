@@ -247,10 +247,9 @@ likeliest in by `room_types.yaml` (the nearest of equals first), each with a loo
 entering, and follows frontiers to rooms not mapped yet. A room where the target is less likely
 than `unlikely_share` of its likeliest room type waits until the frontiers are done. A match with
 no reachable spot near it yet is looked at once the map around it is known. It answers done with
-the find's `target_id`
-once a verify look leaves it believed above `found_belief` within `verify_max_range_m`; when
-nothing is left to search, with a believed match it could never stand near (the answer says so);
-otherwise with no `target_id`.
+the find's `target_id` once a verify look within `verify_max_range_m` sees it again and leaves it
+believed above `found_belief`; when nothing is left to search, with a believed match no close look
+saw again (the answer says so); otherwise with no `target_id`.
 
 `reverify` patrols a long session: it looks again at each object believed below `verify_below`,
 or, with `verify_unseen_s` above 0, not detected for that long, nearest first; a look that sees

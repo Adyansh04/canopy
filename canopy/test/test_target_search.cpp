@@ -30,7 +30,7 @@ namespace
 {
 
 /// A mug at (@p x, @p y), seen from (@p seen_x, @p seen_y); confirmed unless @p glimpse.
-std::shared_ptr<const MappedObject>
+std::shared_ptr<MappedObject>
 mug(int id, double x, double y, bool glimpse = false, double seen_x = 0.0, double seen_y = 0.0)
 {
     auto object          = std::make_shared<MappedObject>();
@@ -121,8 +121,9 @@ struct Search
 
 TEST(TargetSearch, VerifiesAMatchUpCloseThenReportsItFound)
 {
-    Search run({ 7.5, 4.0, 0.0 });
-    run.snapshot.objects = { mug(7, 2.6, 4.4) };  // On the table in the far room.
+    Search     run({ 7.5, 4.0, 0.0 });
+    const auto seen      = mug(7, 2.6, 4.4);  // On the table in the far room.
+    run.snapshot.objects = { seen };
 
     const StrategyPlan verify = run.next();
     ASSERT_EQ(verify.plan.status, PlanStatus::kViewpoint) << verify.plan.reason;
@@ -137,10 +138,27 @@ TEST(TargetSearch, VerifiesAMatchUpCloseThenReportsItFound)
         0.5);
 
     run.visit(verify.plan.viewpoint);
+    run.now_s = 20.0;
+    seen->existence.observe(run.now_s, true, {});  // The close look sees it.
     const StrategyPlan found = run.next();
     EXPECT_EQ(found.plan.status, PlanStatus::kDone);
     EXPECT_EQ(found.plan.viewpoint.target, 7);
     EXPECT_THAT(found.plan.reason, ::testing::HasSubstr("found mug O7"));
+}
+
+TEST(TargetSearch, SearchesOnWhenTheCloseLookBringsNoSighting)
+{
+    Search run({ 7.5, 4.0, 0.0 });
+    run.snapshot.objects      = { mug(7, 2.6, 4.4) };
+    const StrategyPlan verify = run.next();
+    ASSERT_EQ(verify.plan.viewpoint.kind, ViewpointKind::kVerify);
+    // At the spot, but its frames never reached the map: the old sightings alone are no find.
+    run.visit(verify.plan.viewpoint);
+    run.now_s = 20.0;
+
+    const StrategyPlan after = run.next();
+    ASSERT_EQ(after.plan.status, PlanStatus::kViewpoint) << after.plan.reason;
+    EXPECT_NE(after.plan.viewpoint.kind, ViewpointKind::kVerify);
 }
 
 TEST(TargetSearch, SearchesOnWhenTheMatchIsNoLongerBelievedUpClose)
@@ -196,7 +214,7 @@ TEST(TargetSearch, TakesAMatchSeenFromAfarOnlyWhenNothingIsLeftToSearch)
     EXPECT_GT(searched, 3);  // The rooms were searched before the far match was taken.
     ASSERT_EQ(planned.plan.status, PlanStatus::kDone) << planned.plan.reason;
     EXPECT_EQ(planned.plan.viewpoint.target, 7);
-    EXPECT_THAT(planned.plan.reason, ::testing::HasSubstr("no reachable spot near it"));
+    EXPECT_THAT(planned.plan.reason, ::testing::HasSubstr("not seen again up close"));
 }
 
 TEST(TargetSearch, LooksAgainAtAGlimpseOfItFromWhereItWasSeen)
