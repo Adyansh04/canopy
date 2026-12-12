@@ -52,6 +52,26 @@ names one.
 - The world is saved to a folder (`world.yaml`, the maps, a picture, a scene graph as JSON) and
   resumed on the next run. A web editor checks and fixes it by hand.
 
+## See it work
+
+Three runs of the simulated Unitree G1 with SAM 3.1 on its head and chest cameras. Each clip shows
+the map canopy builds in RViz, both cameras with their masks, and a caption for each step.
+
+**Exploring a home.** No map to start: the robot walks the frontiers, rooms are cut from the map
+and typed, objects are fused in 3D, and the camera pass clears the floor still to see.
+
+https://github.com/user-attachments/assets/ea1e355c-df28-4d11-b519-77a570908792
+
+**Finding a forklift.** `target_search` in a warehouse it has never seen: likely rooms first, a
+second look at a glimpse, then a close look before it reports the find.
+
+https://github.com/user-attachments/assets/6bfac324-11ed-478a-984e-b56c2effb293
+
+**Furniture moved, ids kept.** A saved apartment patrolled with `reverify` after furniture was
+moved: the sofa and two armchairs are found at their new places under their old ids.
+
+https://github.com/user-attachments/assets/d804ff6c-004b-4846-a438-2d5368226e91
+
 ## Packages
 
 | Part | What it is |
