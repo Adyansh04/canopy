@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<!--
+  One patrol of a long session with canopy's reverify strategy: objects now in doubt looked at
+  again, rooms seen too long ago looked around, then the world saved. Run it again for the next
+  patrol.
+-->
+<root BTCPP_format="4" main_tree_to_execute="Reverify">
+  <include path="visit_viewpoints.xml"/>
+  <BehaviorTree ID="Reverify">
+    <Sequence name="patrol_then_save">
+      <SubTree ID="VisitViewpoints" _autoremap="true" name="patrol" strategy="reverify" target="" dwell_s="2.0"
+               found="{found}"/>
+      <SaveWorld name="save_the_world"/>
+    </Sequence>
+  </BehaviorTree>
+</root>

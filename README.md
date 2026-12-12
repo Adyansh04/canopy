@@ -28,6 +28,7 @@ flowchart LR
 | [`canopy`](canopy) | The world model: rooms, camera coverage, objects, the viewpoint planner, and the ROS node around them. |
 | [`canopy_msgs`](canopy_msgs) | Its interfaces: instance masks, rooms, objects, describer requests, and the search and exploration services. |
 | [`canopy_perception`](canopy_perception) | The front end: a detector and a describer that ask the model servers, and a mock detector for simulators. |
+| [`canopy_behaviors`](canopy_behaviors) | Behavior tree nodes for canopy's services and example trees that explore, search and patrol with Nav2. |
 | [`servers`](servers) | The models, on the host GPU: YOLOE-26 detection (SAM 3.1 runs in TensorRT in sam3_inference), SigLIP 2 embeddings, and Gemini or a local Qwen VLM for names and room types. Not a ROS package. |
 | [`editor`](editor) | A web page for checking a saved world by hand after a run: relabel, rename, delete, merge, split, move or add objects, and retype rooms. Not a ROS package. How to use it: [editor/doc/guide.md](editor/doc/guide.md). |
 
@@ -97,7 +98,7 @@ The tests need no robot, simulator or GPU, and CI (`.github/workflows/ci.yml`) r
 pull request:
 
 ```bash
-cd ~/ws && colcon test --packages-select canopy_msgs canopy_perception canopy && colcon test-result
+cd ~/ws && colcon test --packages-select canopy_msgs canopy_perception canopy canopy_behaviors && colcon test-result
 cd ~/ws/src/canopy && python3 -m unittest servers/test_semantic_server.py editor/test_canopy_editor.py
 ```
 

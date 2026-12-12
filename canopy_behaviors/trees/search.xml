@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<!--
+  Looks for the root blackboard's `target`, such as mug, with canopy's target_search: each match
+  looked at up close, its glimpses looked at again, the rooms it is likeliest in, then frontiers.
+  Succeeds once canopy reports it found, the find's id in `found`; fails once every room is
+  searched without it. Run it with the runner's blackboard parameter set to ["target=mug"].
+-->
+<root BTCPP_format="4" main_tree_to_execute="Search">
+  <include path="visit_viewpoints.xml"/>
+  <BehaviorTree ID="Search">
+    <Sequence name="search_until_found">
+      <SubTree ID="VisitViewpoints" _autoremap="true" name="search_the_building" strategy="target_search"
+               target="{target}" dwell_s="2.0" found="{found}"/>
+      <ScriptCondition name="found_it" code="found != ''"/>
+    </Sequence>
+  </BehaviorTree>
+</root>
