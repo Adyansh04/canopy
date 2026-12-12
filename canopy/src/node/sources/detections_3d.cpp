@@ -86,7 +86,11 @@ private:
                                    static_cast<float>(detection.bbox.size.y),
                                    static_cast<float>(detection.bbox.size.z)),
                                      .yaw = yawOf(Eigen::Quaterniond(in_map.rotation())) };
-        Observation             observation;
+        if (!usableBox(box))
+        {
+            return;  // A NaN or a 100 m box would stall fusion sampling it.
+        }
+        Observation observation;
         observation.source        = config_.id;
         observation.robot         = config_.robot;
         observation.stamp         = stamp;

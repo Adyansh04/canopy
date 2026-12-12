@@ -531,7 +531,21 @@ void WorldModelNode::saveIfDirty()
     }
 }
 
-WorldModelNode::~WorldModelNode() { saveIfDirty(); }
+WorldModelNode::~WorldModelNode()
+{
+    // Nothing may leave a destructor: a last save that throws is logged and lost.
+    try
+    {
+        saveIfDirty();
+    }
+    catch (const std::exception& error)
+    {
+        RCLCPP_ERROR(get_logger(), "mapping since the last save is lost: %s", error.what());
+    }
+    // Their queued jobs reach members declared after them: finish and join while those live.
+    planner_worker_.reset();
+    saver_worker_.reset();
+}
 
 void WorldModelNode::onPlanner(std::function<void()> work)
 {
@@ -578,12 +592,15 @@ void WorldModelNode::onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& m
         RCLCPP_WARN(get_logger(), "map data does not match its size; ignored");
         return;
     }
-    onPlanner([this] { planner_.mapUpdated(); });
     cv::Mat cells = classifyOccupancy(map->data.data(), geometry);
     if (!cells_.empty() && geometry == geometry_ && cv::countNonZero(cells != cells_) == 0)
     {
-        return;  // The map server republishing the same map.
+        // The same map again: SLAM may not have taken in the robot's last poses yet; runPlan
+        // judges them on it once map_catch_up_s has passed.
+        return;
     }
+    last_map_change_ = now();
+    onPlanner([this] { planner_.mapUpdated(); });
     rooms_.resample(geometry);
     // The walls seen so far stay where they are when SLAM grows or shifts the map.
     walls_.setGeometry(geometry);

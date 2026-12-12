@@ -93,13 +93,14 @@
     # room_by_room (frontiers, then each room in turn: a look around with entry_look_headings
     # headings, its camera viewpoints, on through the nearest doorway; a finished room opens again
     # when SLAM grows it by reopen_area_share) and target_search (the request's target: each match
-    # looked at from verify_standoff_m, its glimpses looked at again, then the rooms it is likeliest
-    # in by room_types.yaml, then frontiers; done when a verify look leaves a match believed above
+    # looked at from verify_standoff_m, its glimpses looked at again, then the rooms it is likely in
+    # by room_types.yaml, then frontiers, then the rooms below unlikely_share; done when a verify look leaves a match believed above
     # found_belief within verify_max_range_m, or, with nothing left to search, on a believed match
     # it could never stand near).
-    # reverify patrols a long session: objects believed below verify_below looked at again, then
-    # rooms whose floor was seen within coverage.max_age_s on less than fresh_floor_share of it
-    # looked around with look_headings headings from their most open spot.
+    # reverify patrols a long session: objects believed below verify_below, or not detected for
+    # verify_unseen_s, looked at again, then rooms whose floor was seen within coverage.max_age_s
+    # on less than fresh_floor_share of it looked around with look_headings headings from their
+    # most open spot.
     strategies: ["room_by_room", "two_pass", "frontier", "coverage", "target_search", "reverify"]
     default_strategy: "room_by_room"
     # Several robots sharing this world model: robots, such as ["a", "b"], each with
@@ -122,9 +123,17 @@
         found_belief: 0.8
         entry_look_headings: 4
         reopen_area_share: 0.2
+        # A room whose type makes the target less likely than this share of its likeliest type
+        # waits until the frontiers are done: from a map that holds only the start room, a
+        # laptop is sought through the doors before the living room is combed for it.
+        unlikely_share: 0.5
       reverify:
         # Between objects.existence's stale_below (0.3) and certain: a look settles it early.
         verify_below: 0.5
+        # Objects not detected for this long are looked at too, s; 0 looks only at doubtful ones.
+        # A patrol after furniture may have moved needs it: an old place seen empty is what lets
+        # the object found elsewhere keep its id.
+        verify_unseen_s: 0.0
         verify_standoff_m: 0.8
         fresh_floor_share: 0.5
         look_headings: 4
@@ -144,6 +153,10 @@
         p_miss: 0.2
         p_false: 0.05
     resegment_period_s: 5.0
+    # How long the map may stay unchanged before the viewpoints reached since are judged on it
+    # anyway, s: past a few of SLAM's map updates (slam_toolbox's map_update_interval, 5 s) and
+    # under the behaviour tree's wait for a next viewpoint (NextViewpoint's timeout_s, 30 s).
+    map_catch_up_s: 15.0
 
     coverage:
       min_range: 0.2
@@ -288,8 +301,10 @@
         default_mean_life_h: 72.0
         labels: ["cup", "mug", "bottle", "book", "chair", "table", "sofa", "bed", "cabinet"]
         mean_life_h: [4.0, 4.0, 8.0, 24.0, 24.0, 720.0, 2160.0, 2160.0, 2160.0]
-      # The history: a box moving this far is a move, past AMCL's drift, m; an object that
-      # appears may be one of its label missing up to relink_s, s; max_events are kept.
+      # The history: a box moving this far, past AMCL's drift, and clear of where it was is a
+      # move, m (one still over its old place has grown, as a sofa seen part at a time does); an
+      # object that appears up to relink_s from when one of its label was found missing may be
+      # that one, moved, s; max_events are kept.
       move_distance: 0.5
       relink_s: 3600.0
       max_events: 2000
@@ -312,8 +327,9 @@
       top_layer_share: 0.2
       top_clutter_height: 0.3
       # Anything real in view is detected in several frames of a dwell; one sighting that no
-      # second follows within confirm_s is a fragment cut from something else. Long enough for a
-      # later viewpoint in the same room to confirm what one at the edge of view caught once.
+      # second follows within confirm_s is a fragment cut from something else, and one seen only
+      # from a moving camera by then is blur. Long enough for a later viewpoint in the same room
+      # to confirm what one at the edge of view caught once.
       min_observations: 2
       confirm_s: 120.0
       # Detections closer together than this are one sighting, s: two cameras' frames of one

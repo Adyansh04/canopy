@@ -520,5 +520,17 @@ TEST(ObjectFusion, AMugStandsOnItsTableDespiteTheTableBleedingIntoItsMask)
     EXPECT_EQ(rested->support, 1);   // ...and it still rests on the table.
 }
 
+TEST(BoxSampling, RefusesABoxItCannotSample)
+{
+    const auto box = [](float side) {
+        return OrientedBox{ .centre = Eigen::Vector3f::Zero(),
+                            .size   = Eigen::Vector3f(side, 1.0F, 1.0F) };
+    };
+    EXPECT_TRUE(usableBox(box(1.0F)));
+    EXPECT_FALSE(usableBox(box(0.0F)));
+    EXPECT_FALSE(usableBox(box(100.0F)));  // A detector's fault, not furniture.
+    EXPECT_FALSE(usableBox(box(std::numeric_limits<float>::quiet_NaN())));
+}
+
 }  // namespace
 }  // namespace canopy

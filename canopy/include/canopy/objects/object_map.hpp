@@ -85,7 +85,7 @@ struct ObjectMapParams
     ExistenceParams existence;
     int             max_voxels = 20000;  ///< Per object; big furniture is thinned beyond it.
     int    min_observations    = 2;      ///< Fewer, this long after the first: a fragment, dropped.
-    double confirm_s           = 120.0;  ///< s.
+    double confirm_s           = 120.0;  ///< Unconfirmed this long after the first: dropped, s.
     double sighting_gap_s      = 0.05;   ///< Detections closer in time are one sighting, s.
     double box_trim            = 0.02;   ///< Share of footprint points left off each box side.
     double turned_area_ratio   = 0.7;    ///< A box leaves the walls only this much tighter.
@@ -101,8 +101,8 @@ struct ObjectMapParams
     double support_below  = 0.08;    ///< A bottom this far below a support's top rests on it, m...
     double support_above  = 0.10;    ///< ...and this far above it, m...
     double support_margin = 0.05;    ///< ...within this of its sides, m.
-    double move_distance  = 0.5;     ///< A confirmed object's box moving this far moved, m.
-    double relink_s       = 3600.0;  ///< A new object may be one of its label missing as long.
+    double move_distance  = 0.5;     ///< A box moving this far, clear of its old place, moved, m.
+    double relink_s       = 3600.0;  ///< How far apart, s, going missing and a new kin may link.
     int    max_events     = 2000;    ///< History kept; the oldest go first.
 
     /// The robot's own body in its base frame: points inside are dropped, so a camera that sees a
@@ -144,7 +144,7 @@ struct ObjectEvent
     {
         kAppeared,   ///< Confirmed here. `other`: one of its label that went missing first, which
                      ///< it may be.
-        kMoved,      ///< Its box moved move_distance or more since the last event.
+        kMoved,      ///< Its box moved move_distance or more since the last event, clear of it.
         kMissing,    ///< Looked at and not found: stale.
         kSeenAgain,  ///< Found again after it went missing.
         kRemoved,    ///< Not found again and again, or cleaned up, as `detail` says.
@@ -353,7 +353,7 @@ public:
     /// Merges duplicates: objects close together that overlap and agree on what they are.
     int mergeDuplicates();
 
-    /// Drops objects seen fewer than min_observations times in the confirm_s after the first.
+    /// Drops objects still unconfirmed confirm_s after their first sighting.
     int pruneUnconfirmed(double now);
 
     /// Seen often enough, once from a still camera, to be real rather than a glimpse still
@@ -460,22 +460,22 @@ private:
     /// object's id and is dropped. Returns each dropped id with the id it moved to.
     std::vector<std::pair<int, int>> linkMoves(double now);
     /// The object @p fresh may be, moved: confirmed, of its label or embedding, seen through at its
-    /// own place since its last detection, last seen before @p fresh appeared and within relink_s,
-    /// in its room; nullptr if none.
+    /// own place since its last detection, last seen before @p fresh appeared, found missing within
+    /// relink_s of it, in its room; nullptr if none.
     [[nodiscard]] MappedObject* movedFrom(const MappedObject& fresh);
     void                        mergeInto(MappedObject& keep, MappedObject& drop) const;
 
     /// What the history last said of an object.
     struct Noted
     {
-        ObjectState     state = ObjectState::kActive;
-        Eigen::Vector2d at    = Eigen::Vector2d::Zero();
+        ObjectState state = ObjectState::kActive;
+        Footprint   box;  // Where it last said the object was.
     };
 
     void record(ObjectEvent event);
     void note(const MappedObject& object, double stamp);
-    /// The id of a confirmed object of @p object's label that went missing in the relink_s before
-    /// it appeared, the most recent; 0 if none.
+    /// The id of a confirmed object of @p object's label whose place was seen empty within
+    /// relink_s of its appearing, the most recently seen; 0 if none.
     [[nodiscard]] int missingKin(const MappedObject& object) const;
 
     ObjectMapParams                params_;
@@ -483,8 +483,9 @@ private:
     std::vector<std::string>       dropped_;
     std::map<int, Noted>           noted_;
     std::deque<ObjectEvent>        events_;
-    std::uint64_t                  version_ = 0;
-    int                            next_id_ = 1;
+    std::uint64_t                  recorded_ = 0;  // Events ever recorded, for a step's own.
+    std::uint64_t                  version_  = 0;
+    int                            next_id_  = 1;
     std::optional<double>          last_housekeeping_;    // When merging and pruning last ran, s.
     std::vector<SensorReliability> reliabilities_;        // By SourceId.
     std::function<int(const Eigen::Vector2d&)> room_of_;  // Room label at a point; 0 outside.

@@ -140,7 +140,9 @@ std::string sceneGraphJson(const WorldSnapshot& world, double now_s, std::string
         { "rooms", std::move(room_list) },
         { "objects", std::move(objects) },
     };
-    return graph.dump(2);
+    // Labels and captions come from detectors, describers and editors: invalid UTF-8 in one is
+    // replaced rather than thrown on, which would fail every save.
+    return graph.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 std::string writeSceneGraph(const std::filesystem::path& directory, std::string_view json)

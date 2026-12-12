@@ -39,31 +39,37 @@ std::vector<T> thinned(const std::vector<T>& values, std::size_t limit)
     return out;
 }
 
-/// Whether two footprints, grown by @p gap between them, overlap and their heights meet.
+/// Whether two footprints, grown by @p gap between them, overlap.
+inline bool footprintsMeet(const Footprint& a, const Footprint& b, double gap)
+{
+    const std::array<Eigen::Vector2d, 2> along_a{
+        Eigen::Vector2d(std::cos(a.yaw), std::sin(a.yaw)),
+        Eigen::Vector2d(-std::sin(a.yaw), std::cos(a.yaw))
+    };
+    const std::array<Eigen::Vector2d, 2> along_b{
+        Eigen::Vector2d(std::cos(b.yaw), std::sin(b.yaw)),
+        Eigen::Vector2d(-std::sin(b.yaw), std::cos(b.yaw))
+    };
+    const Eigen::Vector2d offset = b.centre - a.centre;
+    const auto            meet   = [&](const Eigen::Vector2d& axis) {
+        const double reach_a = 0.5 * ((a.size.x() * std::abs(axis.dot(along_a[0]))) +
+                                      (a.size.y() * std::abs(axis.dot(along_a[1]))));
+        const double reach_b = 0.5 * ((b.size.x() * std::abs(axis.dot(along_b[0]))) +
+                                      (b.size.y() * std::abs(axis.dot(along_b[1]))));
+        return std::abs(axis.dot(offset)) <= reach_a + reach_b + gap;
+    };
+    // Separating axes: two rectangles are apart iff one of their four edge directions parts them.
+    return std::ranges::all_of(std::array{ along_a[0], along_a[1], along_b[0], along_b[1] }, meet);
+}
+
+/// Whether two objects' footprints, grown by @p gap between them, overlap and their heights meet.
 inline bool touching(const MappedObject& a, const MappedObject& b, double gap)
 {
     if (a.z_min > b.z_max + gap || b.z_min > a.z_max + gap)
     {
         return false;
     }
-    const std::array<Eigen::Vector2d, 2> along_a{
-        Eigen::Vector2d(std::cos(a.box_yaw), std::sin(a.box_yaw)),
-        Eigen::Vector2d(-std::sin(a.box_yaw), std::cos(a.box_yaw))
-    };
-    const std::array<Eigen::Vector2d, 2> along_b{
-        Eigen::Vector2d(std::cos(b.box_yaw), std::sin(b.box_yaw)),
-        Eigen::Vector2d(-std::sin(b.box_yaw), std::cos(b.box_yaw))
-    };
-    const Eigen::Vector2d offset = b.box_centre - a.box_centre;
-    const auto            meet   = [&](const Eigen::Vector2d& axis) {
-        const double reach_a = 0.5 * ((a.box_size.x() * std::abs(axis.dot(along_a[0]))) +
-                                      (a.box_size.y() * std::abs(axis.dot(along_a[1]))));
-        const double reach_b = 0.5 * ((b.box_size.x() * std::abs(axis.dot(along_b[0]))) +
-                                      (b.box_size.y() * std::abs(axis.dot(along_b[1]))));
-        return std::abs(axis.dot(offset)) <= reach_a + reach_b + gap;
-    };
-    // Separating axes: two rectangles are apart iff one of their four edge directions parts them.
-    return std::ranges::all_of(std::array{ along_a[0], along_a[1], along_b[0], along_b[1] }, meet);
+    return footprintsMeet(a.box(), b.box(), gap);
 }
 
 /// The lowest and highest values once @p trim are dropped from each end.

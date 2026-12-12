@@ -193,8 +193,21 @@ public:
      */
     void recordPose(const Pose2D& robot);
 
-    /// Tells the planner the map holds all the LiDAR saw from the poses recorded so far.
+    /**
+     * @brief Tells the planner the map holds all the LiDAR saw from the poses recorded so far.
+     *
+     * Call it for a map that differs from the last, or for an unchanged one once SLAM has had
+     * time to take the poses in: a map republished unchanged soon after a visit may not hold it
+     * yet. The frontiers reached since are judged then, so a frontier still there has had a visit
+     * that counts against it.
+     */
     void mapUpdated();
+
+    /**
+     * @brief Whether poses or frontier visits recorded since the last mapUpdated() wait for it.
+     * @return True while the frontier pass may answer that it waits for the map.
+     */
+    [[nodiscard]] bool awaitingMap() const;
 
     /**
      * @brief The viewpoint with the most predicted coverage per second.
@@ -277,6 +290,7 @@ private:
         std::uint32_t id;
         double        target_x;
         double        target_y;
+        bool          looked_around;  // Faced all round, not only the frontier.
     };
 
     struct PocketLook
@@ -326,10 +340,11 @@ private:
     std::vector<IssuedFrontier> issued_frontiers_;
     std::vector<Blacklisted>    blacklist_;
     std::vector<Blacklisted>    exhausted_frontiers_;
-    std::vector<Outcome>        outcomes_;        // Of coverage viewpoints, oldest first.
-    std::vector<cv::Point2d>    trail_;           // Where the robot looked from, map frame.
-    std::vector<cv::Point2d>    pending_trail_;   // Not yet in the map.
-    std::vector<double>         frontier_known_;  // Known area as each frontier was issued, m2.
+    std::vector<Outcome>        outcomes_;            // Of coverage viewpoints, oldest first.
+    std::vector<cv::Point2d>    trail_;               // Where the robot looked from, map frame.
+    std::vector<cv::Point2d>    pending_trail_;       // Not yet in the map.
+    std::vector<cv::Point2d>    unjudged_frontiers_;  // Targets reached since the map last changed.
+    std::vector<double>         frontier_known_;      // Known area as each frontier was issued, m2.
     int                         failures_in_a_row_ = 0;
     std::optional<Pose2D>       stuck_at_;
     int                         stuck_answers_ = 0;

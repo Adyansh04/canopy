@@ -9,9 +9,15 @@
 #include <chrono>
 #include <cmath>
 #include <numbers>
+#include <sensor_msgs/point_cloud2_iterator.hpp>
 #include <stdexcept>
+#include <tf2/LinearMath/Transform.hpp>
 #include <tf2/exceptions.hpp>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <utility>
+
+#include "canopy_perception/cloud_box.hpp"
+#include "canopy_perception/phrase.hpp"
 
 namespace canopy_perception
 {
@@ -27,13 +33,28 @@ MockObservationSource::MockObservationSource(const rclcpp::NodeOptions& options)
   , field_of_view_rad_(declare_parameter<double>("field_of_view_rad", 0.0))
   , noise_m_(declare_parameter<double>("noise_m", 0.02))
   , dropout_(declare_parameter<double>("dropout", 0.1))
+  , labels_(declare_parameter<std::vector<std::string>>("labels", std::vector<std::string>{}))
+  , min_points_(declare_parameter<std::int64_t>("min_points", 0))
+  , box_margin_m_(declare_parameter<double>("box_margin_m", 0.05))
+  , floor_clearance_m_(declare_parameter<double>("floor_clearance_m", 0.05))
 {
     const double rate_hz = declare_parameter<double>("rate_hz", 2.0);
-    if (!(rate_hz > 0.0) || !(range_m_ > 0.0) || noise_m_ < 0.0 || dropout_ < 0.0 || dropout_ > 1.0)
+    if (!(rate_hz > 0.0) || !(range_m_ > 0.0) || noise_m_ < 0.0 || dropout_ < 0.0 ||
+        dropout_ > 1.0 || min_points_ < 0 || box_margin_m_ < 0.0 || floor_clearance_m_ < 0.0)
     {
         throw std::invalid_argument(
-            "mock_observation_source: rate_hz and range_m must be positive, noise_m not negative "
-            "and dropout within 0..1");
+            "mock_observation_source: rate_hz and range_m must be positive, noise_m, min_points, "
+            "box_margin_m and floor_clearance_m not negative, and dropout within 0..1");
+    }
+    for (const std::string& label : labels_)
+    {
+        label_slugs_.push_back(slugify(label));
+        if (label_slugs_.back().empty())
+        {
+            throw std::invalid_argument(
+                "mock_observation_source: labels has an entry with no letters or digits: '" +
+                label + "'");
+        }
     }
     truth_sub_ = create_subscription<vision_msgs::msg::Detection3DArray>(
         "truth",
@@ -41,6 +62,15 @@ MockObservationSource::MockObservationSource(const rclcpp::NodeOptions& options)
         [this](vision_msgs::msg::Detection3DArray::ConstSharedPtr truth) {
             truth_ = std::move(truth);
         });
+    if (min_points_ > 0)
+    {
+        cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
+            "cloud",
+            rclcpp::SensorDataQoS().keep_last(1),
+            [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr cloud) {
+                cloud_ = std::move(cloud);
+            });
+    }
     // Reliable, as canopy's observations_3d source reads them.
     observations_pub_ = create_publisher<canopy_msgs::msg::Observation3DArray>(
         "observations_3d",
@@ -66,6 +96,15 @@ void MockObservationSource::publishObservations()
     {
         return;  // The sensor is not on TF yet.
     }
+    std::vector<std::array<float, 3>> points;
+    if (min_points_ > 0)
+    {
+        points = cloudIn(truth_->header.frame_id);
+        if (points.empty())
+        {
+            return;  // Nothing is seen before the LiDAR's cloud is.
+        }
+    }
     const auto&  at = sensor.transform.translation;
     const auto&  q  = sensor.transform.rotation;
     const double yaw =
@@ -83,6 +122,11 @@ void MockObservationSource::publishObservations()
         {
             continue;
         }
+        const std::string label = labelOf(detection.results.front().hypothesis.class_id);
+        if (label.empty())
+        {
+            continue;
+        }
         const auto&  centre = detection.bbox.center.position;
         const double dx     = centre.x - at.x;
         const double dy     = centre.y - at.y;
@@ -95,12 +139,28 @@ void MockObservationSource::publishObservations()
         {
             continue;
         }
+        if (min_points_ > 0)
+        {
+            const auto&       pose = detection.bbox.center;
+            const OrientedBox body{
+                .centre   = { pose.position.x, pose.position.y, pose.position.z },
+                .rotation = { pose.orientation.w,
+                              pose.orientation.x,
+                              pose.orientation.y,
+                              pose.orientation.z },
+                .size     = { detection.bbox.size.x, detection.bbox.size.y, detection.bbox.size.z },
+            };
+            if (countPointsInBox(points, body, box_margin_m_, floor_clearance_m_) < min_points_)
+            {
+                continue;
+            }
+        }
         if (chance(random_) < dropout_)
         {
             continue;
         }
         canopy_msgs::msg::Observation3D observation;
-        observation.label    = detection.results.front().hypothesis.class_id;
+        observation.label    = label;
         observation.score    = static_cast<float>(detection.results.front().hypothesis.score);
         observation.has_box  = true;
         observation.box_pose = detection.bbox.center;
@@ -114,6 +174,57 @@ void MockObservationSource::publishObservations()
         array.observations.push_back(std::move(observation));
     }
     observations_pub_->publish(array);
+}
+
+std::string MockObservationSource::labelOf(const std::string& class_id) const
+{
+    if (labels_.empty())
+    {
+        return class_id;
+    }
+    for (std::size_t i = 0; i < labels_.size(); ++i)
+    {
+        if (isInstanceOf(class_id, label_slugs_[i]))
+        {
+            return labels_[i];
+        }
+    }
+    return {};
+}
+
+std::vector<std::array<float, 3>> MockObservationSource::cloudIn(const std::string& frame)
+{
+    std::vector<std::array<float, 3>> points;
+    if (cloud_ == nullptr)
+    {
+        return points;
+    }
+    geometry_msgs::msg::TransformStamped to_frame;
+    try
+    {
+        to_frame = tf_buffer_.lookupTransform(frame, cloud_->header.frame_id, tf2::TimePointZero);
+    }
+    catch (const tf2::TransformException&)
+    {
+        return points;  // The LiDAR is not on TF yet.
+    }
+    tf2::Transform transform;
+    tf2::fromMsg(to_frame.transform, transform);
+    points.reserve(static_cast<std::size_t>(cloud_->width) * cloud_->height);
+    sensor_msgs::PointCloud2ConstIterator<float> x(*cloud_, "x");
+    sensor_msgs::PointCloud2ConstIterator<float> y(*cloud_, "y");
+    sensor_msgs::PointCloud2ConstIterator<float> z(*cloud_, "z");
+    for (; x != x.end(); ++x, ++y, ++z)
+    {
+        if (!std::isfinite(*x) || !std::isfinite(*y) || !std::isfinite(*z))
+        {
+            continue;
+        }
+        const tf2::Vector3 at = transform * tf2::Vector3(*x, *y, *z);
+        points.push_back(
+            { static_cast<float>(at.x()), static_cast<float>(at.y()), static_cast<float>(at.z()) });
+    }
+    return points;
 }
 
 }  // namespace canopy_perception

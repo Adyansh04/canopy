@@ -34,6 +34,8 @@ private:
     void onTruth(vision_msgs::msg::Detection3DArray::ConstSharedPtr truth);
     void onDepth(sensor_msgs::msg::Image::ConstSharedPtr depth);
     void publishMasks();
+    /// Publishes @p masks drawn over the newest colour frame when the overlay has a subscriber.
+    void publishOverlay(const canopy_msgs::msg::InstanceMaskArray& masks);
 
     /// The pixels of @p detection in @p depth as an InstanceMask, or nothing when it is out of
     /// view or under min_pixels.
@@ -44,13 +46,17 @@ private:
     rclcpp::Subscription<vision_msgs::msg::Detection3DArray>::SharedPtr truth_sub_;
     rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr            depth_sub_;
     rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr       info_sub_;
+    rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr            colour_sub_;
     rclcpp::Publisher<canopy_msgs::msg::InstanceMaskArray>::SharedPtr   masks_pub_;
+    rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr               overlay_pub_;
     rclcpp::TimerBase::SharedPtr                                        timer_;
 
     DepthHistory depth_frames_;
     /// Ground truth over the depth history's window: a delayed frame is cut against its own.
     std::deque<vision_msgs::msg::Detection3DArray::ConstSharedPtr> truths_;
     sensor_msgs::msg::CameraInfo::ConstSharedPtr                   camera_info_;
+    /// The newest colour frame, which the overlay is drawn on.
+    sensor_msgs::msg::Image::ConstSharedPtr colour_;
 
     double latency_s_{ 0.0 };
     double margin_m_{ 0.0 };

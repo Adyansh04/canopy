@@ -367,7 +367,7 @@ void ObjectMap::restore(std::vector<MappedObject> objects, int next_id)
     {
         if (confirmed(object))
         {
-            noted_.emplace(object.id, Noted{ object.state, object.box_centre });
+            noted_.emplace(object.id, Noted{ object.state, object.box() });
         }
     }
 }

@@ -6,6 +6,7 @@
 #include <behaviortree_cpp/decorators/loop_node.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <deque>
 #include <future>
@@ -19,6 +20,10 @@ namespace canopy_behaviors
 {
 namespace
 {
+
+// How long a halt waits for the answer to a turn just sent: a server that is up answers in
+// milliseconds, and one that never answers must not hold up the halt.
+constexpr std::chrono::milliseconds kTurnAnswerWait{ 500 };
 
 std::chrono::steady_clock::duration seconds(double value)
 {
@@ -138,9 +143,26 @@ BT::NodeStatus LookAround::onRunning()
 
 void LookAround::onHalted()
 {
+    // A turn sent but not yet answered is still taken and run: its answer gives what to cancel.
+    if (goal_.valid() && executor_.spin_until_future_complete(goal_, kTurnAnswerWait) ==
+                             rclcpp::FutureReturnCode::SUCCESS)
+    {
+        handle_ = goal_.get();
+    }
     if (handle_ != nullptr)
     {
-        client_->async_cancel_goal(handle_);
+        try
+        {
+            client_->async_cancel_goal(handle_);
+        }
+        catch (const rclcpp_action::exceptions::UnknownGoalHandleError&)
+        {
+            // rclcpp forgets a goal once it ends: nothing is left to stop.
+            RCLCPP_DEBUG(
+                ros_.logging->get_logger(),
+                "[%s] the turn ended as it was halted",
+                name().c_str());
+        }
     }
     goal_   = {};
     result_ = {};

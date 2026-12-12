@@ -32,13 +32,13 @@ there was none. `service_name` overrides the default service.
 
 | Node | Service or action | Ports |
 |---|---|---|
-| `NextViewpoint` | `/canopy/next_viewpoint` | In: `strategy`, `target`, `robot`, `keep_to_room`, `retry_s` (1 s). Out: `goal` (`geometry_msgs/PoseStamped`), `headings` (queue of map yaws, rad), `viewpoint_id`, `room_id`, `kind`, `target_id`, `outcome`. Succeeds with a viewpoint or when canopy says the robot is stuck (`outcome` stuck); fails when canopy is done (`outcome` done, `target_id` a search's find) and when it refuses the request (`outcome` error). Asks again every `retry_s` while canopy cannot plan yet. |
+| `NextViewpoint` | `/canopy/next_viewpoint` | In: `strategy`, `target`, `robot`, `keep_to_room`, `retry_s` (1 s). Out: `goal` (`geometry_msgs/PoseStamped`), `headings` (queue of map yaws, rad), `viewpoint_id`, `room_id`, `kind`, `target_id`, `outcome`. Succeeds with a viewpoint or when canopy says the robot is stuck (`outcome` stuck); fails when canopy is done (`outcome` done, `target_id` a search's find) and when it refuses the request or gives no plan within `timeout_s` (`outcome` error). Asks again every `retry_s` while canopy cannot plan yet. |
 | `ReportViewpoint` | `/canopy/report_viewpoint` | In: `viewpoint_id`, `reached`. |
 | `FindObjects` | `/canopy/find_objects` | In: `query`, `room`, `relation`, `relation_object_id`. Out: `object_id` (the best match), `object_ids`. Fails when nothing matches. |
 | `GetApproachPose` | `/canopy/get_approach_pose` | In: `target` (an object or a room), `room`, `standoff` (m; 0 for canopy's). Out: `pose`, `target_id`. |
 | `SaveWorld` | `/canopy/save` | Fails when canopy cannot save. |
 | `CleanUpWorld` | `/canopy/clean_up` | Fails when canopy reports a failure. |
-| `LookAround` | Nav2's `spin` action | In: `headings`, `dwell_s` (2 s), `turn_allowance_s` (15 s), `action_name` (`spin`). Starts facing the first heading, as walking to `NextViewpoint`'s `goal` leaves the robot, turns by the difference to each next one and dwells at each. A turn Nav2 does not finish is logged and the look goes on. |
+| `LookAround` | Nav2's `spin` action | In: `headings`, `dwell_s` (2 s), `turn_allowance_s` (15 s), `action_name` (`spin`). Starts facing the first heading, as walking to `NextViewpoint`'s `goal` leaves the robot, turns by the difference to each next one and dwells at each. A turn Nav2 does not finish is logged and the look goes on; a halt cancels the turn under way, one sent but not yet answered included. |
 
 Walking and backing off use Nav2's own tree nodes (`NavigateToPose`, `BackUp`).
 

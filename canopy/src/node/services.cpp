@@ -370,7 +370,8 @@ void WorldModelNode::onReload(const std_srvs::srv::Trigger::Response::SharedPtr&
         response->message = error;  // Whatever was waiting to be restored still is.
         return;
     }
-    world_stamp_     = stamp;
+    world_stamp_ = stamp;
+    ++stamp_reads_;
     pending_restore_ = std::move(snapshot);
     // Without a map yet it waits, as the startup restore does, for the first one.
     if (cells_.empty())

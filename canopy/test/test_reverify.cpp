@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <map>
 #include <memory>
 #include <numbers>
 #include <string>
@@ -47,7 +48,7 @@ struct Patrol
     Pose2D                               robot{ 2.5, 3.0, 0.0 };
     double                               now_s = 3.0 * kDay;
 
-    Patrol()
+    explicit Patrol(std::map<std::string, ParamValue> params = {})
     {
         coverage.setMap(world.cells, world.geometry);
         rooms->resegment(world.cells, world.geometry, {});
@@ -57,7 +58,7 @@ struct Patrol
         snapshot.rooms    = rooms;
         StrategyRegistry registry;
         registerBuiltinStrategies(registry);
-        strategy = registry.make("reverify", Params("strategy.reverify", {}));
+        strategy = registry.make("reverify", Params("strategy.reverify", std::move(params)));
     }
 
     [[nodiscard]] StrategyPlan next()
@@ -128,6 +129,7 @@ std::shared_ptr<const MappedObject> thing(int id, double x, double y, double see
     object->box_centre     = { x, y };
     object->box_size       = { 0.5, 0.5 };
     object->existence      = ExistenceBelief(SurvivalPrior{}, seen_s);
+    object->last_seen      = seen_s;
     return object;
 }
 
@@ -150,6 +152,31 @@ TEST(Reverify, LooksAgainAtAnObjectWhoseBeliefHasSunk)
 
     const StrategyPlan after = patrol.next();
     EXPECT_EQ(after.plan.status, PlanStatus::kDone) << after.plan.reason;  // Object 5 is fresh.
+}
+
+TEST(Reverify, LooksAgainAtAnObjectNotSeenForAWhileWhenAsked)
+{
+    // Certain still, but last seen 10 min ago, where it may since have been moved from.
+    for (const double unseen_s : { 0.0, 300.0 })
+    {
+        Patrol       patrol({ { "verify_unseen_s", unseen_s } });
+        const double fresh = patrol.now_s - 60.0;
+        patrol.seeTheCorridor(fresh);
+        patrol.seeTheTableRoom(fresh);
+        patrol.seeTheOtherRoom(fresh);
+        patrol.snapshot.objects = { thing(4, 8.5, 6.0, patrol.now_s - 600.0),
+                                    thing(5, 6.0, 6.0, fresh) };
+
+        const StrategyPlan plan = patrol.next();
+        if (unseen_s == 0.0)
+        {
+            EXPECT_EQ(plan.plan.status, PlanStatus::kDone) << plan.plan.reason;
+            continue;
+        }
+        ASSERT_EQ(plan.plan.status, PlanStatus::kViewpoint) << plan.plan.reason;
+        EXPECT_EQ(plan.plan.viewpoint.kind, ViewpointKind::kReverify);
+        EXPECT_EQ(plan.plan.viewpoint.target, 4);  // Not 5, seen a minute ago.
+    }
 }
 
 TEST(Reverify, LooksAroundARoomSeenTooLongAgo)

@@ -30,7 +30,7 @@ colcon build --symlink-install --packages-select canopy_perception
 | `object_describer` | Sends each `DescribeRequest` to the server's `describe` endpoint (its own port, `tcp://127.0.0.1:5562` by default), one at a time, and publishes the answer. A refusal is logged and dropped: the world model asks again. |
 | `segmenter` | A service: segments the newest frame of a named camera by a text prompt ("the floor", "every mug") and answers with the masks, stamped with that frame. Apart from the world model, so an agent's floor never becomes an object. |
 | `mock_detector` | Cuts masks out of ground-truth boxes against the rendered depth: every pixel whose depth lands inside a box. No GPU, no server. Simulation only. A phrase matches every numbered body of its class: "chair" finds `chair_1` to `chair_5`. |
-| `mock_observation_source` | A 3D detector stand-in: publishes the ground-truth boxes within `range_m` of `sensor_frame` (and its field of view, when set) as canopy 3D observations, with noise and dropout, for canopy's `observations_3d` source. With `field_of_view_rad` 0 it sees all around, as a LiDAR does, and needs no camera. Simulation only. |
+| `mock_observation_source` | A 3D detector stand-in: publishes the ground-truth boxes within `range_m` of `sensor_frame` (and its field of view, when set) as canopy 3D observations, with noise and dropout, for canopy's `observations_3d` source. With `field_of_view_rad` 0 it sees all around, as a LiDAR does, and needs no camera. `labels` limits it to some classes; with `min_points` above 0 it reports a box only while that many points of its `cloud` lie in it, so walls and the LiDAR's blind zone hide what a real one would miss. Simulation only. |
 
 ## Interfaces
 
@@ -40,10 +40,12 @@ colcon build --symlink-install --packages-select canopy_perception
 | Sub | `still_image` with `still_frames` (detector) | `sensor_msgs/Image`, reliable, depth 64: keyframes, queued |
 | Pub | `~/queue` (detector) | `std_msgs/UInt32`, latched: keyframes waiting or being segmented; a tree waits for 0 before it saves the world |
 | Sub | `object_poses`, `depth/image_raw`, `camera_info` (mock) | `vision_msgs/Detection3DArray` in the camera frame, `sensor_msgs/Image`, `sensor_msgs/CameraInfo` |
+| Sub | `color/image_raw` (mock) | `sensor_msgs/Image`, rgb8 or bgr8, best effort, depth 1: the frame its overlay is drawn on |
 | Sub | `truth` (mock_observation_source) | `vision_msgs/Detection3DArray`: the simulator's ground-truth boxes, in any frame on TF |
+| Sub | `cloud` (mock_observation_source, `min_points` above 0) | `sensor_msgs/PointCloud2`, best effort, depth 1: the LiDAR's returns, in any frame on TF |
 | Pub | `observations_3d` (mock_observation_source) | `canopy_msgs/Observation3DArray`, reliable, a box per observation, in the truth's frame |
 | Pub | `~/instance_masks` (both detectors) | `canopy_msgs/InstanceMaskArray`, reliable, stamped with the image's own stamp |
-| Pub | `~/overlay` (detector) | `sensor_msgs/Image`, rgb8: the segmented frame with its masks tinted and labelled, drawn only while something subscribes |
+| Pub | `~/overlay` (both detectors) | `sensor_msgs/Image`, rgb8: the segmented frame with its masks tinted and labelled, drawn only while something subscribes |
 | Sub | `describe_requests` (describer) | `canopy_msgs/DescribeRequest` |
 | Pub | `~/descriptions` (describer) | `canopy_msgs/Description` |
 | Sub | each topic in `cameras` (segmenter) | `sensor_msgs/Image`, best effort, depth 1 |
@@ -80,19 +82,25 @@ The segmenter takes `server_address`, `segment_service` (as the detector's), `ma
 
 `config/mock_detector.yaml` sets the mock's latency, rate, box margin and minimum mask size.
 `config/mock_observation_source.yaml` sets the 3D mock's rate, sensor frame, range, field of
-view, noise, dropout and seed.
+view, noise, dropout and seed, and how a box is seen in the cloud (`min_points`, `box_margin_m`,
+`floor_clearance_m`). Its `labels` come from the launch that runs it, like the detector's
+`phrases`: "coffee table" covers `coffee_table_1`.
 
 `config/object_describer.yaml` and `config/segmenter.yaml` hold the describer's and the
 segmenter's server address, timeout and limits; canopy's `world_model.launch.py` loads the first.
 
 ## Library
 
-`canopy_perception_core`, for any node that pairs masks with depth:
+`canopy_perception_core`, for any node that pairs masks with depth or stands in for a detector:
 
 - `DepthHistory` keeps recent frames, so a mask that arrives seconds late is paired with the frame
   it was cut from rather than the newest one.
 - `DepthView` and `Intrinsics` read a 32FC1 depth image and its pinhole parameters.
-- `slugify` turns a phrase into the id it is published under: "Red Block" is `red_block`.
+- `slugify` turns a phrase into the id it is published under: "Red Block" is `red_block`;
+  `isInstanceOf` takes a numbered body (`chair_3`) as an instance of its class.
+- `countPointsInBox` counts the cloud points in an oriented box, the floor under it left out.
+- `drawMasks` tints instance masks over the image they were cut from and labels them, each label
+  in its own colour (`labelColour`).
 
 ## Why three nodes are Python
 
@@ -120,7 +128,9 @@ remaps.
 | Test | Covers |
 |---|---|
 | `test_depth_history` | Pairing a late mask with its own frame, refusing one outside the tolerance, and dropping frames past the window or the frame cap. |
-| `test_phrase` | Phrases as ids. |
+| `test_phrase` | Phrases as ids, and numbered bodies as instances of a class. |
+| `test_cloud_box` | Cloud points in a box: its margins, the floor under it left out, its orientation. |
+| `test_mask_overlay` | Masks drawn over their image: a colour per label, the mask tinted and the rest of its box left, a mask off the image clipped. |
 | `test_detector` | The detector against a stub server: the request encoding, the mask message, the image's own stamp, and a phrase list that is re-read rather than cached. |
 | `test_segmenter` | The segmenter against the same stub: masks for the named camera's frame with its stamp, and a plain answer for an unknown camera or an empty prompt. |
-| `test_mock_observation_source` | The 3D mock with noise and dropout off: boxes in reach come back at their true places, one out of reach does not. |
+| `test_mock_observation_source` | The 3D mock with noise and dropout off: boxes in reach come back at their true places, one out of reach does not; with labels and `min_points`, only a labelled box its cloud hits comes back, under its phrase. |

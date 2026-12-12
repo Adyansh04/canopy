@@ -183,8 +183,8 @@ int ObjectMap::pruneUnconfirmed(double now)
     ++version_;
     const auto before = objects_.size();
     std::erase_if(objects_, [&](const MappedObject& object) {
-        const bool drop = object.observations < params_.min_observations &&
-                          now - object.first_seen > params_.confirm_s;
+        // Too few sightings, or none from a still camera: a second look had confirm_s to settle it.
+        const bool drop = !confirmed(object) && now - object.first_seen > params_.confirm_s;
         if (drop)
         {
             dropped_.push_back(object.label());

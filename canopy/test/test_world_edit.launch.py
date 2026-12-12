@@ -122,6 +122,22 @@ class WorldEditTest(unittest.TestCase):
                 answer.message.startswith(f"{len(inside)} objects in {room}"), answer.message
             )
 
+    def test_saves_asked_together_all_succeed(self):
+        self.assertTrue(
+            self.spin_until(lambda: self.objects is not None and self.objects.objects, 60.0),
+            "the world model never resumed the example world",
+        )
+        self.assertTrue(self.save.wait_for_service(timeout_sec=20.0))
+        # Both queued before the first is written: the second must expect the stamp it leaves.
+        first = self.save.call_async(Trigger.Request())
+        second = self.save.call_async(Trigger.Request())
+        self.assertTrue(self.spin_until(lambda: first.done() and second.done(), 30.0))
+        self.assertTrue(first.result().success, first.result().message)
+        self.assertTrue(second.result().success, second.result().message)
+        # And the node still knows its own world, so the next save is not refused either.
+        third = self.call(self.save)
+        self.assertTrue(third.success, third.message)
+
     def test_takes_an_edited_world_and_keeps_it(self):
         self.assertTrue(
             self.spin_until(lambda: self.objects is not None and self.objects.objects, 60.0),

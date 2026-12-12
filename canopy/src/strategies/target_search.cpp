@@ -1,8 +1,8 @@
 /**
  * @file target_search.cpp
  * @brief Looks for one thing: matches verified up close, matching glimpses looked at again, then
- *        the rooms its kind is likeliest in, each looked around on entering, and frontiers last
- *        for rooms not mapped yet.
+ *        the rooms its kind is likely in, each looked around on entering, then frontiers for rooms
+ *        not mapped yet, and the rooms it is unlikely in last.
  */
 
 #include <algorithm>
@@ -38,14 +38,17 @@ public:
       , found_belief_(params.get("found_belief", 0.8))
       , reopen_area_share_(params.get("reopen_area_share", 0.2))
       , entry_look_headings_(params.get("entry_look_headings", 4))
+      , unlikely_share_(params.get("unlikely_share", 0.5))
     {
         if (verify_standoff_m_ <= 0.0 || verify_max_range_m_ <= verify_standoff_m_ ||
             found_belief_ <= 0.0 || found_belief_ >= 1.0 || entry_look_headings_ < 1 ||
-            entry_look_headings_ > 16 || reopen_area_share_ <= 0.0)
+            entry_look_headings_ > 16 || reopen_area_share_ <= 0.0 || unlikely_share_ < 0.0 ||
+            unlikely_share_ > 1.0)
         {
             throw ConfigError(std::format(
                 "{}: verify_standoff_m must be above 0 and below verify_max_range_m, found_belief "
-                "between 0 and 1, entry_look_headings 1 to 16 and reopen_area_share above 0",
+                "between 0 and 1, entry_look_headings 1 to 16, reopen_area_share above 0 and "
+                "unlikely_share 0 to 1",
                 params.scope()));
         }
     }
@@ -63,12 +66,14 @@ public:
         }
         const WorldSnapshot& world   = *context.world;
         const auto           matches = matchesOf(context);
-        // The last plan was a match's verify look: from that close, a belief that held is a find.
+        // The last plan was a match's verify look: a sighting since, from that close, is a find.
+        // A look that never happened, or lost its frames, leaves only the old sightings.
         if (const int looked = std::exchange(verifying_, 0); looked != 0)
         {
             for (const MappedObject* match : matches)
             {
-                if (match->id == looked && rangeTo(*match, context.robot) <= verify_max_range_m_ &&
+                if (match->id == looked && match->existence.lastDetected() > verify_planned_s_ &&
+                    rangeTo(*match, context.robot) <= verify_max_range_m_ &&
                     believed(*match, context))
                 {
                     return found(*match, context.robot);
@@ -77,13 +82,25 @@ public:
         }
         // Each match not yet looked at up close, nearest first. One with no reachable spot near it
         // is tried again later, once more of the map around it is known.
-        for (const MappedObject* match : unverifiedNearestFirst(matches, context.robot))
+        const auto unverified = unverifiedNearestFirst(matches, context.robot);
+        if (!unverified.empty())
         {
-            if (auto view = verifyView(context, *match))
+            TravelField field;
+            field.compute(
+                world.plan,
+                world.geometry,
+                context.planner->params().walkClearance(),
+                context.robot.x,
+                context.robot.y);
+            for (const MappedObject* match : unverified)
             {
-                verified_.insert(match->id);
-                verifying_ = match->id;
-                return { .plan = std::move(*view), .used_second_look = false, .pass = "verify" };
+                if (auto view = verifyView(context, field, *match))
+                {
+                    verified_.insert(match->id);
+                    verifying_        = match->id;
+                    verify_planned_s_ = context.now_s;
+                    return { .plan = std::move(*view), .used_second_look = false, .pass = "verify" };
+                }
             }
         }
         if (auto view = glimpseView(context))
@@ -101,40 +118,27 @@ public:
                      .used_second_look = false,
                      .pass             = "room " + here->id };
         }
-        for (const Room* room = likeliestRoom(context); room != nullptr;
-             room             = likeliestRoom(context))
+        if (auto plan = searchRooms(context, /*likely_only=*/true))
         {
-            Plan inside = context.planner->nextCoverageInRoom(
-                *context.coverage,
-                world.rooms->labels(),
-                context.robot,
-                room->region.label,
-                world.plan);
-            if (inside.status != PlanStatus::kDone)
-            {
-                claim(context, *room);
-                return { .plan             = std::move(inside),
-                         .used_second_look = false,
-                         .pass             = "room " + room->id };
-            }
-            searched_[room->id] = room->region.area;
-            if (context.claims != nullptr)
-            {
-                context.claims->release(room->id, context.robot_id);
-            }
+            return std::move(*plan);
         }
-        // Every room mapped so far is searched: the frontiers lead to the rest.
+        // Every likely room mapped so far is searched: the frontiers lead to the rest, before a
+        // room the cameras would comb at length for something seldom in it.
         Plan frontier = context.planner->nextFrontier(world.plan, world.geometry, context.robot);
         if (frontier.status != PlanStatus::kDone)
         {
             return { .plan = std::move(frontier), .used_second_look = false, .pass = "frontier" };
         }
-        // Nothing left to search: a believed match with no spot near it to look from is the find.
+        if (auto plan = searchRooms(context, /*likely_only=*/false))
+        {
+            return std::move(*plan);
+        }
+        // Nothing left to search: a believed match no close look has seen again is the find.
         for (const MappedObject* match : matches)
         {
             if (believed(*match, context))
             {
-                return found(*match, context.robot, "; no reachable spot near it to look closer");
+                return found(*match, context.robot, "; not seen again up close");
             }
         }
         Plan done;
@@ -225,19 +229,12 @@ private:
     }
 
     /// A pose verify_standoff_m out from @p object, facing it, where its depth is close enough to
-    /// trust; none when no reachable spot is near it.
-    [[nodiscard]] std::optional<Plan>
-    verifyView(const PlanningContext& context, const MappedObject& object) const
+    /// trust; none when no spot near it is reachable over @p field, the travel from the robot.
+    [[nodiscard]] std::optional<Plan> verifyView(
+        const PlanningContext& context, const TravelField& field, const MappedObject& object) const
     {
         const WorldSnapshot& world = *context.world;
-        TravelField          field;
-        field.compute(
-            world.plan,
-            world.geometry,
-            context.planner->params().walkClearance(),
-            context.robot.x,
-            context.robot.y);
-        const auto pose = approachPose(
+        const auto           pose  = approachPose(
             world.cells,
             field.travel(),
             world.geometry,
@@ -302,15 +299,50 @@ private:
         return plan;
     }
 
-    /// The unsearched room the target's kind is likeliest in, by the room-type table; the nearest
-    /// of equally likely rooms; null when every room is searched.
-    [[nodiscard]] const Room* likeliestRoom(const PlanningContext& context) const
+    /// The next coverage viewpoint in the likeliest room not yet searched, rooms the target is
+    /// unlikely in left out when @p likely_only; nothing once those rooms are all searched.
+    [[nodiscard]] std::optional<StrategyPlan>
+    searchRooms(const PlanningContext& context, bool likely_only)
+    {
+        const WorldSnapshot& world = *context.world;
+        for (const Room* room = likeliestRoom(context, likely_only); room != nullptr;
+             room             = likeliestRoom(context, likely_only))
+        {
+            Plan inside = context.planner->nextCoverageInRoom(
+                *context.coverage,
+                world.rooms->labels(),
+                context.robot,
+                room->region.label,
+                world.plan);
+            if (inside.status != PlanStatus::kDone)
+            {
+                claim(context, *room);
+                return StrategyPlan{ .plan             = std::move(inside),
+                                     .used_second_look = false,
+                                     .pass             = "room " + room->id };
+            }
+            searched_[room->id] = room->region.area;
+            if (context.claims != nullptr)
+            {
+                context.claims->release(room->id, context.robot_id);
+            }
+        }
+        return std::nullopt;
+    }
+
+    /// The room not yet searched that the room table makes the target likeliest in, the nearest on
+    /// a tie. With @p likely_only, one below unlikely_share of the target's likeliest room type is
+    /// not offered.
+    [[nodiscard]] const Room* likeliestRoom(const PlanningContext& context, bool likely_only) const
     {
         const RoomTypeTable& table         = *context.room_types;
         const auto           likely        = table.likelihood.find(table.canonical(target_));
         const Room*          best          = nullptr;
         double               best_weight   = -1.0;
         double               best_distance = std::numeric_limits<double>::infinity();
+        const double likeliest = likely == table.likelihood.end() || likely->second.empty() ?
+                                     table.unlisted :
+                                     *std::ranges::max_element(likely->second);
         for (const Room& room : context.world->rooms->rooms())
         {
             if (searched_.contains(room.id) || !openTo(context, room))
@@ -325,6 +357,10 @@ private:
                 {
                     weight = likely->second[static_cast<std::size_t>(type - table.types.begin())];
                 }
+            }
+            if (likely_only && weight < unlikely_share_ * likeliest)
+            {
+                continue;
             }
             const double distance = std::hypot(
                 room.region.centroid_x - context.robot.x,
@@ -387,16 +423,18 @@ private:
         return plan;
     }
 
-    double                        verify_standoff_m_;
-    double                        verify_max_range_m_;
-    double                        found_belief_;
-    double                        reopen_area_share_;
-    int                           entry_look_headings_;
-    int                           verifying_ = 0;  // The match the last plan went to look at.
-    std::string                   target_;
-    std::set<int>                 verified_;
-    std::set<int>                 glanced_;
-    std::set<std::string>         entered_;
+    double                verify_standoff_m_;
+    double                verify_max_range_m_;
+    double                found_belief_;
+    double                reopen_area_share_;
+    int                   entry_look_headings_;
+    double                unlikely_share_;
+    int                   verifying_        = 0;    // The match the last plan went to look at.
+    double                verify_planned_s_ = 0.0;  // When, s: older sightings prove nothing.
+    std::string           target_;
+    std::set<int>         verified_;
+    std::set<int>         glanced_;
+    std::set<std::string> entered_;
     std::map<std::string, double> searched_;  // Room id to its area when searched, m^2.
 };
 

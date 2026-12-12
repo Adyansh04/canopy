@@ -83,7 +83,8 @@ Along the way:
   where part of an object went. An object it occludes keeps its voxels and its belief.
 - An object found elsewhere after it went missing keeps its id when it has the same label (or
   embedding) and is in the same room: a `moved` event records both places. Without the absence at
-  the old place, both stay, as two tables would.
+  the old place, both stay, as two tables would. A tracked box that shifts `objects.move_distance`
+  is a move only once clear of where it was: a sofa's box, growing as more of it is seen, is not.
 - A frame taken while the base moves only shows what is gone and seeds candidates; confirming an
   object, its box, its crop and coverage need still frames (`moving.*`).
 - A LiDAR scan shows what is gone as a camera view does, weighted by the scan source's
@@ -213,7 +214,11 @@ ros2 launch canopy world_model.launch.py world_dir:=/data/worlds/home rviz:=true
   `autostart:=false` leaves it unconfigured for a lifecycle manager.
 - `params_file`: the robot's own values over `config/canopy.yaml`, such as its footprint radius,
   walking and turning speeds, and how long to wait for the detector. `config/example_robot.yaml`
-  lists them with what each means: copy it and set it from the robot.
+  lists them with what each means: copy it and set it from the robot. `overrides_file` loads one
+  more YAML over it, for one run's settings.
+- `observation_sources:=lidar_objects=/lidar_objects/observations_3d` adds 3D detectors
+  (`canopy_msgs/Observation3DArray`) as `observations_3d` sources, fused beside the cameras: a
+  LiDAR object detector, or canopy_perception's `mock_observation_source` in a simulator.
 - The robot needs a latched `/map`, TF from `map` to its base and cameras, and something to walk
   it through the loop below.
 
@@ -239,14 +244,16 @@ more than `reopen_area_share`.
 first looks at each object the target names from `verify_standoff_m` away, then takes a second
 look at each glimpse of one from where it was seen, then searches the rooms the target is
 likeliest in by `room_types.yaml` (the nearest of equals first), each with a look around on
-entering, and follows frontiers to rooms not mapped yet. A match with no reachable spot near it
-yet is looked at once the map around it is known. It answers done with the find's `target_id`
-once a verify look leaves it believed above `found_belief` within `verify_max_range_m`; when
-nothing is left to search, with a believed match it could never stand near (the answer says so);
-otherwise with no `target_id`.
+entering, and follows frontiers to rooms not mapped yet. A room where the target is less likely
+than `unlikely_share` of its likeliest room type waits until the frontiers are done. A match with
+no reachable spot near it yet is looked at once the map around it is known. It answers done with
+the find's `target_id` once a verify look within `verify_max_range_m` sees it again and leaves it
+believed above `found_belief`; when nothing is left to search, with a believed match no close look
+saw again (the answer says so); otherwise with no `target_id`.
 
 `reverify` patrols a long session: it looks again at each object believed below `verify_below`,
-nearest first, then looks around each room whose floor was seen within `coverage.max_age_s` on
+or, with `verify_unseen_s` above 0, not detected for that long, nearest first; a look that sees
+through an object's old place lets one found elsewhere keep its id. Then it looks around each room whose floor was seen within `coverage.max_age_s` on
 less than `fresh_floor_share` of it, from the room's most open spot. It answers done once nothing
 is left in doubt; the next request starts another patrol.
 
@@ -254,7 +261,7 @@ Each viewpoint says what it is for in `kind`: `frontier`, `coverage`, `look_arou
 `reverify` (with the object in `target_id` when it is about one).
 
 `~/next_viewpoint` may also answer *unavailable* (no map or pose yet, or SLAM still catching up
-with the last viewpoint: ask again shortly) or *stuck* (the last few viewpoints all went unreached
+with the last viewpoint, for at most `map_catch_up_s` of an unchanged map: ask again shortly) or *stuck* (the last few viewpoints all went unreached
 from where the robot stands: move it off, say a step to more clearance, and ask again) or
 *refused* (no strategy by that name, or a `target_search` without a target: asking again the same
 way will not help).

@@ -30,7 +30,7 @@ namespace
 {
 
 /// A mug at (@p x, @p y), seen from (@p seen_x, @p seen_y); confirmed unless @p glimpse.
-std::shared_ptr<const MappedObject>
+std::shared_ptr<MappedObject>
 mug(int id, double x, double y, bool glimpse = false, double seen_x = 0.0, double seen_y = 0.0)
 {
     auto object          = std::make_shared<MappedObject>();
@@ -121,8 +121,9 @@ struct Search
 
 TEST(TargetSearch, VerifiesAMatchUpCloseThenReportsItFound)
 {
-    Search run({ 7.5, 4.0, 0.0 });
-    run.snapshot.objects = { mug(7, 2.6, 4.4) };  // On the table in the far room.
+    Search     run({ 7.5, 4.0, 0.0 });
+    const auto seen      = mug(7, 2.6, 4.4);  // On the table in the far room.
+    run.snapshot.objects = { seen };
 
     const StrategyPlan verify = run.next();
     ASSERT_EQ(verify.plan.status, PlanStatus::kViewpoint) << verify.plan.reason;
@@ -137,10 +138,27 @@ TEST(TargetSearch, VerifiesAMatchUpCloseThenReportsItFound)
         0.5);
 
     run.visit(verify.plan.viewpoint);
+    run.now_s = 20.0;
+    seen->existence.observe(run.now_s, true, {});  // The close look sees it.
     const StrategyPlan found = run.next();
     EXPECT_EQ(found.plan.status, PlanStatus::kDone);
     EXPECT_EQ(found.plan.viewpoint.target, 7);
     EXPECT_THAT(found.plan.reason, ::testing::HasSubstr("found mug O7"));
+}
+
+TEST(TargetSearch, SearchesOnWhenTheCloseLookBringsNoSighting)
+{
+    Search run({ 7.5, 4.0, 0.0 });
+    run.snapshot.objects      = { mug(7, 2.6, 4.4) };
+    const StrategyPlan verify = run.next();
+    ASSERT_EQ(verify.plan.viewpoint.kind, ViewpointKind::kVerify);
+    // At the spot, but its frames never reached the map: the old sightings alone are no find.
+    run.visit(verify.plan.viewpoint);
+    run.now_s = 20.0;
+
+    const StrategyPlan after = run.next();
+    ASSERT_EQ(after.plan.status, PlanStatus::kViewpoint) << after.plan.reason;
+    EXPECT_NE(after.plan.viewpoint.kind, ViewpointKind::kVerify);
 }
 
 TEST(TargetSearch, SearchesOnWhenTheMatchIsNoLongerBelievedUpClose)
@@ -196,7 +214,7 @@ TEST(TargetSearch, TakesAMatchSeenFromAfarOnlyWhenNothingIsLeftToSearch)
     EXPECT_GT(searched, 3);  // The rooms were searched before the far match was taken.
     ASSERT_EQ(planned.plan.status, PlanStatus::kDone) << planned.plan.reason;
     EXPECT_EQ(planned.plan.viewpoint.target, 7);
-    EXPECT_THAT(planned.plan.reason, ::testing::HasSubstr("no reachable spot near it"));
+    EXPECT_THAT(planned.plan.reason, ::testing::HasSubstr("not seen again up close"));
 }
 
 TEST(TargetSearch, LooksAgainAtAGlimpseOfItFromWhereItWasSeen)
@@ -236,6 +254,32 @@ TEST(TargetSearch, SearchesTheRoomItsKindIsLikeliestInFirst)
     const StrategyPlan first = run.next();
     ASSERT_EQ(first.plan.status, PlanStatus::kViewpoint) << first.plan.reason;
     EXPECT_EQ(run.roomAt(first.plan.viewpoint.x, first.plan.viewpoint.y), kitchen);
+}
+
+TEST(TargetSearch, WaitsForTheFrontiersBeforeARoomItIsUnlikelyIn)
+{
+    // Only the bedroom side is mapped; the kitchen, where mugs are, is past the frontier.
+    Search  run({ 2.5, 0.9, 0.0 });
+    cv::Mat partial = run.world.cells.clone();
+    partial(cv::Rect(cellsOf(5.1), 0, partial.cols - cellsOf(5.1), partial.rows)).setTo(kUnknown);
+    run.snapshot.cells = partial;
+    run.snapshot.plan  = partial;
+    run.coverage.setMap(partial, run.world.geometry);
+    run.rooms->resegment(partial, run.world.geometry, {});
+    const auto bedroom   = run.roomAt(2.5, 4.0);
+    run.types.types      = { "kitchen", "bedroom" };
+    run.types.likelihood = { { "mug", { 0.9, 0.1 } } };
+    ASSERT_TRUE(run.rooms->takeDescription(bedroom, "bedroom", 0.9));
+
+    StrategyPlan plan = run.next();
+    if (plan.plan.viewpoint.kind == ViewpointKind::kLookAround)
+    {
+        run.visit(plan.plan.viewpoint);  // On entering the corridor.
+        plan = run.next();
+    }
+    ASSERT_EQ(plan.plan.status, PlanStatus::kViewpoint) << plan.plan.reason;
+    EXPECT_EQ(plan.pass, "frontier");
+    EXPECT_EQ(plan.plan.viewpoint.kind, ViewpointKind::kFrontier);
 }
 
 TEST(TargetSearch, EndsWhenEveryRoomIsSearchedWithoutAFind)

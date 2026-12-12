@@ -193,6 +193,12 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "moving.max_tf_age_s", moving_max_tf_age_s_);
     declareInto(*this, "tf_wait_s", tf_wait_s_);
     declareInto(*this, "resegment_period_s", resegment_period_s_);
+    declareInto(*this, "map_catch_up_s", map_catch_up_s_);
+    if (!(map_catch_up_s_ > 0.0))
+    {
+        throw std::invalid_argument(
+            "map_catch_up_s must be positive, got " + std::to_string(map_catch_up_s_));
+    }
     declareInto(*this, "autosave_period_s", autosave_period_s_);
     declareInto(*this, "timing_period_s", timing_period_s_);
     if (!(timing_period_s_ >= 0.0))

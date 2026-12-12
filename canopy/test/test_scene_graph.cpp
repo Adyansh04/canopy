@@ -203,6 +203,16 @@ TEST(SceneGraph, ADoorwayIsAPathBothWays)
     }
 }
 
+TEST(SceneGraph, ALabelWithBrokenUtf8IsWrittenNotThrownOn)
+{
+    const World   world    = twoRoomsAndACorridor();
+    WorldSnapshot snapshot = snapshotOf(world);
+    snapshot.objects       = { thing(1, "mug\xC3", 2.6, 4.4) };  // A character cut short.
+    std::string text;
+    ASSERT_NO_THROW(text = sceneGraphJson(snapshot, 10.0, "map"));
+    EXPECT_EQ(Json::parse(text)["objects"].size(), 1U);
+}
+
 TEST(SceneGraph, HoldsTheShownObjectsInTheirRoomsWithWhatTheyRestOn)
 {
     const Graph graph;

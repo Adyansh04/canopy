@@ -30,6 +30,7 @@
 #include <canopy_msgs/srv/object_history.hpp>
 #include <canopy_msgs/srv/report_viewpoint.hpp>
 #include <chrono>
+#include <cstdint>
 #include <deque>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <functional>
@@ -52,6 +53,7 @@
 #include <string_view>
 #include <tf2_ros/buffer.hpp>
 #include <tf2_ros/transform_listener.hpp>
+#include <utility>
 #include <vector>
 #include <vision_msgs/msg/detection3_d_array.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
@@ -338,15 +340,17 @@ private:
         cv::Mat                   room_labels;  // The rooms on the plan, for the picture.
         std::vector<RenderRoom>   rooms;
         std::vector<RenderObject> objects;
-        cv::Mat                   wall_hits;    // North up, as map.pgm.
-        std::string               scene_graph;  // Written as scene_graph.json.
-        std::optional<WorldStamp> stamp;        // world.yaml's as this node last wrote it.
+        cv::Mat                   wall_hits;       // North up, as map.pgm.
+        std::string               scene_graph;     // Written as scene_graph.json.
+        std::optional<WorldStamp> stamp;           // world.yaml's as this node last wrote it.
+        std::uint64_t             stamp_read = 0;  // stamp_reads_ when stamp was taken.
     };
     /// What a save left: why it failed, empty if it did not, and world.yaml's stamp now.
     struct SaveOutcome
     {
         std::string               failure;
         std::optional<WorldStamp> stamp;
+        bool                      wrote_world = false;  // world.yaml was written: stamp is new.
     };
     /// Copies what a save writes; nullopt, with @p failure set, when there is nothing to save.
     [[nodiscard]] std::optional<SaveJob> prepareSave(std::string& failure);
@@ -432,6 +436,7 @@ private:
         std::string                           target;
         std::string                           room_id;
         double                                now_s            = 0.0;
+        double                                map_changed_s    = 0.0;  // SLAM's last new map.
         std::uint64_t                         journals_applied = 0;
         std::chrono::steady_clock::time_point started;
     };
@@ -480,6 +485,8 @@ private:
     double       keyframe_max_age_s_ = 180.0;
     double       tf_wait_s_          = 0.2;
     double       resegment_period_s_ = 5.0;
+    double       map_catch_up_s_     = 15.0;
+    double       stale_judged_s_     = 0.0;  // Planner thread: last judged on an old map.
     double       autosave_period_s_  = 60.0;
     double       integrate_period_s_ = 0.05;
     double       publish_period_s_   = 1.0;
@@ -529,6 +536,7 @@ private:
     GridGeometry                                                  geometry_;
     bool                                                          map_changed_ = false;
     rclcpp::Time              last_segmented_{ 0, 0, RCL_ROS_TIME };
+    rclcpp::Time              last_map_change_{ 0, 0, RCL_ROS_TIME };
     RoomModel                 rooms_;
     DescribeScheduler         describe_scheduler_;
     std::optional<SavedWorld> pending_restore_;
@@ -657,6 +665,11 @@ private:
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            export_scene_graph_srv_;
     // world.yaml as this node last wrote or read it: a different stamp is someone else's edit.
     std::optional<WorldStamp> world_stamp_;
+    // Counts the times world_stamp_ was read from disk rather than left by a save of this node.
+    std::uint64_t stamp_reads_ = 0;
+    // writeSave's own last write, by stamp read: a save queued behind another expects the stamp
+    // that one left, not the one it was prepared with. Saves run one at a time.
+    mutable std::optional<std::pair<std::uint64_t, std::optional<WorldStamp>>> last_write_;
 
     rclcpp::TimerBase::SharedPtr integrate_timer_;
     rclcpp::TimerBase::SharedPtr publish_timer_;

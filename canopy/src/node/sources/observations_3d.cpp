@@ -90,6 +90,10 @@ private:
                                            .yaw = yawOf(Eigen::Quaterniond(in_map.rotation())) };
             if (observation.points.empty())
             {
+                if (!usableBox(*observation.box))
+                {
+                    return;  // A NaN or a 100 m box would stall fusion sampling it.
+                }
                 // A box alone was measured whole, its top included.
                 observation.points   = sampleBox(*observation.box, config_.voxel_m, batch);
                 observation.top_seen = true;

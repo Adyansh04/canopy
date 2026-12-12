@@ -10,6 +10,7 @@
 #include <set>
 #include <utility>
 
+#include "canopy/objects/detail/object_support.hpp"
 #include "canopy/objects/object_map.hpp"
 
 namespace canopy
@@ -90,6 +91,7 @@ void ObjectMap::noteChanges(double stamp)
 void ObjectMap::record(ObjectEvent event)
 {
     events_.push_back(std::move(event));
+    ++recorded_;
     while (events_.size() > static_cast<std::size_t>(std::max(params_.max_events, 0)))
     {
         events_.pop_front();
@@ -116,7 +118,7 @@ void ObjectMap::note(const MappedObject& object, double stamp)
     if (found == noted_.end())
     {
         event.other = missingKin(object);
-        noted_.emplace(object.id, Noted{ object.state, object.box_centre });
+        noted_.emplace(object.id, Noted{ object.state, object.box() });
         record(std::move(event));
         return;
     }
@@ -136,15 +138,19 @@ void ObjectMap::note(const MappedObject& object, double stamp)
                 event.detail = object.removed_by;
                 break;
         }
-        last = { object.state, object.box_centre };
+        last = { object.state, object.box() };
         record(std::move(event));
         return;
     }
+    // A box still over where the history last put it has grown or been re-estimated, as a big
+    // piece of furniture is when seen part at a time; only one clear of that place has moved.
     if (object.state == ObjectState::kActive &&
-        (object.box_centre - last.at).norm() >= params_.move_distance)
+        (object.box_centre - last.box.centre).norm() >= params_.move_distance &&
+        !detail::footprintsMeet(object.box(), last.box, 0.0))
     {
         event.kind = ObjectEvent::Kind::kMoved;
-        last.at    = object.box_centre;
+        event.from = last.box.centre;
+        last.box   = object.box();
         record(std::move(event));
     }
 }
@@ -154,9 +160,11 @@ int ObjectMap::missingKin(const MappedObject& object) const
     const MappedObject* kin = nullptr;
     for (const MappedObject& other : objects_)
     {
-        const double gap = object.first_seen - other.last_seen;
+        // From the look that found it gone, as movedFrom() counts it.
+        const double apart = std::abs(object.first_seen - other.existence.lastAbsent());
         if (other.id == object.id || other.state == ObjectState::kActive || !confirmed(other) ||
-            other.label() != object.label() || gap < 0.0 || gap > params_.relink_s)
+            other.label() != object.label() || object.first_seen < other.last_seen ||
+            apart > params_.relink_s)
         {
             continue;
         }
