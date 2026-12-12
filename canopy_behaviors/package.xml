@@ -17,6 +17,9 @@
   <depend>canopy_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>nav2_behavior_tree</depend>
+  <!-- nav2_behavior_tree's CMake config finds nav2_common, which its binary package does not
+       bring along. -->
+  <build_depend>nav2_common</build_depend>
   <depend>nav2_msgs</depend>
   <depend>nav2_ros_common</depend>
   <depend>rclcpp</depend>
