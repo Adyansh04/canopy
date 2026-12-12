@@ -60,7 +60,9 @@ void WorldModelNode::endSecondLook()
 
 bool WorldModelNode::atSecondLook(double stamp) const
 {
-    const auto base = mapFrom(base_frame_, rclcpp::Time(static_cast<std::int64_t>(stamp * 1e9)));
+    const auto base = mapFrom(
+        robots_[second_look_robot_].base_frame,
+        rclcpp::Time(static_cast<std::int64_t>(stamp * 1e9)));
     return second_look_spot_ && base &&
            (base->translation().head<2>() - *second_look_spot_).norm() <=
                second_look_limits_.same_spot_m;
@@ -85,7 +87,20 @@ void WorldModelNode::onNextViewpoint(
         refuse(Response::STATUS_UNAVAILABLE, "next_viewpoint: canopy is not active");
         return;
     }
-    const auto robot = robotPose();
+    const auto asker = robotNamed(request->robot);
+    if (!asker)
+    {
+        std::string known;
+        for (const RobotFeed& feed : robots_)
+        {
+            known += (known.empty() ? "" : ", ") + feed.id;
+        }
+        refuse(
+            Response::STATUS_REFUSED,
+            std::format("no robot '{}'; known: {}", request->robot, known));
+        return;
+    }
+    const auto robot = robotPose(*asker);
     if (cells_.empty() || !robot)
     {
         refuse(
@@ -97,11 +112,12 @@ void WorldModelNode::onNextViewpoint(
     {
         resegment();
     }
-    const auto found = strategies_.find(asked);
-    if (found == strategies_.end())
+    auto&      strategies = strategies_[*asker];
+    const auto found      = strategies.find(asked);
+    if (found == strategies.end())
     {
         std::string known;
-        for (const auto& [name, unused] : strategies_)
+        for (const auto& [name, unused] : strategies)
         {
             known += (known.empty() ? "" : ", ") + name;
         }
@@ -126,6 +142,7 @@ void WorldModelNode::onNextViewpoint(
     // The plan reads the world as it is now, journals replayed here included.
     publishSnapshot();
     PlanJob job{ .strategy         = &strategy,
+                 .asker            = *asker,
                  .robot            = *robot,
                  .world            = world(),
                  .second_look      = std::nullopt,
@@ -178,7 +195,9 @@ WorldModelNode::PlanOutcome WorldModelNode::runPlan(PlanJob job)
                              .now_s       = job.now_s,
                              .room_types  = &room_types_,
                              .search      = &search_,
-                             .approach    = &approach_params_ };
+                             .approach    = &approach_params_,
+                             .robot_id    = robots_[job.asker].id,
+                             .claims      = claims_.get() };
     if (job.second_look)
     {
         context.second_look = SecondLookView{ .spot         = job.second_look->spot,
@@ -191,7 +210,8 @@ WorldModelNode::PlanOutcome WorldModelNode::runPlan(PlanJob job)
                              planned.used_second_look ? std::move(job.second_look) : std::nullopt,
                           .journal     = {},
                           .journal_seq = 0,
-                          .started     = job.started };
+                          .started     = job.started,
+                          .asker       = job.asker };
     if (coverage && !planned.used_second_look)
     {
         std::tie(outcome.journal, outcome.journal_seq) = keepJournal(*coverage);
@@ -276,7 +296,8 @@ void WorldModelNode::finishPlan(const std::shared_ptr<rmw_request_id_t>& header,
     if (outcome.second_look)
     {
         looked_again_.claim(viewpoint.id, outcome.second_look->group.ids);
-        second_look_spot_ = outcome.second_look->spot;
+        second_look_spot_  = outcome.second_look->spot;
+        second_look_robot_ = outcome.asker;
         for (CameraFeed& camera : cameras_)
         {
             camera.force_keyframe = true;

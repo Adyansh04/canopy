@@ -33,8 +33,8 @@ namespace canopy_behaviors
  * @brief Asks canopy where to stand and look next.
  * @details Succeeds with a viewpoint, or when canopy says the robot is stuck (`outcome` stuck:
  * move it off before asking again). Fails when canopy is done, which ends a viewpoint loop, with
- * `target_id` the find of a search; and when canopy refuses the request or never answers
- * (`outcome` error). While canopy cannot plan yet (no map or pose) it asks again every `retry_s`.
+ * `target_id` the find of a search; when canopy refuses the request (`outcome` error); and when it
+ * never answers. While canopy cannot plan yet (no map or pose) it asks again every `retry_s`.
  */
 class NextViewpoint : public ServiceNode<canopy_msgs::srv::NextViewpoint>
 {

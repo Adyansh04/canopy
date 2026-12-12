@@ -51,7 +51,7 @@ inline void batchFused(
 
 /**
  * @brief A next-viewpoint request arrived.
- * @param mode The requested mode.
+ * @param mode The strategy the request names, or the default when it names none.
  */
 inline void planRequested([[maybe_unused]] const char* mode)
 {
@@ -74,7 +74,7 @@ planReplied([[maybe_unused]] std::uint32_t viewpoint_id, [[maybe_unused]] std::u
 }
 
 /**
- * @brief A new snapshot of the world went out.
+ * @brief A snapshot of the world went out.
  * @param sequence The snapshot's sequence number.
  * @param objects  The objects in it.
  */

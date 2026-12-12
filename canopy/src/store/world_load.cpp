@@ -183,7 +183,7 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
             }
             else
             {
-                // Saved before beliefs: as sure as its state says, as of its last sighting.
+                // No saved belief: as sure as its state says, as of its last sighting.
                 const double probability = object.state == ObjectState::kActive ? 1.0 :
                                            object.state == ObjectState::kStale  ? 0.2 :
                                                                                   0.0;

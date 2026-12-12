@@ -150,7 +150,7 @@ class TestDeferredPlan(unittest.TestCase):
         )
         frontier = self.plan("frontier")
         self.assertIn(frontier.status, answered, frontier.message)
-        # Waits for the camera mount, and makes sure the camera pass has targets to plan for.
+        # Waits for the camera mount, so the plan asked below is not turned away for want of it.
         first = self.plan("coverage")
         self.assertIn(first.status, answered, first.message)
 

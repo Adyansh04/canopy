@@ -6,7 +6,7 @@
   says the robot is stuck, it backs off before asking again.
 
   Ports: strategy and target (for NextViewpoint), dwell_s (each heading's wait, s), found (out:
-  the search's find when canopy is done, empty otherwise). Fails only when canopy cannot plan.
+  the search's find when canopy is done, empty otherwise). Fails when canopy refuses or does not answer.
   Include it with _autoremap="true": Nav2's nodes read the runner's node and timeouts from the
   blackboard they are given.
 -->

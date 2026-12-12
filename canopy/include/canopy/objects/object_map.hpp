@@ -221,6 +221,8 @@ struct MappedObject
     std::uint32_t sources = 0;
     /// The source whose observation or view changed it in the fusion step under way.
     SourceId touched_by = kNoSource;
+    /// The source of its latest sighting since the world was loaded; kNoSource before one.
+    SourceId seen_by = kNoSource;
     /// Stamps of the latest counted sightings, oldest first, s: a mask that comes back late counts
     /// against these, not only against the newest.
     std::vector<double> sighting_stamps;
@@ -308,10 +310,10 @@ public:
      * @brief What a depth view shows of the objects in it: free space, and what is gone.
      * @details Each voxel is tested along its pixel's ray. A still view removes voxels it sees
      * more than `miss_margin` past (never an object's base), from objects it detected too. An
-     * object in @p matched aside, one the view mostly sees through, by a margin that shrinks with
-     * its size, keeps its voxels and takes an absence into its belief; a moving view counts that
-     * only where every pixel within `moving_pose_error_rad` sees through. Occluded voxels, with
-     * depth short of them, are left as they are.
+     * object not in @p matched that the view mostly sees through, by a margin that shrinks with
+     * its size, keeps its voxels and takes an absence into its belief; a moving view removes
+     * nothing and counts that only where every pixel within `moving_pose_error_rad` sees
+     * through. Occluded voxels, with depth short of them, are left as they are.
      */
     void clearView(const DepthView& view, std::span<const int> matched);
 

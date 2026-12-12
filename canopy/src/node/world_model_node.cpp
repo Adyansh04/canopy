@@ -143,6 +143,7 @@ WorldModelNode::on_configure(const rclcpp_lifecycle::State& /*previous*/)
         }
         planner_worker_ = std::make_unique<detail::Worker>("canopy_planner", kPlannerQueue);
         saver_worker_   = std::make_unique<detail::Worker>("canopy_saver", kSaverQueue);
+        createRobots();
         createSources();
         createStrategies();
         createCameraFeeds();
@@ -211,6 +212,7 @@ void WorldModelNode::createCameraFeeds()
     {
         CameraFeed& camera = cameras_.emplace_back(spec.name, spec.coverage, history_s);
         camera.source      = spec.source;
+        camera.robot       = spec.robot;
         camera.depth_topic = spec.depth_topic;
         camera.info_topic  = spec.info_topic;
         camera.color_topic = spec.color_topic;
@@ -270,12 +272,15 @@ void WorldModelNode::subscribe()
                 guard("masks", [&] { onMasks(camera, masks); });
             });
     }
-    odometry_sub_ = create_subscription<nav_msgs::msg::Odometry>(
-        "odom",
-        rclcpp::QoS(rclcpp::KeepLast(10)),
-        [this](const nav_msgs::msg::Odometry::ConstSharedPtr& odometry) {
-            guard("odometry", [&] { onOdometry(odometry); });
-        });
+    for (std::size_t robot = 0; robot < robots_.size(); ++robot)
+    {
+        robots_[robot].odometry_sub = create_subscription<nav_msgs::msg::Odometry>(
+            robots_[robot].odom_topic,
+            rclcpp::QoS(rclcpp::KeepLast(10)),
+            [this, robot](const nav_msgs::msg::Odometry::ConstSharedPtr& odometry) {
+                guard("odometry", [&] { onOdometry(robot, odometry); });
+            });
+    }
     description_sub_ = create_subscription<canopy_msgs::msg::Description>(
         "descriptions",
         rclcpp::QoS(rclcpp::KeepLast(20)).reliable(),
@@ -380,6 +385,13 @@ void WorldModelNode::advertise()
             const TriggerSrv::Response::SharedPtr& response) {
             serve("clean_up", *response, [&] { onCleanUp(response); });
         });
+    export_scene_graph_srv_ = create_service<TriggerSrv>(
+        "~/export_scene_graph",
+        [this](
+            const TriggerSrv::Request::SharedPtr& /*request*/,
+            const TriggerSrv::Response::SharedPtr& response) {
+            serve("export_scene_graph", *response, [&] { onExportSceneGraph(response); });
+        });
 }
 
 void WorldModelNode::startTimers()
@@ -432,7 +444,10 @@ void WorldModelNode::unsubscribe()
 {
     map_sub_.reset();
     keepout_sub_.reset();
-    odometry_sub_.reset();
+    for (RobotFeed& robot : robots_)
+    {
+        robot.odometry_sub.reset();
+    }
     description_sub_.reset();
     for (CameraFeed& camera : cameras_)
     {
@@ -486,6 +501,7 @@ void WorldModelNode::release()
     save_srv_.reset();
     reload_srv_.reset();
     clean_up_srv_.reset();
+    export_scene_graph_srv_.reset();
 }
 
 void WorldModelNode::saveIfDirty()

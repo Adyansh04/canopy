@@ -82,6 +82,7 @@ WorldModelNode::toMessage(const WorldSnapshot& world, const MappedObject& object
     out.last_seen    = detail::stampOf(object.last_seen);
     out.state        = static_cast<std::uint8_t>(object.state);
     out.existence    = static_cast<float>(object.existence.probability(now_s));
+    out.robot        = robotOfSource(object.seen_by);
     for (std::size_t source = 0; source < source_names_.size() && source < 32; ++source)
     {
         if ((object.sources & (1U << source)) != 0U)

@@ -15,6 +15,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -74,18 +75,15 @@ public:
                 }
             }
         }
-        if (const MappedObject* match = nearestUnverified(matches, context.robot))
+        // Each match not yet looked at up close, nearest first. One with no reachable spot near it
+        // is tried again later, once more of the map around it is known.
+        for (const MappedObject* match : unverifiedNearestFirst(matches, context.robot))
         {
-            verified_.insert(match->id);
             if (auto view = verifyView(context, *match))
             {
+                verified_.insert(match->id);
                 verifying_ = match->id;
                 return { .plan = std::move(*view), .used_second_look = false, .pass = "verify" };
-            }
-            // Nowhere nearer to stand: what is believed already is the find.
-            if (believed(*match, context))
-            {
-                return found(*match, context.robot);
             }
         }
         if (auto view = glimpseView(context))
@@ -95,8 +93,10 @@ public:
         reopenGrownRooms(*world.rooms);
         const Room* here =
             world.rooms->byLabel(world.rooms->labelAt(context.robot.x, context.robot.y));
-        if (here != nullptr && !searched_.contains(here->id) && entered_.insert(here->id).second)
+        if (here != nullptr && !searched_.contains(here->id) && openTo(context, *here) &&
+            entered_.insert(here->id).second)
         {
+            claim(context, *here);
             return { .plan             = lookAround(context, here->id),
                      .used_second_look = false,
                      .pass             = "room " + here->id };
@@ -112,17 +112,30 @@ public:
                 world.plan);
             if (inside.status != PlanStatus::kDone)
             {
+                claim(context, *room);
                 return { .plan             = std::move(inside),
                          .used_second_look = false,
                          .pass             = "room " + room->id };
             }
             searched_[room->id] = room->region.area;
+            if (context.claims != nullptr)
+            {
+                context.claims->release(room->id, context.robot_id);
+            }
         }
         // Every room mapped so far is searched: the frontiers lead to the rest.
         Plan frontier = context.planner->nextFrontier(world.plan, world.geometry, context.robot);
         if (frontier.status != PlanStatus::kDone)
         {
             return { .plan = std::move(frontier), .used_second_look = false, .pass = "frontier" };
+        }
+        // Nothing left to search: a believed match with no spot near it to look from is the find.
+        for (const MappedObject* match : matches)
+        {
+            if (believed(*match, context))
+            {
+                return found(*match, context.robot, "; no reachable spot near it to look closer");
+            }
         }
         Plan done;
         done.status = PlanStatus::kDone;
@@ -142,17 +155,20 @@ private:
         searched_.clear();
     }
 
-    /// Done: @p match is the find; the next request starts a new search.
-    [[nodiscard]] StrategyPlan found(const MappedObject& match, const Pose2D& robot)
+    /// Done: @p match is the find, @p note added to the reason; the next request starts a new
+    /// search.
+    [[nodiscard]] StrategyPlan
+    found(const MappedObject& match, const Pose2D& robot, std::string_view note = {})
     {
         Plan plan;
         plan.status           = PlanStatus::kDone;
         plan.viewpoint.target = match.id;
         plan.reason           = std::format(
-            "found {} {} {:.1f} m away",
+            "found {} {} {:.1f} m away{}",
             target_,
             objectId(match.id),
-            rangeTo(match, robot));
+            rangeTo(match, robot),
+            note);
         restart(target_);
         return { .plan = std::move(plan), .used_second_look = false, .pass = "search" };
     }
@@ -190,20 +206,22 @@ private:
         return matches;
     }
 
-    [[nodiscard]] const MappedObject*
-    nearestUnverified(const std::vector<const MappedObject*>& matches, const Pose2D& robot) const
+    /// The matches not yet looked at up close, nearest first.
+    [[nodiscard]] std::vector<const MappedObject*> unverifiedNearestFirst(
+        const std::vector<const MappedObject*>& matches, const Pose2D& robot) const
     {
-        const MappedObject* nearest = nullptr;
-        double              best    = std::numeric_limits<double>::infinity();
+        std::vector<const MappedObject*> unverified;
         for (const MappedObject* match : matches)
         {
-            if (!verified_.contains(match->id) && rangeTo(*match, robot) < best)
+            if (!verified_.contains(match->id))
             {
-                nearest = match;
-                best    = rangeTo(*match, robot);
+                unverified.push_back(match);
             }
         }
-        return nearest;
+        std::ranges::sort(unverified, {}, [&](const MappedObject* match) {
+            return rangeTo(*match, robot);
+        });
+        return unverified;
     }
 
     /// A pose verify_standoff_m out from @p object, facing it, where its depth is close enough to
@@ -295,7 +313,7 @@ private:
         double               best_distance = std::numeric_limits<double>::infinity();
         for (const Room& room : context.world->rooms->rooms())
         {
-            if (searched_.contains(room.id))
+            if (searched_.contains(room.id) || !openTo(context, room))
             {
                 continue;
             }
@@ -319,6 +337,21 @@ private:
             }
         }
         return best;
+    }
+
+    /// Whether the asking robot may search @p room: no other robot holds it.
+    [[nodiscard]] static bool openTo(const PlanningContext& context, const Room& room)
+    {
+        return context.claims == nullptr ||
+               context.claims->openTo(room.id, context.robot_id, context.now_s);
+    }
+
+    static void claim(const PlanningContext& context, const Room& room)
+    {
+        if (context.claims != nullptr)
+        {
+            context.claims->claim(room.id, context.robot_id, context.now_s);
+        }
     }
 
     /// Searched rooms that SLAM has grown by more than reopen_area_share are searched again.

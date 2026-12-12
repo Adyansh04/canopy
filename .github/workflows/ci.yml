@@ -123,7 +123,7 @@ jobs:
           print(runs[0]["id"] if runs else "")')
           echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
 
-      # Main's runs from before this job have no artifact: then there is nothing to compare.
+      # A run of main without the artifact leaves nothing to compare.
       - uses: actions/download-artifact@v4
         if: steps.main.outputs.run_id != ''
         continue-on-error: true

@@ -16,13 +16,17 @@ colcon build --symlink-install --packages-select canopy_msgs
 | `Description` | `name`, `caption`, `label_ok`, `room_type`, `confidence`, `model` | The describer's answer. `model` is for logs only. |
 | `Room`, `RoomArray` | id, name, type and its source, outline, doorways, coverage | Ids (`R3`) are stable across re-segmentation and never reused. |
 | `Doorway` | `to_room`, `centre`, `width` | Where two rooms' regions touch. |
-| `WorldObject`, `WorldObjectArray` | id, label, describer name, room, support, oriented box, state | Ids (`O12`) live as long as the world file. Stale and removed objects are kept, so a query can say where one used to be. |
+| `WorldObject`, `WorldObjectArray` | id, label, describer name and caption, room, support, oriented box, sightings, `existence`, state, `robot`, `sources` | Ids (`O12`) live as long as the world file. Stale and removed objects are kept, so a query can say where one used to be. `existence` is the belief it is still there, 0 to 1; `robot` the robot that saw it last (empty with one); `sources` the sources that have seen it. |
+| `Observation3D`, `Observation3DArray` | label, score, points, an optional box, embedding, crop; the array's `source` and `robot` | What a 3D detector saw, in the header's frame at its stamp: canopy transforms and fuses it as it does a camera's masks. |
+| `ObjectEvent` | stamp, object id and label, `kind`, where, room, the other object, `detail`, where from, `source`, `robot` | What happened to an object: `appeared`, `moved`, `missing`, `seen_again`, `removed` or `merged`. |
 
 ## Services
 
 | Service | Notes |
 |---|---|
-| `FindObjects` | A label, name, synonym or free text, optionally in one room, best first. With a `query_embedding` from the objects' embedding model, it also ranks by similarity. `found` false with a coverage figure means "not in what the camera has seen", not "absent". |
+| `FindObjects` | A label, name, synonym or free text, optionally in one room, near a point or object, `on`, `in` or `under` another, seen since a time, believed above `min_existence`, best first. With a `query_embedding` from the objects' embedding model, it also ranks by similarity. `found` false with a coverage figure means "not in what the camera has seen", not "absent". |
 | `GetApproachPose` | An object id, room or label in; a reachable pose facing it out, ready for `NavigateToPose`. |
-| `NextViewpoint` | Where to stand and which headings to face next, in `frontier` or `coverage` mode. Called in a loop by an exploration tree. |
+| `NextViewpoint` | Where to stand and which headings to face next, by a `strategy` canopy is configured with (its default when empty), for a `target` when the strategy searches and for the `robot` asking when canopy serves several. The answer says what the viewpoint is for (`kind`) and which object it is about or a search found (`target_id`), or that canopy is done, cannot plan yet, is stuck, or refuses a request asking again cannot fix. Called in a loop by an exploration tree. |
+| `ObjectHistory` | What happened to the objects a query names since a time, oldest first, as `ObjectEvent`s. |
 | `ReportViewpoint` | Whether a viewpoint was reached, so an unreachable one is not offered again. |
+| `Segment` | A camera and a prompt in; that camera's masks for the prompt out, from canopy's segmenter. |

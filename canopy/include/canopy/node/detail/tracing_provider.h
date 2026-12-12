@@ -56,7 +56,7 @@ LTTNG_UST_TRACEPOINT_EVENT(
         lttng_ust_field_integer(uint32_t, viewpoint_id, viewpoint_id)
         lttng_ust_field_integer(uint8_t, status, status)))
 
-/* A new snapshot of the world went out: its sequence number and object count. */
+/* A snapshot of the world went out: its sequence number and object count. */
 LTTNG_UST_TRACEPOINT_EVENT(
     canopy, snapshot_published,
     LTTNG_UST_TP_ARGS(uint64_t, sequence, uint32_t, objects),

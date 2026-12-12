@@ -6,6 +6,7 @@ and a Gemini describer), exported with the test's `G1_EXPLORE_TEST_EXPORT=1`:
 - `map.pgm` and `map.yaml`: the floor plan.
 - `semantic_map.png`: a picture of it with the rooms and objects drawn in.
 - `world.yaml`: every room and object.
+- `scene_graph.json`: the same world as a scene graph of rooms and objects (`canopy.scene_graph/1`).
 - `coverage.bin`, `objects.bin` and `wall_hits.png`: the layers the world model and the C++
   replays load.
 - `run.yaml`: how the run was made and what the test scored, including where the map lies in the

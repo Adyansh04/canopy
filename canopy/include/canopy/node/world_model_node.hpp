@@ -11,8 +11,9 @@
  * segmented on the walls alone: LiDAR returns in a band above tables, sofas and beds mark what is
  * structure, and furniture that never reaches it stops cutting rooms into pieces. Outputs
  * are latched room and object arrays, a coverage grid, RViz markers, and the services the
- * exploration tree and the mission trees call. Everything runs on one callback group; a coverage
- * plan is the heaviest call.
+ * exploration tree and the mission trees call. Fusion runs on the node's default callback group
+ * and the queries on a group of their own, answered from snapshots; plans and saves run on worker
+ * threads.
  */
 
 #include <algorithm>
@@ -76,6 +77,7 @@
 #include "canopy/store/world_render.hpp"
 #include "canopy/store/world_store.hpp"
 #include "canopy/strategies/exploration_strategy.hpp"
+#include "canopy/strategies/room_claims.hpp"
 #include "canopy/world/world_snapshot.hpp"
 #include "canopy_perception/depth_history.hpp"
 
@@ -132,6 +134,13 @@ private:
      * @throws ConfigError On an unknown type, a missing value or a key nothing reads.
      */
     void createSources();
+    /**
+     * @brief Sets up the robots the world model serves: the robots parameter's, each with
+     *        robot.<id>.base_frame and odom_topic, and claims on rooms among them; or, with none
+     *        listed, one robot on base_frame and odom.
+     * @throws ConfigError On an empty or repeated id, or a key nothing reads.
+     */
+    void createRobots();
     /// The parameters under @p scope, such as source.lidar, as set at start.
     [[nodiscard]] Params scopedParams(const std::string& scope);
     /**
@@ -173,14 +182,15 @@ private:
         std::optional<Eigen::Isometry3d> map_from_base;  ///< The base's, for the self filter.
     };
 
-    /// A camera read from its own topics: <prefix>depth/image_raw, <prefix>depth/camera_info,
-    /// <prefix>color/image_raw and <prefix>instance_masks, prefix from camera.<name>.prefix.
+    /// A camera_masks source as it runs: its depth, camera info, colour and instance-mask topics,
+    /// from source.<name>.*.
     struct CameraFeed
     {
         CameraFeed(std::string feed_name, bool credits_coverage, double history_s);
 
         std::string                     name;
         SourceId                        source = 0;  // Its place among the sources.
+        std::size_t                     robot  = 0;  // Index into robots_ of its robot.
         std::string                     depth_topic;
         std::string                     info_topic;
         std::string                     color_topic;
@@ -217,7 +227,7 @@ private:
     onCameraInfo(CameraFeed& camera, const sensor_msgs::msg::CameraInfo::ConstSharedPtr& info);
     void
     onMasks(CameraFeed& camera, const canopy_msgs::msg::InstanceMaskArray::ConstSharedPtr& masks);
-    void onOdometry(const nav_msgs::msg::Odometry::ConstSharedPtr& odometry);
+    void onOdometry(std::size_t robot, const nav_msgs::msg::Odometry::ConstSharedPtr& odometry);
     void onDescription(const canopy_msgs::msg::Description::ConstSharedPtr& description);
 
     /// Hands the plan to the planner's thread; the reply goes out once the plan is back.
@@ -243,6 +253,8 @@ private:
     void onReload(const std_srvs::srv::Trigger::Response::SharedPtr& response);
     /// Removes what exploring left that is not an object (ObjectMap::cleanUp).
     void onCleanUp(const std_srvs::srv::Trigger::Response::SharedPtr& response);
+    /// Writes the world as a scene graph to world_dir/scene_graph.json, without a save.
+    void onExportSceneGraph(const std_srvs::srv::Trigger::Response::SharedPtr& response);
 
     /**
      * @brief Runs a service's work; an exception is logged and answered with an empty response.
@@ -265,6 +277,8 @@ private:
     eventMessage(const ObjectEvent& event, const RoomModel& rooms) const;
     /// The configured name of @p source; empty for kNoSource.
     [[nodiscard]] std::string sourceName(SourceId source) const;
+    /// The id of the robot @p source rides on; empty with a single robot or no source.
+    [[nodiscard]] std::string robotOfSource(SourceId source) const;
     /// The latest snapshot, for any thread; nullptr while inactive.
     [[nodiscard]] std::shared_ptr<const WorldSnapshot> world() const
     {
@@ -324,8 +338,9 @@ private:
         cv::Mat                   room_labels;  // The rooms on the plan, for the picture.
         std::vector<RenderRoom>   rooms;
         std::vector<RenderObject> objects;
-        cv::Mat                   wall_hits;  // North up, as map.pgm.
-        std::optional<WorldStamp> stamp;      // world.yaml's as this node last wrote it.
+        cv::Mat                   wall_hits;    // North up, as map.pgm.
+        std::string               scene_graph;  // Written as scene_graph.json.
+        std::optional<WorldStamp> stamp;        // world.yaml's as this node last wrote it.
     };
     /// What a save left: why it failed, empty if it did not, and world.yaml's stamp now.
     struct SaveOutcome
@@ -361,18 +376,22 @@ private:
     /// @p cells as an OccupancyGrid on the current map: free 0, occupied 100, unknown -1.
     [[nodiscard]] nav_msgs::msg::OccupancyGrid gridMessage(const cv::Mat& cells) const;
 
-    [[nodiscard]] bool wasStill(double stamp) const;
+    /// Whether robot @p robot's base had been still over settle_s before @p stamp.
+    [[nodiscard]] bool wasStill(std::size_t robot, double stamp) const;
     /// Whether a frame taken while moving was steady enough to show absence and new candidates.
-    [[nodiscard]] bool wasSteady(double stamp) const;
+    [[nodiscard]] bool wasSteady(std::size_t robot, double stamp) const;
     /// Whether the camera of @p frame held its view (TF in the map) over settle_s before @p stamp:
     /// a body tilting for a posture is still to the odometry but not to the camera.
     [[nodiscard]] bool viewStill(const std::string& frame, double stamp) const;
     [[nodiscard]] std::optional<Eigen::Isometry3d>
     mapFrom(const std::string& frame, const builtin_interfaces::msg::Time& stamp) const;
-    [[nodiscard]] std::optional<Pose2D>    robotPose() const;
-    [[nodiscard]] std::vector<SearchMatch> matchObjects(
-        const WorldSnapshot& world, const std::string& query, const std::string& room,
-        const std::vector<float>& query_embedding) const;
+    /// Robot @p robot's base on the map, from TF; the first robot's by default.
+    [[nodiscard]] std::optional<Pose2D> robotPose(std::size_t robot = 0) const;
+    /// The index of the robot a request names; empty names the first. Nothing for an unknown one.
+    [[nodiscard]] std::optional<std::size_t> robotNamed(std::string_view id) const;
+    [[nodiscard]] std::vector<SearchMatch>   matchObjects(
+          const WorldSnapshot& world, const std::string& query, const std::string& room,
+          const std::vector<float>& query_embedding) const;
     /// A find_objects request as a query; nullopt with @p problem set when it names an unknown
     /// room, object or relation.
     [[nodiscard]] std::optional<ObjectQuery> queryOf(
@@ -405,6 +424,7 @@ private:
     struct PlanJob
     {
         ExplorationStrategy*                  strategy = nullptr;  // Not null: one of strategies_.
+        std::size_t                           asker    = 0;  // Index into robots_ of who asked.
         Pose2D                                robot;
         std::shared_ptr<const WorldSnapshot>  world;
         std::optional<SecondLook>             second_look;
@@ -424,6 +444,7 @@ private:
         CoverageJournal                       journal;
         std::uint64_t                         journal_seq = 0;
         std::chrono::steady_clock::time_point started;
+        std::size_t                           asker = 0;  // Index into robots_ of who asked.
     };
     /// On the planner's thread: the planner's calls for one request.
     [[nodiscard]] PlanOutcome runPlan(PlanJob job);
@@ -464,12 +485,12 @@ private:
     double       publish_period_s_   = 1.0;
     double       describe_period_s_  = 2.0;
     double       timing_period_s_    = 10.0;  ///< 0: ~/timing is not published.
-    /// One camera as the parameters name it: camera.<name>.prefix and camera.<name>.coverage.
     /// A camera_masks source: an RGB-D camera whose instance masks are lifted through its depth.
     struct CameraSpec
     {
         std::string name;
         SourceId    source = 0;
+        std::size_t robot  = 0;  // Index into robots_ of the robot it rides on.
         std::string depth_topic;
         std::string info_topic;
         std::string color_topic;
@@ -523,6 +544,7 @@ private:
     SecondLookLimits second_look_limits_;
     // Where the second look being walked to stands, until it is reported.
     std::optional<Eigen::Vector2d> second_look_spot_;
+    std::size_t                    second_look_robot_ = 0;  // Who is taking the second look.
     // Object boxes taken from the map, replaced whole: snapshots share it.
     std::shared_ptr<const FittedBoxes> fitted_ = std::make_shared<const FittedBoxes>();
     std::optional<Viewpoint>           heading_to_;  // The viewpoint being visited, for RViz.
@@ -539,16 +561,30 @@ private:
     WallLayers               walls_;
     int                      structure_cells_segmented_ = 0;
     std::vector<std::string> source_names_;    // The sources parameter.
+    std::vector<std::size_t> source_robots_;   // Each source's robot, by source id.
     std::vector<std::string> strategy_names_;  // The strategies parameter.
     std::string              default_strategy_ = "room_by_room";
     // Made at configure; next() runs on the planner's thread only.
-    std::map<std::string, std::unique_ptr<ExplorationStrategy>, std::less<>> strategies_;
+    // Each robot's own strategies, by name: a strategy keeps the state of one exploration.
+    std::vector<std::map<std::string, std::unique_ptr<ExplorationStrategy>, std::less<>>> strategies_;
     std::vector<std::unique_ptr<SourceAdapter>> sources_;  // Besides cameras, configure to cleanup.
 
-    std::deque<CameraFeed>   cameras_;  // A deque: callbacks hold references into it.
-    std::vector<float>       depth_scratch_;
-    std::deque<MotionSample> motion_;  // Odometry, for stillness.
-    Crops                    crops_;
+    std::deque<CameraFeed> cameras_;  // A deque: callbacks hold references into it.
+    std::vector<float>     depth_scratch_;
+    /// A robot the world model serves: its base for its pose, its odometry for its stillness.
+    struct RobotFeed
+    {
+        std::string                                              id;  // Empty with one robot.
+        std::string                                              base_frame;
+        std::string                                              odom_topic;
+        std::deque<MotionSample>                                 motion;
+        rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odometry_sub;
+    };
+    std::vector<RobotFeed>      robots_;  // At least one; the first answers requests naming none.
+    std::vector<std::string>    robot_names_;  // The robots parameter; empty for a single robot.
+    double                      claim_timeout_s_ = 120.0;
+    std::unique_ptr<RoomClaims> claims_;  // Rooms the robots work in; with several robots only.
+    Crops                       crops_;
     double last_scan_fusion_ = -1e9;  // When scans alone last went to the objects, s.
     std::map<std::string, std::deque<std::vector<std::uint8_t>>> room_views_;  // JPEGs by room id.
     bool                                                         dirty_ = false;
@@ -593,7 +629,6 @@ private:
     tf2_ros::TransformListener tf_listener_;
 
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr  map_sub_;
-    rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr       odometry_sub_;
     rclcpp::Subscription<canopy_msgs::msg::Description>::SharedPtr description_sub_;
 
     rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::RoomArray>::SharedPtr rooms_pub_;
@@ -619,6 +654,7 @@ private:
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            save_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            reload_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            clean_up_srv_;
+    rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            export_scene_graph_srv_;
     // world.yaml as this node last wrote or read it: a different stamp is someone else's edit.
     std::optional<WorldStamp> world_stamp_;
 

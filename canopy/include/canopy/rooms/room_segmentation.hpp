@@ -19,7 +19,9 @@
  * A corridor that opens into a room at its own width has no pinch to find. So, last, the parts
  * of a region too narrow for a disc of corridor_width, and long and thin besides, are split off:
  * morphological opening, then a shape test. Run it on a grid of walls only (see the node), or
- * the passage between a table and a counter reads as a corridor too.
+ * the passage between a table and a counter reads as a corridor too. Floor the split cuts off
+ * from its region, such as the corridor's side of a door, becomes a region of its own, and one
+ * smaller than min_room_area joins the neighbour it shares most border with.
  *
  * @see Hydra, MIT SPARK: https://github.com/MIT-SPARK/Hydra
  */

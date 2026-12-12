@@ -95,12 +95,20 @@
     # when SLAM grows it by reopen_area_share) and target_search (the request's target: each match
     # looked at from verify_standoff_m, its glimpses looked at again, then the rooms it is likeliest
     # in by room_types.yaml, then frontiers; done when a verify look leaves a match believed above
-    # found_belief within verify_max_range_m).
+    # found_belief within verify_max_range_m, or, with nothing left to search, on a believed match
+    # it could never stand near).
     # reverify patrols a long session: objects believed below verify_below looked at again, then
     # rooms whose floor was seen within coverage.max_age_s on less than fresh_floor_share of it
     # looked around with look_headings headings from their most open spot.
     strategies: ["room_by_room", "two_pass", "frontier", "coverage", "target_search", "reverify"]
     default_strategy: "room_by_room"
+    # Several robots sharing this world model: robots, such as ["a", "b"], each with
+    # robot.<id>.base_frame and robot.<id>.odom_topic (unset: <id>/base_footprint and <id>/odom).
+    # A source names its robot in source.<name>.robot; next_viewpoint plans for the robot its
+    # request names, with strategies of its own; a room a robot works in is its own until it
+    # finishes the room or claim_timeout_s passes without a plan there, s. No robots: one robot on
+    # base_frame and odom.
+    claim_timeout_s: 120.0
     strategy:
       room_by_room:
         entry_look_headings: 4

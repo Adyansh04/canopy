@@ -11,6 +11,7 @@ find_package(diagnostic_msgs REQUIRED)
 find_package(lifecycle_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(nlohmann_json REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
@@ -71,12 +72,14 @@ add_library(canopy_core
   src/rooms/room_segmentation.cpp
   src/rooms/room_typing.cpp
   src/store/world_load.cpp
+  src/store/scene_graph.cpp
   src/store/world_render.cpp
   src/store/world_save.cpp
   src/store/world_store.cpp
   src/store/world_times.cpp
   src/strategies/registry.cpp
   src/strategies/reverify.cpp
+  src/strategies/room_claims.cpp
   src/strategies/room_by_room.cpp
   src/strategies/target_search.cpp
   src/strategies/two_pass.cpp
@@ -89,6 +92,8 @@ target_link_libraries(canopy_core PUBLIC
   opencv_imgproc
   yaml-cpp
 )
+# The scene graph's JSON stays inside canopy_core.
+target_link_libraries(canopy_core PRIVATE nlohmann_json::nlohmann_json)
 
 add_library(canopy_node
   src/node/detections.cpp
@@ -149,7 +154,7 @@ canopy_target_defaults(world_model)
 target_link_libraries(world_model PUBLIC canopy_node)
 
 install(DIRECTORY include/ DESTINATION include)
-install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY config launch schema DESTINATION share/${PROJECT_NAME})
 install(TARGETS canopy_core canopy_node EXPORT export_${PROJECT_NAME} DESTINATION lib)
 install(TARGETS world_model DESTINATION lib/${PROJECT_NAME})
 install(
@@ -286,6 +291,14 @@ if(BUILD_TESTING)
   ament_add_gmock(test_viewpoint_planner test/test_viewpoint_planner.cpp TIMEOUT 300)
   target_link_libraries(test_viewpoint_planner canopy_core)
 
+  ament_add_gmock(test_room_claims test/test_room_claims.cpp TIMEOUT 300)
+  target_link_libraries(test_room_claims canopy_core)
+
+  ament_add_gmock(test_scene_graph test/test_scene_graph.cpp)
+  target_link_libraries(test_scene_graph canopy_core nlohmann_json::nlohmann_json)
+  target_compile_definitions(test_scene_graph PRIVATE
+    CANOPY_SCHEMA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/schema")
+
   ament_add_gmock(test_strategies test/test_strategies.cpp)
   target_link_libraries(test_strategies canopy_core)
 
@@ -300,7 +313,7 @@ if(BUILD_TESTING)
   target_compile_definitions(test_room_by_room PRIVATE
     CANOPY_TEST_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/test/maps")
 
-  # Today's coverage plans, recorded in test/golden/: refactors of the planner must match them.
+  # The coverage plans recorded in test/golden/: the planner must keep producing them.
   ament_add_gmock(test_plan_golden test/test_plan_golden.cpp TIMEOUT 300)
   target_link_libraries(test_plan_golden canopy_core opencv_imgcodecs)
   target_compile_definitions(test_plan_golden PRIVATE
@@ -316,6 +329,8 @@ if(BUILD_TESTING)
   add_launch_test(test/test_container.launch.py TARGET test_container TIMEOUT 120)
   # A 3D source beside the camera, fed by the stand-in detector; no simulator.
   add_launch_test(test/test_sources.launch.py TARGET test_sources TIMEOUT 120)
+  # Two robots, a mock 3D source on each, one canopy; no simulator.
+  add_launch_test(test/test_two_robots.launch.py TARGET test_two_robots TIMEOUT 120)
   # Plans answered from the planner's thread, the reply deferred; no simulator.
   add_launch_test(test/test_deferred_plan.launch.py TARGET test_deferred_plan TIMEOUT 120)
   # A cabinet moved under the LiDAR's eye keeps its id: appeared, then moved; no simulator.

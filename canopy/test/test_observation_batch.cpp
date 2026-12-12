@@ -146,7 +146,7 @@ TEST(ObservationBatch, LiftingReturnsItsScratchMemory)
         // Every point on the wall, 2 m ahead.
         for (const Eigen::Vector3f& point : observation->points)
         {
-            ASSERT_NEAR(point.x(), 2.0F, 0.03F);  // Within a voxel's half.
+            ASSERT_NEAR(point.x(), 2.0F, 0.03F);  // Within a voxel of the wall.
         }
     }
     EXPECT_EQ(heap.allocations(), 0);

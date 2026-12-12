@@ -76,7 +76,7 @@ TEST(WorldSnapshot, SharesTheObjectsThatDidNotChange)
     EXPECT_EQ(second->objects[0], first->objects[0]);  // The mug, untouched.
     EXPECT_NE(second->objects[1], first->objects[1]);
     EXPECT_EQ(second->objects[1]->name, "the blue chair");
-    // The older snapshot still shows the chair as it was.
+    // The older snapshot still shows the chair unnamed.
     EXPECT_EQ(first->objects[1]->name, "");
     EXPECT_EQ(second->coverage, first->coverage);
     EXPECT_EQ(second->rooms, first->rooms);
