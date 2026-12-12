@@ -119,14 +119,15 @@ class TestDeferredPlan(unittest.TestCase):
         return future.result()
 
     def plan(self, strategy: str) -> NextViewpoint.Response:
-        # The map, the robot and the camera reach the node a moment after it starts: until
-        # then it says so.
+        # The node activates, and the map, the robot and the camera reach it, a moment after it
+        # starts: until then it says so.
         deadline = time.monotonic() + TIMEOUT_S
         while True:
             reply = self.call(self.next, NextViewpoint.Request(strategy=strategy))
             waiting = reply.status == NextViewpoint.Response.STATUS_UNAVAILABLE and (
                 reply.message in ("no map yet", "no robot pose on TF yet")
                 or "camera mount" in reply.message
+                or "not active" in reply.message
             )
             if not waiting:
                 return reply
