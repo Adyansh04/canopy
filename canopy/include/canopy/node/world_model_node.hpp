@@ -60,6 +60,7 @@
 #include "canopy/map/wall_layers.hpp"
 #include "canopy/metrics/latency_histogram.hpp"
 #include "canopy/node/detail/worker.hpp"
+#include "canopy/node/sources/source_adapter.hpp"
 #include "canopy/objects/object_map.hpp"
 #include "canopy/objects/object_search.hpp"
 #include "canopy/planning/approach_pose.hpp"
@@ -121,8 +122,20 @@ private:
     /// Loads the world saved in world_dir, if any, to apply once the map arrives; a world that
     /// cannot be read is set aside rather than saved over.
     void resumeSavedWorld();
+    /**
+     * @brief Builds the configured sources: a camera spec per camera_masks source, an adapter
+     *        per other type, each subscribed.
+     * @throws ConfigError On an unknown type, a missing value or a key nothing reads.
+     */
+    void createSources();
+    /// The parameters under source.<name>., as set at start.
+    [[nodiscard]] Params sourceParams(const std::string& name);
     /// Creates a feed and its still-image publisher for each camera in camera_specs_.
     void createCameraFeeds();
+    /// Fuses what the sources other than cameras sent, one batch per step.
+    void drainSources();
+    /// A LiDAR scan's returns into the wall band.
+    void integrateScan(const ScanView& scan);
     /// Creates the subscriptions, each camera's topics among them.
     void subscribe();
     /// Drops every subscription: nothing arrives while canopy is not active.
@@ -156,7 +169,11 @@ private:
         CameraFeed(std::string feed_name, bool credits_coverage, double history_s);
 
         std::string                     name;
-        std::string                     prefix;  // Its topics' prefix, camera.<name>.prefix.
+        SourceId                        source = 0;  // Its place among the sources.
+        std::string                     depth_topic;
+        std::string                     info_topic;
+        std::string                     color_topic;
+        std::string                     masks_topic;
         bool                            coverage = true;  // Its depth credits camera coverage.
         std::optional<Intrinsics>       intrinsics;
         std::optional<CameraModel>      model;  // Its mount, once TF has it.
@@ -190,8 +207,6 @@ private:
     void
     onMasks(CameraFeed& camera, const canopy_msgs::msg::InstanceMaskArray::ConstSharedPtr& masks);
     void onOdometry(const nav_msgs::msg::Odometry::ConstSharedPtr& odometry);
-    void onCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr& cloud);
-    void integrateCloud(const sensor_msgs::msg::PointCloud2& cloud);
     void onDescription(const canopy_msgs::msg::Description::ConstSharedPtr& description);
 
     /// Hands the plan to the planner's thread; the reply goes out once the plan is back.
@@ -417,11 +432,16 @@ private:
     double       describe_period_s_  = 2.0;
     double       timing_period_s_    = 10.0;  ///< 0: ~/timing is not published.
     /// One camera as the parameters name it: camera.<name>.prefix and camera.<name>.coverage.
+    /// A camera_masks source: an RGB-D camera whose instance masks are lifted through its depth.
     struct CameraSpec
     {
         std::string name;
-        std::string prefix;
-        bool        coverage = true;
+        SourceId    source = 0;
+        std::string depth_topic;
+        std::string info_topic;
+        std::string color_topic;
+        std::string masks_topic;
+        bool        coverage = true;  // Its depth credits camera coverage.
     };
     std::vector<CameraSpec> camera_specs_;
     std::string             keepout_topic_;  // planning.keepout_mask_topic; empty: no mask.
@@ -481,11 +501,12 @@ private:
         bool                glance = false;  // A second look at a glimpse.
         std::optional<bool> reached;         // Unset until the tree reports it.
     };
-    std::vector<Visit>  visits_;  // Every viewpoint issued, in order, for RViz.
-    nav_msgs::msg::Path trail_;   // Where the robot has walked, for RViz.
-    WallLayers          walls_;
-    int                 structure_cells_segmented_ = 0;
-    sensor_msgs::msg::PointCloud2::ConstSharedPtr pending_cloud_;
+    std::vector<Visit>       visits_;  // Every viewpoint issued, in order, for RViz.
+    nav_msgs::msg::Path      trail_;   // Where the robot has walked, for RViz.
+    WallLayers               walls_;
+    int                      structure_cells_segmented_ = 0;
+    std::vector<std::string> source_names_;                // The sources parameter.
+    std::vector<std::unique_ptr<SourceAdapter>> sources_;  // Besides cameras, configure to cleanup.
 
     std::deque<CameraFeed>   cameras_;  // A deque: callbacks hold references into it.
     std::vector<float>       depth_scratch_;
@@ -520,12 +541,13 @@ private:
             since_publish.record(took);
         }
     };
-    TimedPath    depth_timing_;  // Coverage from one depth frame.
-    TimedPath    mask_timing_;   // Lifting and associating one frame's masks.
-    TimedPath    cloud_timing_;  // One LiDAR cloud into the wall map.
-    TimedPath    state_timing_;  // Rooms, floor plan and everything published once a second.
-    TimedPath    plan_timing_;   // One next_viewpoint plan.
-    GridGeometry predicted_on_;  // The grid heading_to_'s predicted targets index.
+    TimedPath    depth_timing_;        // Coverage from one depth frame.
+    TimedPath    mask_timing_;         // Lifting and associating one frame's masks.
+    TimedPath    cloud_timing_;        // One LiDAR cloud into the wall map.
+    TimedPath    observation_timing_;  // One batch of 3D observations into the object map.
+    TimedPath    state_timing_;        // Rooms, floor plan and everything published once a second.
+    TimedPath    plan_timing_;         // One next_viewpoint plan.
+    GridGeometry predicted_on_;        // The grid heading_to_'s predicted targets index.
 
     // ROS plumbing. The frame history is read first: the transforms kept must reach as far back.
     double                     frame_history_s_;
@@ -534,7 +556,6 @@ private:
 
     rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr  map_sub_;
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr       odometry_sub_;
-    rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
     rclcpp::Subscription<canopy_msgs::msg::Description>::SharedPtr description_sub_;
 
     rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::RoomArray>::SharedPtr rooms_pub_;
@@ -577,7 +598,8 @@ private:
     std::deque<std::pair<std::uint64_t, CoverageJournal>> unconfirmed_journals_;
     std::uint64_t                                         journals_made_ = 0;
 
-    SnapshotBuilder snapshots_;  // The fusing thread's.
+    ObservationBatch batch_;      // One step's observations, the fusing thread's.
+    SnapshotBuilder  snapshots_;  // The fusing thread's.
     // The latest snapshot: published by the fusing thread, read by the queries and plans.
     std::atomic<std::shared_ptr<const WorldSnapshot>> snapshot_;
     // find_objects, object_history and get_approach_pose: they read snapshots, beside fusion.

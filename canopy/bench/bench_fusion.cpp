@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <string_view>
@@ -22,6 +23,8 @@
 #include "canopy/map/coverage_map.hpp"
 #include "canopy/objects/object_map.hpp"
 #include "canopy/objects/object_search.hpp"
+#include "canopy/observations/camera_lift.hpp"
+#include "canopy/observations/observation.hpp"
 #include "canopy/rooms/room_model.hpp"
 #include "canopy/rooms/room_typing.hpp"
 #include "canopy/world/world_snapshot.hpp"
@@ -31,14 +34,48 @@ namespace canopy::bench
 namespace
 {
 
+/// The node's camera path for one frame: each mask lifted into @p batch, then the frame, which
+/// shows what is gone.
+FusionOutcome fuseFrame(
+    ObjectMap& map, const std::vector<MaskInput>& masks, const FrameInput& frame,
+    ObservationBatch& batch)
+{
+    batch.clear();
+    const LiftParams  lift = map.liftParams();
+    const Intrinsics& k    = frame.intrinsics;
+    for (const MaskInput& mask : masks)
+    {
+        std::optional<Observation> observation = liftMask(mask, frame, lift, batch);
+        if (!observation)
+        {
+            continue;
+        }
+        observation->crop = CropView{ .x            = mask.x,
+                                      .y            = mask.y,
+                                      .width        = mask.width,
+                                      .height       = mask.height,
+                                      .image_width  = k.width,
+                                      .image_height = k.height,
+                                      .cx           = static_cast<float>(k.cx),
+                                      .cy           = static_cast<float>(k.cy) };
+        batch.add(*observation);
+    }
+    batch.add(SourceView{ DepthView{ .stamp           = frame.stamp,
+                                     .depth           = frame.depth,
+                                     .intrinsics      = k,
+                                     .map_from_camera = frame.map_from_camera } });
+    return map.integrate(batch, frame.stamp);
+}
+
 /// An object map that has seen @p masks twice, far enough apart to confirm every object.
 ObjectMap confirmedMap(const std::vector<MaskInput>& masks, FrameInput frame)
 {
-    ObjectMap map;
+    ObjectMap        map;
+    ObservationBatch batch;
     frame.stamp = 1.0;
-    static_cast<void>(map.integrate(masks, frame));
+    static_cast<void>(fuseFrame(map, masks, frame, batch));
     frame.stamp = 2.0;
-    static_cast<void>(map.integrate(masks, frame));
+    static_cast<void>(fuseFrame(map, masks, frame, batch));
     return map;
 }
 
@@ -68,12 +105,13 @@ void fuseAFramesMasks(benchmark::State& state)
                                            .depth           = view.image(),
                                            .intrinsics      = view.intrinsics,
                                            .map_from_camera = view.pose };
+    ObservationBatch                batch;
     for (auto _ : state)
     {
         state.PauseTiming();
         ObjectMap map;
         state.ResumeTiming();
-        benchmark::DoNotOptimize(map.integrate(masks, frame));
+        benchmark::DoNotOptimize(fuseFrame(map, masks, frame, batch));
     }
 }
 BENCHMARK(fuseAFramesMasks)->Unit(benchmark::kMillisecond);
@@ -94,12 +132,13 @@ void fuseIntoAWarmMap(benchmark::State& state)
                                            .map_from_camera = view.pose };
     const ObjectMap                 warm = confirmedMap(masks, frame);
     state.counters["objects"]            = static_cast<double>(warm.objects().size());
+    ObservationBatch batch;
     for (auto _ : state)
     {
         state.PauseTiming();
         ObjectMap map = warm;
         state.ResumeTiming();
-        benchmark::DoNotOptimize(map.integrate(masks, frame));
+        benchmark::DoNotOptimize(fuseFrame(map, masks, frame, batch));
     }
 }
 BENCHMARK(fuseIntoAWarmMap)->Unit(benchmark::kMillisecond);
@@ -124,12 +163,13 @@ void checkAbsenceOfMissingObjects(benchmark::State& state)
                                         .intrinsics      = bare.intrinsics,
                                         .map_from_camera = bare.pose };
     state.counters["objects"] = static_cast<double>(warm.objects().size());
+    ObservationBatch batch;
     for (auto _ : state)
     {
         state.PauseTiming();
         ObjectMap map = warm;
         state.ResumeTiming();
-        benchmark::DoNotOptimize(map.integrate(none, frame));
+        benchmark::DoNotOptimize(fuseFrame(map, none, frame, batch));
     }
 }
 BENCHMARK(checkAbsenceOfMissingObjects)->Unit(benchmark::kMillisecond);
@@ -181,6 +221,49 @@ void searchManyObjects(benchmark::State& state)
     }
 }
 BENCHMARK(searchManyObjects)->Arg(1000)->Arg(10000)->Unit(benchmark::kMillisecond);
+
+/// One 3D detector observation of `state.range(0)` points, a cabinet's front and top, fused into a
+/// map that already holds the cabinet: the observations_3d source's work per detection.
+void fuseA3dObservation(benchmark::State& state)
+{
+    const auto                            count = static_cast<std::size_t>(state.range(0));
+    std::vector<Eigen::Vector3f>          returns;
+    std::mt19937                          random(5);
+    std::uniform_real_distribution<float> along(0.0F, 1.0F);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        // Half on the front face, half on the top: a 0.6 x 0.4 x 0.8 m cabinet at (3, 1).
+        const float u = along(random);
+        const float v = along(random);
+        returns.emplace_back(
+            i % 2 == 0 ? Eigen::Vector3f(2.8F, 0.8F + (0.4F * u), 0.8F * v) :
+                         Eigen::Vector3f(2.8F + (0.6F * u), 0.8F + (0.4F * v), 0.8F));
+    }
+    ObservationBatch batch;
+    const auto       observe = [&](double stamp) {
+        batch.clear();
+        Observation observation;
+        observation.stamp = stamp;
+        observation.label = batch.keepText("cabinet");
+        observation.score = 0.8F;
+        const auto points = batch.allocatePoints(returns.size());
+        std::ranges::copy(returns, points.begin());
+        observation.points = points;
+        batch.add(observation);
+    };
+    ObjectMap warm;
+    observe(1.0);
+    static_cast<void>(warm.integrate(batch, 1.0));
+    observe(2.0);
+    for (auto _ : state)
+    {
+        state.PauseTiming();
+        ObjectMap map = warm;
+        state.ResumeTiming();
+        benchmark::DoNotOptimize(map.integrate(batch, 2.0));
+    }
+}
+BENCHMARK(fuseA3dObservation)->Arg(1000)->Arg(10000)->Unit(benchmark::kMillisecond);
 
 /// The snapshot after a batch: eight of `state.range(0)` objects and the coverage changed, the
 /// rest compared and shared.

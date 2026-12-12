@@ -10,6 +10,7 @@ find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
+find_package(tf2_ros REQUIRED)
 find_package(vision_msgs REQUIRED)
 
 add_library(canopy_perception_core src/depth_history.cpp src/depth_image.cpp src/phrase.cpp)
@@ -31,13 +32,27 @@ add_executable(mock_detector src/mock_detector_main.cpp)
 canopy_target_defaults(mock_detector)
 target_link_libraries(mock_detector PUBLIC canopy_mock_detector_node)
 
+add_library(canopy_mock_observation_source_node src/mock_observation_source_node.cpp)
+canopy_target_defaults(canopy_mock_observation_source_node)
+target_link_libraries(canopy_mock_observation_source_node PUBLIC
+  rclcpp::rclcpp
+  tf2_ros::tf2_ros
+  ${canopy_msgs_TARGETS}
+  ${vision_msgs_TARGETS}
+)
+
+add_executable(mock_observation_source src/mock_observation_source_main.cpp)
+canopy_target_defaults(mock_observation_source)
+target_link_libraries(mock_observation_source PUBLIC canopy_mock_observation_source_node)
+
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 install(TARGETS
   canopy_perception_core
   canopy_mock_detector_node
+  canopy_mock_observation_source_node
   EXPORT export_${PROJECT_NAME} DESTINATION lib)
-install(TARGETS mock_detector DESTINATION lib/${PROJECT_NAME})
+install(TARGETS mock_detector mock_observation_source DESTINATION lib/${PROJECT_NAME})
 # The model-server client module the scripts below import.
 ament_python_install_package(${PROJECT_NAME})
 install(PROGRAMS
@@ -64,6 +79,8 @@ if(BUILD_TESTING)
   add_launch_test(test/test_segment_service.launch.py TARGET test_segment_service TIMEOUT 120)
   add_launch_test(test/test_segmenter.launch.py TARGET test_segmenter TIMEOUT 120)
   add_launch_test(test/test_keyframe_queue.launch.py TARGET test_keyframe_queue TIMEOUT 120)
+  add_launch_test(
+    test/test_mock_observation_source.launch.py TARGET test_mock_observation_source TIMEOUT 120)
 
   # launch_testing's pytest plugins would import the launch test beside it, and fail to.
   find_package(ament_cmake_pytest REQUIRED)

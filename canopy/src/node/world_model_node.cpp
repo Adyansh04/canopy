@@ -143,6 +143,7 @@ WorldModelNode::on_configure(const rclcpp_lifecycle::State& /*previous*/)
         }
         planner_worker_ = std::make_unique<detail::Worker>("canopy_planner", kPlannerQueue);
         saver_worker_   = std::make_unique<detail::Worker>("canopy_saver", kSaverQueue);
+        createSources();
         createCameraFeeds();
         advertise();
     }
@@ -208,7 +209,11 @@ void WorldModelNode::createCameraFeeds()
     for (const CameraSpec& spec : camera_specs_)
     {
         CameraFeed& camera = cameras_.emplace_back(spec.name, spec.coverage, history_s);
-        camera.prefix      = spec.prefix;
+        camera.source      = spec.source;
+        camera.depth_topic = spec.depth_topic;
+        camera.info_topic  = spec.info_topic;
+        camera.color_topic = spec.color_topic;
+        camera.masks_topic = spec.masks_topic;
         // Reliable and deep: a keyframe dropped is a view never segmented.
         camera.still_pub = create_publisher<sensor_msgs::msg::Image>(
             "~/" + spec.name + "/still_image",
@@ -238,28 +243,27 @@ void WorldModelNode::subscribe()
     }
     for (CameraFeed& camera : cameras_)
     {
-        const std::string& prefix = camera.prefix;
-        camera.depth_sub          = create_subscription<sensor_msgs::msg::Image>(
-            prefix + "depth/image_raw",
+        camera.depth_sub = create_subscription<sensor_msgs::msg::Image>(
+            camera.depth_topic,
             sensorQos(),
             [this, &camera](sensor_msgs::msg::Image::ConstSharedPtr depth) {
                 guard("depth", [&] { onDepth(camera, std::move(depth)); });
             });
         camera.color_sub = create_subscription<sensor_msgs::msg::Image>(
-            prefix + "color/image_raw",
+            camera.color_topic,
             sensorQos(),
             [&camera](sensor_msgs::msg::Image::ConstSharedPtr color) {
                 onColor(camera, std::move(color));
             });
         camera.info_sub = create_subscription<sensor_msgs::msg::CameraInfo>(
-            prefix + "depth/camera_info",
+            camera.info_topic,
             sensorQos(),
             [&camera](const sensor_msgs::msg::CameraInfo::ConstSharedPtr& info) {
                 onCameraInfo(camera, info);
             });
         // Reliable, as both the real and the mock detector publish them.
         camera.masks_sub = create_subscription<canopy_msgs::msg::InstanceMaskArray>(
-            prefix + "instance_masks",
+            camera.masks_topic,
             rclcpp::QoS(rclcpp::KeepLast(keyframe_max_)).reliable(),
             [this, &camera](const canopy_msgs::msg::InstanceMaskArray::ConstSharedPtr& masks) {
                 guard("masks", [&] { onMasks(camera, masks); });
@@ -271,15 +275,6 @@ void WorldModelNode::subscribe()
         [this](const nav_msgs::msg::Odometry::ConstSharedPtr& odometry) {
             guard("odometry", [&] { onOdometry(odometry); });
         });
-    if (structure_enabled_)
-    {
-        cloud_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-            "cloud",
-            sensorQos(),
-            [this](const sensor_msgs::msg::PointCloud2::ConstSharedPtr& cloud) {
-                guard("cloud", [&] { onCloud(cloud); });
-            });
-    }
     description_sub_ = create_subscription<canopy_msgs::msg::Description>(
         "descriptions",
         rclcpp::QoS(rclcpp::KeepLast(20)).reliable(),
@@ -386,6 +381,7 @@ void WorldModelNode::startTimers()
             guard("integrate", [this] {
                 drainCompletions();
                 integratePending();
+                drainSources();
             });
         });
     publish_timer_  = create_wall_timer(std::chrono::duration<double>(publish_period_s_), [this] {
@@ -429,7 +425,6 @@ void WorldModelNode::unsubscribe()
     map_sub_.reset();
     keepout_sub_.reset();
     odometry_sub_.reset();
-    cloud_sub_.reset();
     description_sub_.reset();
     for (CameraFeed& camera : cameras_)
     {
@@ -462,6 +457,8 @@ void WorldModelNode::release()
     snapshot_.store(nullptr, std::memory_order_release);
     snapshots_.reset();
     cameras_.clear();
+    camera_specs_.clear();
+    sources_.clear();
     rooms_pub_.reset();
     objects_pub_.reset();
     coverage_pub_.reset();

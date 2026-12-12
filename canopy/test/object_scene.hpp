@@ -13,6 +13,8 @@
 #include <tuple>
 
 #include "canopy/objects/object_map.hpp"
+#include "canopy/observations/camera_lift.hpp"
+#include "canopy/observations/observation.hpp"
 
 namespace canopy
 {
@@ -182,6 +184,37 @@ inline const Box kTable{ "table", { 2.0, 1.0, 0.0 }, { 3.2, 1.8, 0.75 } };
 inline const Box kMug{ "mug", { 2.5, 1.3, 0.75 }, { 2.58, 1.38, 0.85 } };
 
 inline const Box kWall{ "wall", { -1.0, 5.0, 0.0 }, { 8.0, 5.2, 2.5 } };
+
+/// Fuses a rendered frame as the node's camera path does: each mask lifted through the frame's
+/// depth, then the frame itself, which shows what is gone.
+inline FusionOutcome fuse(ObjectMap& map, const Frame& frame)
+{
+    ObservationBatch  batch(std::size_t{ 1 } << 20, std::size_t{ 1 } << 20);
+    const Intrinsics& k = frame.input.intrinsics;
+    for (const MaskInput& mask : frame.inputs)
+    {
+        std::optional<Observation> observation =
+            liftMask(mask, frame.input, map.liftParams(), batch);
+        if (!observation)
+        {
+            continue;
+        }
+        observation->crop = CropView{ .x            = mask.x,
+                                      .y            = mask.y,
+                                      .width        = mask.width,
+                                      .height       = mask.height,
+                                      .image_width  = k.width,
+                                      .image_height = k.height,
+                                      .cx           = static_cast<float>(k.cx),
+                                      .cy           = static_cast<float>(k.cy) };
+        batch.add(*observation);
+    }
+    batch.add(SourceView{ DepthView{ .stamp           = frame.input.stamp,
+                                     .depth           = frame.input.depth,
+                                     .intrinsics      = k,
+                                     .map_from_camera = frame.input.map_from_camera } });
+    return map.integrate(batch, frame.input.stamp);
+}
 
 inline int countActive(const ObjectMap& map)
 {

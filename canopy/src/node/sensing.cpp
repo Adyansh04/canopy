@@ -284,14 +284,6 @@ void WorldModelNode::integratePending()
         return;
     }
     const double horizon = now().seconds() - tf_wait_s_;
-    if (pending_cloud_ != nullptr && seconds(pending_cloud_->header.stamp) <= horizon)
-    {
-        // Taken first: a cloud that cannot be read is dropped, not retried on every tick.
-        const auto cloud   = std::exchange(pending_cloud_, nullptr);
-        const auto started = std::chrono::steady_clock::now();
-        integrateCloud(*cloud);
-        cloud_timing_.record(std::chrono::steady_clock::now() - started);
-    }
     for (CameraFeed& camera : cameras_)
     {
         if (!camera.intrinsics)

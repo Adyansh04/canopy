@@ -133,6 +133,7 @@ ObjectMapParams objectMapParams(rclcpp_lifecycle::LifecycleNode& node)
     declareInto(node, "objects.max_events", objects.max_events);
     declareInto(node, "objects.confirm_s", objects.confirm_s);
     declareInto(node, "objects.sighting_gap_s", objects.sighting_gap_s);
+    declareInto(node, "objects.housekeeping_period_s", objects.housekeeping_period_s);
     declareInto(node, "objects.kin_similarity", objects.kin_similarity);
     declareInto(node, "objects.support_labels", objects.support_labels);
     return objects;
@@ -269,16 +270,10 @@ void WorldModelNode::declareParameters()
     // A site's boundary and keep-out zones as Nav2's keepout filter reads them: exploration and
     // the camera pass then plan only where the robot may go. Empty: off.
     declareInto(*this, "planning.keepout_mask_topic", keepout_topic_);
-    for (std::string& name : declare_parameter<std::vector<std::string>>(
-             "cameras",
-             std::vector<std::string>{ "camera" }))
-    {
-        CameraSpec spec;
-        spec.prefix   = declare_parameter<std::string>("camera." + name + ".prefix", name + "/");
-        spec.coverage = declare_parameter<bool>("camera." + name + ".coverage", true);
-        spec.name     = std::move(name);
-        camera_specs_.push_back(std::move(spec));
-    }
+    // Each source's own values sit under source.<name>.; createSources() reads them at configure.
+    source_names_ = declare_parameter<std::vector<std::string>>(
+        "sources",
+        std::vector<std::string>{ "camera", "lidar" });
 }
 
 }  // namespace canopy

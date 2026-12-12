@@ -6,41 +6,17 @@
 #include <algorithm>
 #include <cmath>
 #include <opencv2/imgproc.hpp>
-#include <sensor_msgs/point_cloud2_iterator.hpp>
 
 #include "canopy/node/world_model_node.hpp"
 
 namespace canopy
 {
 
-void WorldModelNode::onCloud(const sensor_msgs::msg::PointCloud2::ConstSharedPtr& cloud)
+void WorldModelNode::integrateScan(const ScanView& scan)
 {
-    // Held until its transform exists, like depth. One at a time: walls do not move, so the
-    // sweeps that arrive meanwhile are dropped at no cost.
-    if (pending_cloud_ == nullptr)
+    for (const Eigen::Vector3f& point : scan.points)
     {
-        pending_cloud_ = cloud;
-    }
-}
-
-void WorldModelNode::integrateCloud(const sensor_msgs::msg::PointCloud2& cloud)
-{
-    const auto pose = mapFrom(cloud.header.frame_id, cloud.header.stamp);
-    if (!pose)
-    {
-        return;
-    }
-    const Eigen::Isometry3f                      map_from_sensor = pose->cast<float>();
-    const Eigen::Vector3f                        origin          = map_from_sensor.translation();
-    sensor_msgs::PointCloud2ConstIterator<float> x(cloud, "x");
-    sensor_msgs::PointCloud2ConstIterator<float> y(cloud, "y");
-    sensor_msgs::PointCloud2ConstIterator<float> z(cloud, "z");
-    for (; x != x.end(); ++x, ++y, ++z)
-    {
-        if (std::isfinite(*x) && std::isfinite(*y) && std::isfinite(*z))
-        {
-            walls_.addReturn(origin, map_from_sensor * Eigen::Vector3f(*x, *y, *z));
-        }
+        walls_.addReturn(scan.origin, point);
     }
     if (walls_.ready())
     {

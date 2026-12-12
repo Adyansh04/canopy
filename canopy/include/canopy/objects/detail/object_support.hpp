@@ -3,8 +3,8 @@
 
 /**
  * @file object_support.hpp
- * @brief Voxel keys, depth reads and footprint tests the object map's sources share. Not part of
- *        the public API.
+ * @brief Thinning and footprint tests the object map's sources share. Not part of the public
+ *        API.
  */
 
 #include <algorithm>
@@ -20,31 +20,6 @@
 
 namespace canopy::detail
 {
-
-/// A voxel key packs x, y and z in 21 bits each, offset so negative cells fit.
-inline constexpr std::int64_t  kKeyOffset = std::int64_t{ 1 } << 20;
-inline constexpr std::uint64_t kKeyMask   = (std::uint64_t{ 1 } << 21) - 1;
-
-/// The key of the voxel @p dx, @p dy, @p dz voxels from @p key's.
-inline std::uint64_t shiftedKey(std::uint64_t key, int dx, int dy, int dz)
-{
-    const auto step = [](std::uint64_t bits, int delta) {
-        return static_cast<std::uint64_t>(static_cast<std::int64_t>(bits & kKeyMask) + delta) &
-               kKeyMask;
-    };
-    return (step(key >> 42U, dx) << 42U) | (step(key >> 21U, dy) << 21U) | step(key, dz);
-}
-
-/// The value of @p depth at pixel (@p u, @p v).
-inline float depthAt(const DepthImage& depth, int u, int v)
-{
-    float value = 0.0F;
-    std::memcpy(
-        &value,
-        depth.data + (static_cast<std::size_t>(v) * depth.row_stride) + u,
-        sizeof(float));
-    return value;
-}
 
 /// Every n-th element, keeping at most @p limit.
 template <typename T>

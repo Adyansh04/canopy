@@ -305,6 +305,7 @@ void WorldModelNode::finishPlan(const std::shared_ptr<rmw_request_id_t>& header,
     depth_timing_.since_viewpoint.reset();
     mask_timing_.since_viewpoint.reset();
     cloud_timing_.since_viewpoint.reset();
+    observation_timing_.since_viewpoint.reset();
     state_timing_.since_viewpoint.reset();
     predicted_on_ = geometry_;
     visits_.push_back(

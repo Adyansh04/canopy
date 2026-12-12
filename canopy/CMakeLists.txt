@@ -20,6 +20,7 @@ find_package(std_srvs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_eigen REQUIRED)
 find_package(tf2_ros REQUIRED)
+find_package(vision_msgs REQUIRED)
 find_package(visualization_msgs REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
@@ -40,6 +41,9 @@ add_library(canopy_core
   src/objects/object_lifting.cpp
   src/objects/object_map.cpp
   src/objects/object_search.cpp
+  src/observations/box_sampling.cpp
+  src/observations/camera_lift.cpp
+  src/observations/observation_batch.cpp
   src/planning/approach_pose.cpp
   src/planning/coverage_pass.cpp
   src/planning/coverage_round.cpp
@@ -51,6 +55,7 @@ add_library(canopy_core
   src/planning/unknown_space.cpp
   src/planning/view_prediction.cpp
   src/planning/viewpoint_planner.cpp
+  src/registry/params.cpp
   src/rooms/room_matching.cpp
   src/rooms/room_model.cpp
   src/rooms/room_outlines.cpp
@@ -81,10 +86,15 @@ add_library(canopy_node
   src/node/rooms.cpp
   src/node/sensing.cpp
   src/node/services.cpp
+  src/node/source_input.cpp
+  src/node/sources/detections_3d.cpp
+  src/node/sources/observations_3d.cpp
+  src/node/sources/scan_view.cpp
+  src/node/sources/source_adapter.cpp
   src/node/structure.cpp
   src/node/viewpoints.cpp
-  src/node/world_model_node.cpp
   src/node/worker.cpp
+  src/node/world_model_node.cpp
 )
 canopy_target_defaults(canopy_node)
 target_link_libraries(canopy_node PUBLIC
@@ -102,6 +112,7 @@ target_link_libraries(canopy_node PUBLIC
   ${lifecycle_msgs_TARGETS}
   ${nav_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
+  ${vision_msgs_TARGETS}
   ${std_srvs_TARGETS}
   ${visualization_msgs_TARGETS}
 )
@@ -203,6 +214,15 @@ if(BUILD_TESTING)
   ament_add_gmock(test_world_snapshot test/test_world_snapshot.cpp)
   target_link_libraries(test_world_snapshot canopy_core)
 
+  ament_add_gmock(test_registry test/test_registry.cpp)
+  target_link_libraries(test_registry canopy_core)
+
+  ament_add_gmock(test_observation_batch test/test_observation_batch.cpp)
+  target_link_libraries(test_observation_batch canopy_core)
+
+  ament_add_gmock(test_camera_lift test/test_camera_lift.cpp)
+  target_link_libraries(test_camera_lift canopy_core)
+
   ament_add_gmock(test_second_look test/test_second_look.cpp)
   target_link_libraries(test_second_look canopy_core)
 
@@ -248,6 +268,8 @@ if(BUILD_TESTING)
   add_launch_test(test/test_lifecycle.launch.py TARGET test_lifecycle TIMEOUT 120)
   # canopy in a component container starts itself, with no launch left to drive it.
   add_launch_test(test/test_container.launch.py TARGET test_container TIMEOUT 120)
+  # A 3D source beside the camera, fed by the stand-in detector; no simulator.
+  add_launch_test(test/test_sources.launch.py TARGET test_sources TIMEOUT 120)
   # Plans answered from the planner's thread, the reply deferred; no simulator.
   add_launch_test(test/test_deferred_plan.launch.py TARGET test_deferred_plan TIMEOUT 120)
 

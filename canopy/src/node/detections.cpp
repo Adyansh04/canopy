@@ -192,25 +192,58 @@ void WorldModelNode::integrateMasks(
         input.embedding = instance.embedding;
         inputs.push_back(std::move(input));
     }
-    const FrameInput               frame{ .stamp           = stamp,
-                                          .depth           = *view,
-                                          .intrinsics      = *camera.intrinsics,
-                                          .map_from_camera = *pose,
-                                          .base_from_map = base ? std::optional(base->inverse()) : std::nullopt };
-    const std::vector<MaskOutcome> outcomes = objects_.integrate(inputs, frame);
-    dirty_                                  = true;
+    const Intrinsics& k = *camera.intrinsics;
+    const FrameInput  frame{ .stamp           = stamp,
+                             .depth           = *view,
+                             .intrinsics      = k,
+                             .map_from_camera = *pose,
+                             .base_from_map = base ? std::optional(base->inverse()) : std::nullopt };
+    // One batch per frame: each mask lifted through the frame's depth, and the frame itself,
+    // which shows what is gone.
+    batch_.clear();
+    const LiftParams         lift = objects_.liftParams();
+    std::vector<std::size_t> lifted_from;  // The mask behind each observation.
+    for (std::size_t slot = 0; slot < inputs.size(); ++slot)
+    {
+        std::optional<Observation> observation = liftMask(inputs[slot], frame, lift, batch_);
+        if (!observation)
+        {
+            continue;
+        }
+        observation->source = camera.source;
+        observation->crop   = CropView{ .x            = inputs[slot].x,
+                                        .y            = inputs[slot].y,
+                                        .width        = inputs[slot].width,
+                                        .height       = inputs[slot].height,
+                                        .image_width  = k.width,
+                                        .image_height = k.height,
+                                        .cx           = static_cast<float>(k.cx),
+                                        .cy           = static_cast<float>(k.cy) };
+        batch_.add(*observation);
+        lifted_from.push_back(slot);
+    }
+    batch_.add(SourceView{ DepthView{ .source           = camera.source,
+                                      .stamp            = stamp,
+                                      .depth            = *view,
+                                      .intrinsics       = k,
+                                      .map_from_camera  = *pose,
+                                      .motion           = FrameMotion::kStill,
+                                      .credits_coverage = false } });
+    const FusionOutcome fused = objects_.integrate(batch_, stamp);
+    dirty_                    = true;
     for (const std::string& label : objects_.takeDropped())
     {
         RCLCPP_INFO(get_logger(), "dropped a '%s' nothing confirmed", label.c_str());
     }
 
-    for (std::size_t slot = 0; slot < outcomes.size(); ++slot)
+    for (std::size_t index = 0; index < fused.outcomes.size(); ++index)
     {
-        if (outcomes[slot].best_view && color != nullptr)
+        if (fused.outcomes[index].best_view && color != nullptr)
         {
-            if (const MappedObject* object = objects_.find(outcomes[slot].object))
+            if (const MappedObject* object =
+                    std::as_const(objects_).find(fused.outcomes[index].object))
             {
-                storeCrop(*object, *color, inputs[slot]);
+                storeCrop(*object, *color, inputs[lifted_from[index]]);
             }
         }
     }

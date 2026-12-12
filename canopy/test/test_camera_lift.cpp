@@ -1,0 +1,107 @@
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstdint>
+#include <numbers>
+#include <string>
+#include <vector>
+
+#include "object_scene.hpp"
+
+namespace canopy
+{
+namespace
+{
+
+/// One object as one view's masks left it in an empty map.
+struct Lifted
+{
+    int           view;
+    std::string   label;
+    std::size_t   voxels;
+    std::uint64_t fingerprint;  ///< Of the voxel keys: any other set gives another.
+    bool          top_seen;
+    double        z_min;  ///< m.
+    double        z_max;  ///< m.
+};
+
+// clang-format off
+/// Phase 0's lifting (canopy 386ac11, ObjectMap::integrate of the masks) of the same views.
+const std::vector<Lifted> kPhase0{
+    { 0, "table", 1304, 8180213918003993749ULL, true, 0.000000, 0.760000 },
+    { 0, "mug", 13, 14247602600322941956ULL, false, 0.720000, 0.840000 },
+    { 1, "table", 930, 6571770220289628171ULL, true, 0.000000, 0.760000 },
+    { 1, "mug", 10, 3510941451261227779ULL, false, 0.720000, 0.800000 },
+    { 2, "table", 1077, 7610865960498211396ULL, false, 0.000000, 0.720000 },
+};
+// clang-format on
+
+std::uint64_t fingerprint(const std::vector<std::uint64_t>& voxels)
+{
+    std::uint64_t sum = 0;
+    for (const std::uint64_t key : voxels)
+    {
+        sum += key * std::uint64_t{ 0x9E3779B97F4A7C15 };
+    }
+    return sum;
+}
+
+TEST(CameraLift, LiftsTheSceneAsPhase0Did)
+{
+    const Camera           camera;
+    const std::vector<Box> scene{ kTable, kMug, kWall };
+    // Where the camera stands and turns: x, y in m, yaw in rad.
+    const std::array<std::array<double, 3>, 3> views{
+        { { 2.6, 0.2, std::numbers::pi / 2.0 }, { 1.2, 1.4, 0.0 }, { 0.5, 0.0, 0.0 } }
+    };
+    std::vector<Lifted> lifted;
+    for (int v = 0; v < static_cast<int>(views.size()); ++v)
+    {
+        const auto& [x, y, yaw] = views[static_cast<std::size_t>(v)];
+        const Frame frame       = render(camera, camera.pose(x, y, yaw), scene, scene, 1.0);
+        ObjectMap   map;
+        fuse(map, frame);
+        for (const MappedObject& object : map.objects())
+        {
+            lifted.push_back({ v,
+                               object.label(),
+                               object.voxels.size(),
+                               fingerprint(object.voxels),
+                               object.top_seen,
+                               object.z_min,
+                               object.z_max });
+        }
+    }
+    ASSERT_EQ(lifted.size(), kPhase0.size());
+    for (std::size_t i = 0; i < lifted.size(); ++i)
+    {
+        SCOPED_TRACE("view " + std::to_string(kPhase0[i].view) + " " + kPhase0[i].label);
+        EXPECT_EQ(lifted[i].view, kPhase0[i].view);
+        EXPECT_EQ(lifted[i].label, kPhase0[i].label);
+        EXPECT_EQ(lifted[i].voxels, kPhase0[i].voxels);
+        EXPECT_EQ(lifted[i].fingerprint, kPhase0[i].fingerprint);
+        EXPECT_EQ(lifted[i].top_seen, kPhase0[i].top_seen);
+        EXPECT_NEAR(lifted[i].z_min, kPhase0[i].z_min, 1e-6);
+        EXPECT_NEAR(lifted[i].z_max, kPhase0[i].z_max, 1e-6);
+    }
+}
+
+TEST(CameraLift, DropsAMaskWithTooLittleInRange)
+{
+    // A camera at the mug's height looks at it from 5.5 m, past the 4.5 m depth range.
+    Camera level;
+    level.pitch            = 0.05;
+    level.height           = 0.9;
+    const Frame      frame = render(level, level.pose(-3.0, 1.34, 0.0), { kMug }, { kMug }, 1.0);
+    ObservationBatch batch(std::size_t{ 1 } << 20, std::size_t{ 1 } << 20);
+    ObjectMap        map;
+    ASSERT_EQ(frame.inputs.size(), 1U);
+    for (const MaskInput& mask : frame.inputs)
+    {
+        EXPECT_FALSE(liftMask(mask, frame.input, map.liftParams(), batch).has_value());
+    }
+}
+
+}  // namespace
+}  // namespace canopy

@@ -12,12 +12,11 @@
 #include <utility>
 
 #include "canopy/objects/detail/object_support.hpp"
+#include "canopy/observations/voxel_keys.hpp"
 
 namespace canopy
 {
 
-using detail::kKeyMask;
-using detail::kKeyOffset;
 using detail::thinned;
 using detail::touching;
 using detail::trimmedRange;
@@ -57,20 +56,23 @@ ObjectMap::ObjectMap(ObjectMapParams params)
 
 std::uint64_t ObjectMap::keyOf(const Eigen::Vector3d& point) const
 {
-    const auto axis = [this](double value) {
-        const auto cell = static_cast<std::int64_t>(std::floor(value / params_.voxel)) + kKeyOffset;
-        return static_cast<std::uint64_t>(std::clamp<std::int64_t>(cell, 0, kKeyMask));
-    };
-    return (axis(point.x()) << 42U) | (axis(point.y()) << 21U) | axis(point.z());
+    return VoxelGrid(params_.voxel).key(point);
 }
 
 Eigen::Vector3d ObjectMap::centreOf(std::uint64_t key) const
 {
-    const auto axis = [this](std::uint64_t bits) {
-        return (static_cast<double>(static_cast<std::int64_t>(bits & kKeyMask) - kKeyOffset) + 0.5) *
-               params_.voxel;
-    };
-    return { axis(key >> 42U), axis(key >> 21U), axis(key) };
+    return VoxelGrid(params_.voxel).centre(key);
+}
+
+LiftParams ObjectMap::liftParams() const
+{
+    return { .voxel      = params_.voxel,
+             .min_depth  = params_.min_depth,
+             .max_depth  = params_.max_depth,
+             .floor_cut  = params_.floor_cut,
+             .max_points = params_.max_points,
+             .min_voxels = params_.min_voxels,
+             .self_box   = params_.self_box };
 }
 
 void ObjectMap::setFrame(double yaw)

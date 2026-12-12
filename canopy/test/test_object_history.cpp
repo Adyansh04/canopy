@@ -39,7 +39,7 @@ TEST(ObjectHistory, TellsWhenAMugAppearedWentMissingAndWasGone)
     for (const double stamp : { 1.0, 2.0 })
     {
         Frame seen = render(camera, pose, { kTable, kMug, kWall }, { kTable, kMug }, stamp);
-        map.integrate(seen.inputs, seen.input);
+        fuse(map, seen);
     }
     const MappedObject* mug = byLabel(map, "mug");
     ASSERT_NE(mug, nullptr);
@@ -49,7 +49,7 @@ TEST(ObjectHistory, TellsWhenAMugAppearedWentMissingAndWasGone)
     for (int step = 0; step < 12; ++step)
     {
         Frame gone = render(camera, pose, { kTable, kWall }, { kTable }, 3.0 + step);
-        map.integrate(gone.inputs, gone.input);
+        fuse(map, gone);
     }
     using K = ObjectEvent::Kind;
     EXPECT_THAT(kindsOf(map, id), ::testing::ElementsAre(K::kAppeared, K::kMissing, K::kRemoved));
@@ -75,20 +75,20 @@ TEST(ObjectHistory, LinksAMugFoundElsewhereToTheOneThatWentMissing)
     for (const double stamp : { 1.0, 2.0 })
     {
         Frame seen = render(camera, pose, { kTable, kMug, kWall }, { kTable, kMug }, stamp);
-        map.integrate(seen.inputs, seen.input);
+        fuse(map, seen);
     }
     const int first = byLabel(map, "mug")->id;
     for (int step = 0; step < 12; ++step)
     {
         Frame gone = render(camera, pose, { kTable, kWall }, { kTable }, 3.0 + step);
-        map.integrate(gone.inputs, gone.input);
+        fuse(map, gone);
     }
     const auto there = camera.pose(5.1, 0.6, std::numbers::pi / 2.0);
     for (const double stamp : { 20.0, 21.0 })
     {
         Frame seen =
             render(camera, there, { other_table, far_mug, kWall }, { other_table, far_mug }, stamp);
-        map.integrate(seen.inputs, seen.input);
+        fuse(map, seen);
     }
     const MappedObject* again = byLabel(map, "mug");
     ASSERT_NE(again, nullptr);
@@ -118,14 +118,14 @@ TEST(ObjectHistory, GoesOnFromARestoredWorldWithoutRepeatingIt)
     for (const double stamp : { 1.0, 2.0 })
     {
         Frame seen = render(camera, pose, { kTable, kMug, kWall }, { kTable, kMug }, stamp);
-        map.integrate(seen.inputs, seen.input);
+        fuse(map, seen);
     }
     const std::vector<ObjectEvent> saved(map.events().begin(), map.events().end());
     ObjectMap                      later;
     later.restore(map.objects(), map.nextId());
     later.restoreEvents(saved);
     Frame seen = render(camera, pose, { kTable, kMug, kWall }, { kTable, kMug }, 50.0);
-    later.integrate(seen.inputs, seen.input);
+    fuse(later, seen);
     EXPECT_EQ(later.events().size(), saved.size()) << "nothing new happened";
 }
 

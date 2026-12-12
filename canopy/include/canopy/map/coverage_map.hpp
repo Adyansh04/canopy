@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <opencv2/core.hpp>
 #include <optional>
@@ -79,6 +80,14 @@ struct DepthImage
     int          width      = 0;
     int          height     = 0;
     std::size_t  row_stride = 0;
+
+    /// The depth at pixel (@p u, @p v), m; data borrowed from a message need not be aligned.
+    [[nodiscard]] float at(int u, int v) const
+    {
+        float value = 0.0F;
+        std::memcpy(&value, data + (static_cast<std::size_t>(v) * row_stride) + u, sizeof(float));
+        return value;
+    }
 };
 
 /// The top of a support object, registered once the object map knows it.

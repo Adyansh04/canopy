@@ -15,6 +15,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/InstanceMask.msg"
   "msg/InstanceMaskArray.msg"
   "msg/ObjectEvent.msg"
+  "msg/Observation3D.msg"
+  "msg/Observation3DArray.msg"
   "msg/Room.msg"
   "msg/RoomArray.msg"
   "msg/WorldObject.msg"
