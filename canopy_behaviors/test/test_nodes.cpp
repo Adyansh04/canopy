@@ -221,6 +221,27 @@ TEST_F(CanopyNodes, NextViewpointFailsAtOnceWhenCanopyRefuses)
     EXPECT_EQ(tree.rootBlackboard()->get<std::string>("outcome"), "error");
 }
 
+TEST_F(CanopyNodes, NextViewpointThatIsOnlyToldToWaitEndsInAnError)
+{
+    Stubs         stubs;
+    ViewpointStub stub;
+    stub.answer = [](int, NextViewpointSrv::Response& response) {
+        response.status  = NextViewpointSrv::Response::STATUS_UNAVAILABLE;
+        response.message = "no camera mount on TF yet";
+    };
+    stub.serveOn(stubs.server);
+    stubs.start();
+    auto tree = stubs.factory().createTreeFromText(treeOf(
+        R"(<NextViewpoint retry_s="0.1" timeout_s="0.5" outcome="{outcome}" message="{message}"/>)"));
+
+    EXPECT_EQ(run(tree), BT::NodeStatus::FAILURE);
+    // Not a finished exploration: a tree that tells the two apart by outcome must see an error.
+    EXPECT_EQ(tree.rootBlackboard()->get<std::string>("outcome"), "error");
+    EXPECT_THAT(
+        tree.rootBlackboard()->get<std::string>("message"),
+        ::testing::HasSubstr("no camera mount on TF yet"));
+}
+
 TEST_F(CanopyNodes, ServiceNodeGivesUpWhenNoServerComes)
 {
     Stubs stubs;
@@ -371,6 +392,61 @@ TEST_F(CanopyNodes, LookAroundTurnsByTheDifferenceToEachNextHeading)
         ::testing::ElementsAre(
             ::testing::FloatNear(1.5F, 1e-5F),
             ::testing::FloatNear(static_cast<float>(2.0 * std::numbers::pi - 4.5), 1e-5F)));
+}
+
+TEST_F(CanopyNodes, LookAroundHaltedBeforeItsTurnIsAnsweredCancelsTheTurn)
+{
+    using Spin = nav2_msgs::action::Spin;
+    Stubs                                                  stubs;
+    std::atomic<bool>                                      sent{ false };
+    std::atomic<bool>                                      cancelled{ false };
+    std::mutex                                             mutex;
+    std::shared_ptr<rclcpp_action::ServerGoalHandle<Spin>> turning;  // Guarded by mutex.
+    const auto server = rclcpp_action::create_server<Spin>(
+        stubs.server,
+        "spin",
+        [&](const rclcpp_action::GoalUUID&, const std::shared_ptr<const Spin::Goal>&) {
+            sent = true;
+            return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
+        },
+        [&](const std::shared_ptr<rclcpp_action::ServerGoalHandle<Spin>>&) {
+            cancelled = true;
+            return rclcpp_action::CancelResponse::ACCEPT;
+        },
+        [&](const std::shared_ptr<rclcpp_action::ServerGoalHandle<Spin>>& handle) {
+            const std::lock_guard<std::mutex> lock(mutex);
+            turning = handle;  // Turns until cancelled.
+        });
+    stubs.start();
+    const auto probe = rclcpp_action::create_client<Spin>(stubs.client, "spin");
+    ASSERT_TRUE(probe->wait_for_action_server(5s));
+    auto tree = stubs.factory().createTreeFromText(
+        treeOf(R"(<LookAround headings="{headings}" dwell_s="0.0"/>)"));
+    tree.rootBlackboard()->set<BT::SharedQueue<double>>(
+        "headings",
+        std::make_shared<std::deque<double>>(std::deque<double>{ 0.0, 1.5 }));
+
+    // The second tick sends the turn; the halt comes before any tick reads its answer.
+    ASSERT_EQ(tree.tickOnce(), BT::NodeStatus::RUNNING);
+    ASSERT_EQ(tree.tickOnce(), BT::NodeStatus::RUNNING);
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (!sent && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(5ms);
+    }
+    ASSERT_TRUE(sent);
+    tree.haltTree();
+
+    while (!cancelled && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(5ms);
+    }
+    EXPECT_TRUE(cancelled);
+    const std::lock_guard<std::mutex> lock(mutex);
+    if (turning != nullptr && turning->is_canceling())
+    {
+        turning->canceled(std::make_shared<Spin::Result>());
+    }
 }
 
 TEST_F(CanopyNodes, RegistrationTakesTheNodeTheRootBlackboardHolds)

@@ -72,6 +72,9 @@ std::string NextViewpoint::fill(Request& request)
     request.target   = getInput<std::string>("target").value_or("");
     request.robot    = getInput<std::string>("robot").value_or("");
     request.room_id  = getInput<std::string>("keep_to_room").value_or("");
+    // Until canopy answers: giving up on a service that never does, or only asks to wait, is an
+    // error to the tree, not a finished exploration.
+    setOutput("outcome", std::string("error"));
     return {};
 }
 
