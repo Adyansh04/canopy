@@ -103,7 +103,8 @@ void WorldModelNode::createSources()
                 .info_topic  = params.get<std::string>("info_topic", name + "/depth/camera_info"),
                 .color_topic = params.get<std::string>("color_topic", name + "/color/image_raw"),
                 .masks_topic = params.get<std::string>("masks_topic", name + "/instance_masks"),
-                .coverage    = params.get("credits_coverage", true) });
+                .coverage    = params.get("credits_coverage", true),
+                .mount_moves = params.get("mount_moves", false) });
         }
         else
         {

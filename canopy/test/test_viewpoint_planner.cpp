@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <numbers>
 
 #include "canopy/map/coverage_map.hpp"
 #include "canopy/planning/viewpoint_planner.hpp"
@@ -90,17 +91,22 @@ TEST(ViewpointPlanner, CoversTwoRoomsAndACorridor)
     EXPECT_LE(viewpoints, 30);
 }
 
-TEST(ViewpointPlanner, ChargesNothingWhenSlamRegridsBeforeTheReport)
+TEST(ViewpointPlanner, ChargesTheSameTargetsWhenSlamRegridsBeforeTheReport)
 {
     // Planned on one grid; SLAM grows the map a metre west while the robot walks there.
     const World  world = twoRoomsAndACorridor();
     const Camera camera;
     CoverageMap  coverage;
     coverage.setMap(world.cells, world.geometry);
+    CoverageMap      unmoved = coverage;
     ViewpointPlanner planner({}, camera.model);
     const Plan       plan = planner.nextCoverage(coverage, {}, { 1.0, 0.9, 0.0 });
     ASSERT_EQ(plan.status, PlanStatus::kViewpoint);
     ASSERT_FALSE(plan.viewpoint.predicted.empty());
+    ViewpointPlanner same({}, camera.model);
+    const Plan       twin = same.nextCoverage(unmoved, {}, { 1.0, 0.9, 0.0 });
+    ASSERT_EQ(twin.viewpoint.predicted, plan.viewpoint.predicted);
+    same.report(unmoved, twin.viewpoint.id, true);
 
     const int pad = cellsOf(1.0);
     cv::Mat   grown(world.cells.rows, world.cells.cols + pad, CV_8UC1, cv::Scalar(kUnknown));
@@ -108,8 +114,9 @@ TEST(ViewpointPlanner, ChargesNothingWhenSlamRegridsBeforeTheReport)
     world.cells.copyTo(grown(cv::Rect(pad, 0, world.cells.cols, world.cells.rows)));
     coverage.setMap(grown, wider);
     planner.report(coverage, plan.viewpoint.id, true);
-    const std::vector<std::uint8_t>& flags = *coverage.layers()[2];
-    EXPECT_TRUE(std::ranges::all_of(flags, [](std::uint8_t f) { return f == 0; }));
+    const std::vector<std::uint8_t>& charged = *unmoved.layers()[2];
+    ASSERT_TRUE(std::ranges::any_of(charged, [](std::uint8_t f) { return f != 0; }));
+    EXPECT_EQ(*coverage.layers()[2], remapLayer<std::uint8_t>(charged, world.geometry, wider, 0));
 }
 
 TEST(ViewpointPlanner, StandsOnlyWhereTheWalkableCellsAllowWhileTargetsStayTheMaps)
@@ -521,6 +528,50 @@ TEST(ViewpointPlanner, WritesOffWhatNoPoseCanSeeWhenCandidatesAreCapped)
     ASSERT_EQ(plan.status, PlanStatus::kDone);
     const CellIndex behind = world.geometry.toCell(8.0, 6.82);
     EXPECT_TRUE(coverage.unobservable(world.geometry.index(behind)));
+}
+
+TEST(CameraMount, ReadsHeightPitchHeadingAndFieldOfViewFromTheMount)
+{
+    // An optical frame (z ahead, x right, y down) 1.2 m up, pitched 30 degrees down and turned
+    // 90 degrees left of the base's heading.
+    Eigen::Matrix3d optical;
+    optical << 0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0;
+    const double      pitch            = std::numbers::pi / 6.0;
+    const double      yaw              = std::numbers::pi / 2.0;
+    Eigen::Isometry3d base_from_camera = Eigen::Isometry3d::Identity();
+    base_from_camera.linear()          = (Eigen::AngleAxisd(yaw, Eigen::Vector3d::UnitZ()) *
+                                 Eigen::AngleAxisd(pitch, Eigen::Vector3d::UnitY()))
+                                    .toRotationMatrix() *
+                                optical;
+    base_from_camera.translation() = Eigen::Vector3d(0.3, -0.1, 1.2);
+    const Intrinsics k{ 600.0, 600.0, 320.0, 240.0, 640, 480 };
+
+    const CameraModel model = cameraModelOf(base_from_camera, k);
+    EXPECT_NEAR(model.height, 1.2, 1e-9);   // m
+    EXPECT_NEAR(model.pitch, pitch, 1e-9);  // rad
+    EXPECT_NEAR(model.yaw, yaw, 1e-9);      // rad
+    EXPECT_NEAR(model.horizontal_fov, 2.0 * std::atan(320.0 / 600.0), 1e-9);
+    EXPECT_NEAR(model.vertical_fov, 2.0 * std::atan(240.0 / 600.0), 1e-9);
+}
+
+TEST(CameraMount, TakesAHeldPoseAgainAsTheSameMountButNotAMovedOne)
+{
+    const CameraModel held{ .height = 1.2, .pitch = 0.5, .yaw = std::numbers::pi - 0.01 };
+    CameraModel       again = held;
+    again.height += 0.02;
+    again.pitch += 0.03;
+    again.yaw = -std::numbers::pi + 0.01;  // The same heading, across the wrap.
+    EXPECT_TRUE(sameMount(held, again));
+
+    CameraModel lowered = held;
+    lowered.height -= 0.06;
+    EXPECT_FALSE(sameMount(held, lowered));
+    CameraModel tilted = held;
+    tilted.pitch += 0.1;
+    EXPECT_FALSE(sameMount(held, tilted));
+    CameraModel turned = held;
+    turned.yaw         = 0.0;
+    EXPECT_FALSE(sameMount(held, turned));
 }
 
 }  // namespace

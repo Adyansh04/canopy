@@ -7,6 +7,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <utility>
 
 #include "canopy/objects/object_map.hpp"
@@ -16,11 +17,13 @@ namespace canopy
 namespace
 {
 
-/// Whether every pixel within @p radius of (u, v) that has depth sees farther than @p beyond_m: a
-/// pose that far off would still have seen through there.
-bool throughAround(const DepthImage& depth, int u, int v, int radius, double beyond_m)
+/// The nearest depth among the pixels within @p radius of (u, v), once every one that has depth
+/// sees farther than @p beyond_m, as a pose that far off would have; nullopt at the first that
+/// does not. Infinity where no pixel there has depth.
+std::optional<float> nearestPast(const DepthImage& depth, int u, int v, int radius, double beyond_m)
 {
-    const int step = std::max(1, radius / 2);
+    const int step    = std::max(1, radius / 2);
+    float     nearest = std::numeric_limits<float>::infinity();
     for (int dv = -radius; dv <= radius; dv += step)
     {
         for (int du = -radius; du <= radius; du += step)
@@ -28,13 +31,17 @@ bool throughAround(const DepthImage& depth, int u, int v, int radius, double bey
             const float measured = depth.at(
                 std::clamp(u + du, 0, depth.width - 1),
                 std::clamp(v + dv, 0, depth.height - 1));
-            if (std::isfinite(measured) && measured > 0.0F && measured <= beyond_m)
+            if (std::isfinite(measured) && measured > 0.0F)
             {
-                return false;
+                if (measured <= beyond_m)
+                {
+                    return std::nullopt;
+                }
+                nearest = std::min(nearest, measured);
             }
         }
     }
-    return true;
+    return nearest;
 }
 
 }  // namespace
@@ -53,10 +60,9 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
     const int  border_u  = k.width / 20;
     const int  border_v  = k.height / 20;
     const bool can_clear = view.motion == FrameMotion::kStill;
-    // A moving view's pose may be off by this many pixels; only what it saw through all around
-    // counts as gone.
-    const int shift =
-        can_clear ? 0 : static_cast<int>(std::ceil(params_.moving_pose_error_rad * k.fx));
+    // How far the view's pose may be off; only what it saw through all around counts as gone.
+    const double pose_error =
+        can_clear ? params_.still_pose_error_rad : params_.moving_pose_error_rad;
     std::vector<std::uint64_t> kept;
     for (MappedObject& object : objects_)
     {
@@ -106,13 +112,19 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
                     const float measured = view.depth.at(u, v);
                     if (std::isfinite(measured) && measured > 0.0F && !on_base)
                     {
+                        // A voxel stands for whatever lies in it, a small object's top half a
+                        // voxel below its centre: all of it must be seen past, and as far round
+                        // as the view's pose may be off.
+                        const int radius = static_cast<int>(
+                            std::ceil((pose_error + (0.5 * params_.voxel / point.z())) * k.fx));
+                        const std::optional<float> past =
+                            measured > point.z() + margin ?
+                                nearestPast(view.depth, u, v, radius, point.z() + margin) :
+                                std::nullopt;
+                        const bool seen_through = past.has_value();
                         // Free space needs the full margin: a voxel at an object's silhouette
                         // sees what stands just behind it.
-                        free = can_clear && measured > point.z() + params_.miss_margin;
-                        const bool seen_through =
-                            measured > point.z() + margin &&
-                            (shift == 0 ||
-                             throughAround(view.depth, u, v, shift, point.z() + margin));
+                        free = can_clear && seen_through && *past > point.z() + params_.miss_margin;
                         through += seen_through ? 1 : 0;
                         present += !seen_through && measured > point.z() - margin ? 1 : 0;
                     }
@@ -130,7 +142,8 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
         // stay, or what remained would read as present. Seen well enough, that is an absence.
         if (!detected && through > 0 && through >= (7 * evidence) / 10)
         {
-            if (evidence >= needed)
+            if (evidence >= needed &&
+                view.stamp - object.existence.lastAbsent() >= params_.view_absence_gap_s)
             {
                 object.existence.observe(view.stamp, false, reliabilityOf(view.source));
                 object.touched_by = view.source;

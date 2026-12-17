@@ -166,7 +166,15 @@ ObjectMapParams objectMapParams(rclcpp_lifecycle::LifecycleNode& node)
     declareInto(node, "objects.min_observations", objects.min_observations);
     declareInto(node, "objects.move_distance", objects.move_distance);
     declareInto(node, "objects.relink_s", objects.relink_s);
+    declareInto(node, "objects.relink_misses", objects.relink_misses);
+    if (objects.relink_misses < 1)
+    {
+        throw std::invalid_argument(
+            std::format("objects.relink_misses must be at least 1, got {}", objects.relink_misses));
+    }
     declareInto(node, "objects.moving_pose_error_rad", objects.moving_pose_error_rad);
+    declareInto(node, "objects.still_pose_error_rad", objects.still_pose_error_rad);
+    declareInto(node, "objects.view_absence_gap_s", objects.view_absence_gap_s);
     declareInto(node, "objects.scan_absence_gap_s", objects.scan_absence_gap_s);
     declareInto(node, "objects.scan_bin_rad", objects.scan_bin_rad);
     declareInto(node, "objects.max_events", objects.max_events);

@@ -75,6 +75,22 @@ TEST(Grid, CarriesALayerOntoAGrownAndShiftedGrid)
     EXPECT_EQ(out[static_cast<std::size_t>(to.index(6, 4))], 0);
 }
 
+TEST(Grid, FindsACellOnAGrownShiftedAndShrunkGrid)
+{
+    const GridGeometry from{ 0.05, 0.0, 0.0, 4, 3 };
+    // Two cells more on the left and one below: the old cell (0, 0) is now (2, 1).
+    const GridGeometry to{ 0.05, -0.10, -0.05, 7, 5 };
+    EXPECT_EQ(remapIndex(from.index(0, 0), from, to), to.index(2, 1));
+    EXPECT_EQ(remapIndex(from.index(3, 2), from, to), to.index(5, 3));
+    // A grid that lost its first column no longer has that column's cells.
+    const GridGeometry shrunk{ 0.05, 0.05, 0.0, 3, 3 };
+    EXPECT_EQ(remapIndex(from.index(0, 1), from, shrunk), -1);
+    EXPECT_EQ(remapIndex(from.index(1, 1), from, shrunk), shrunk.index(0, 1));
+    EXPECT_EQ(remapIndex(-1, from, to), -1);
+    EXPECT_EQ(remapIndex(static_cast<int>(from.cellCount()), from, to), -1);
+    EXPECT_EQ(remapIndex(0, GridGeometry{}, to), -1);  // No map yet.
+}
+
 TEST(Grid, MasksOutWhatAKeepOutMaskHoldsOnItsOwnGrid)
 {
     const GridGeometry geometry{ 1.0, 0.0, 0.0, 4, 2 };

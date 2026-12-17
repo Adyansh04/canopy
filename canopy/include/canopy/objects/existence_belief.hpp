@@ -71,6 +71,9 @@ public:
 
     /// Whether a look has found it gone since it was last detected.
     [[nodiscard]] bool missedSinceDetected() const { return last_absent_ > last_detected_; }
+    /// The looks that have found it gone since it was last detected. Not saved: a restored belief
+    /// counts one if any had.
+    [[nodiscard]] int missesSinceDetected() const { return misses_since_detected_; }
 
     /// The prior it decays by.
     [[nodiscard]] const SurvivalPrior& prior() const { return prior_; }
@@ -101,10 +104,11 @@ public:
 
 private:
     SurvivalPrior prior_;
-    double        probability_   = 1.0;
-    double        updated_       = 0.0;   // s.
-    double        last_detected_ = 0.0;   // s.
-    double        last_absent_   = -1.0;  // s.
+    double        probability_           = 1.0;
+    double        updated_               = 0.0;   // s.
+    double        last_detected_         = 0.0;   // s.
+    double        last_absent_           = -1.0;  // s.
+    int           misses_since_detected_ = 0;
 };
 
 }  // namespace canopy

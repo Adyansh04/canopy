@@ -187,7 +187,8 @@ private:
         return object.existence.probability(context.now_s) >= found_belief_;
     }
 
-    /// The shown objects the target names well enough to count as finding it, best first.
+    /// The shown objects the target names well enough to count as finding it, and as well as the
+    /// best does: for "green cube", the cubes described green over the others.
     [[nodiscard]] std::vector<const MappedObject*> matchesOf(const PlanningContext& context) const
     {
         std::vector<const MappedObject*> shown;
@@ -198,14 +199,17 @@ private:
                 shown.push_back(object.get());
             }
         }
+        const std::vector<SearchMatch> found =
+            searchObjects(shown, target_, {}, *context.room_types, *context.search);
         std::vector<const MappedObject*> matches;
-        for (const SearchMatch& match :
-             searchObjects(shown, target_, {}, *context.room_types, *context.search))
+        for (const SearchMatch& match : found)
         {
-            if (match.score >= context.search->found_score)
+            if (match.score < context.search->found_score ||
+                match.score < found.front().score - kScoreTie)
             {
-                matches.push_back(match.object);
+                break;
             }
+            matches.push_back(match.object);
         }
         return matches;
     }
@@ -267,15 +271,22 @@ private:
                 glimpses.push_back(object.get());
             }
         }
-        const MappedObject* nearest = nullptr;
-        double              best    = std::numeric_limits<double>::infinity();
-        for (const SearchMatch& match :
-             searchObjects(glimpses, target_, {}, *context.room_types, *context.search))
+        const MappedObject*            nearest = nullptr;
+        double                         best    = std::numeric_limits<double>::infinity();
+        const std::vector<SearchMatch> found =
+            searchObjects(glimpses, target_, {}, *context.room_types, *context.search);
+        for (const SearchMatch& match : found)
         {
+            // The nearest of the glimpses the target names as well as the best one.
+            if (match.score < context.search->found_score ||
+                match.score < found.front().score - kScoreTie)
+            {
+                break;
+            }
             const double distance = std::hypot(
                 match.object->seen_from.x() - context.robot.x,
                 match.object->seen_from.y() - context.robot.y);
-            if (match.score >= context.search->found_score && distance < best)
+            if (distance < best)
             {
                 nearest = match.object;
                 best    = distance;

@@ -28,6 +28,9 @@ struct SearchParams
     std::vector<std::string> everything_words;
 };
 
+/// Scores apart by less than this are equal: a match this close to the best is as good as it.
+inline constexpr double kScoreTie = 1e-6;
+
 /// An object a query matched, and how well, from 0 to 1.
 struct SearchMatch
 {
@@ -53,7 +56,10 @@ struct SearchMatch
  * @details A query that names nothing, or an object's own id, matches fully; so does the object's
  * label or name in the room table's words. A label or name that holds the query or is held by it
  * scores 0.8, the caption 0.6, and a runner-up label half its share of the votes. An embedding
- * scores by cosine, and the better of the two counts. A stale object scores half.
+ * scores by cosine, and the better of the two counts. A stale object scores half. Within the 0.8
+ * and 0.6 scores, each of the query's words beyond the first that the label, name or caption
+ * holds adds a share of 0.1, so "green cube" ranks a cube described green over other cubes. Equal
+ * scores go by id.
  *
  * @param candidates      The objects to score.
  * @param query           What was asked for; may be empty.

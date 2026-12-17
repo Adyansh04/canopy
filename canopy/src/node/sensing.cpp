@@ -160,6 +160,13 @@ bool WorldModelNode::viewStill(const std::string& frame, double stamp) const
     return viewHeld(poses, still_view_rad_, still_linear_ * settle_s_);
 }
 
+bool WorldModelNode::cameraStill(
+    const CameraFeed& camera, const std::string& frame, double stamp) const
+{
+    // An arm moves its camera while the base stands.
+    return wasStill(camera.robot, stamp) && (!camera.mount_moves || viewStill(frame, stamp));
+}
+
 std::optional<Eigen::Isometry3d>
 WorldModelNode::mapFrom(const std::string& frame, const builtin_interfaces::msg::Time& stamp) const
 {
@@ -241,7 +248,12 @@ std::optional<DepthImage> WorldModelNode::depthView(const sensor_msgs::msg::Imag
 void WorldModelNode::updateCameraModel(
     CameraFeed& camera, const std::string& frame, const builtin_interfaces::msg::Time& stamp)
 {
-    if (camera.model || !camera.intrinsics)
+    if (!camera.intrinsics || (camera.model && !camera.mount_moves))
+    {
+        return;
+    }
+    // A mount that moves is read where it is held, not at every pose an arm passes through.
+    if (camera.mount_moves && !viewStill(frame, seconds(stamp)))
     {
         return;
     }
@@ -249,16 +261,13 @@ void WorldModelNode::updateCameraModel(
     {
         const Eigen::Isometry3d base_from_camera = tf2::transformToEigen(
             tf_buffer_.lookupTransform(robots_[camera.robot].base_frame, frame, rclcpp::Time(stamp)));
-        const Eigen::Vector3d axis = base_from_camera.linear().col(2);
-        const Intrinsics&     k    = *camera.intrinsics;
-        CameraModel           model;
-        model.height         = base_from_camera.translation().z();
-        model.pitch          = std::asin(std::clamp(-axis.z(), -1.0, 1.0));
-        model.yaw            = std::atan2(axis.y(), axis.x());
-        model.horizontal_fov = 2.0 * std::atan(0.5 * k.width / k.fx);
-        model.vertical_fov   = 2.0 * std::atan(0.5 * k.height / k.fy);
-        camera.model         = model;
-        camera.frame         = frame;
+        const CameraModel model = cameraModelOf(base_from_camera, *camera.intrinsics);
+        if (camera.model && sameMount(*camera.model, model))
+        {
+            return;
+        }
+        camera.model = model;
+        camera.frame = frame;
         // The planner predicts with the cameras whose depth credits coverage, once each is known.
         std::vector<CameraModel> models;
         for (const CameraFeed& known : cameras_)
@@ -313,7 +322,7 @@ void WorldModelNode::integratePending()
             {
                 continue;
             }
-            if (!wasStill(camera.robot, stamp))
+            if (!cameraStill(camera, depth->header.frame_id, stamp))
             {
                 ++depth_tally_.moving;
                 continue;

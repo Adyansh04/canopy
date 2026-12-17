@@ -7,6 +7,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <limits>
 #include <set>
 #include <utility>
 
@@ -90,8 +91,9 @@ void ObjectMap::noteChanges(double stamp)
 
 void ObjectMap::record(ObjectEvent event)
 {
+    // The step reports all it recorded, however few events the history keeps.
+    step_events_.push_back(event);
     events_.push_back(std::move(event));
-    ++recorded_;
     while (events_.size() > static_cast<std::size_t>(std::max(params_.max_events, 0)))
     {
         events_.pop_front();
@@ -157,20 +159,24 @@ void ObjectMap::note(const MappedObject& object, double stamp)
 
 int ObjectMap::missingKin(const MappedObject& object) const
 {
-    const MappedObject* kin = nullptr;
+    const MappedObject* kin     = nullptr;
+    double              nearest = std::numeric_limits<double>::infinity();
     for (const MappedObject& other : objects_)
     {
         // From the look that found it gone, as movedFrom() counts it.
         const double apart = std::abs(object.first_seen - other.existence.lastAbsent());
-        if (other.id == object.id || other.state == ObjectState::kActive || !confirmed(other) ||
+        if (other.id == object.id || !takenForGone(other) || !confirmed(other) ||
             other.label() != object.label() || object.first_seen < other.last_seen ||
             apart > params_.relink_s)
         {
             continue;
         }
-        if (kin == nullptr || other.last_seen > kin->last_seen)
+        // As movedFrom() chooses, so the history names the object a move is linked to.
+        const double distance = (other.box_centre - object.box_centre).norm();
+        if (distance < nearest)
         {
-            kin = &other;
+            kin     = &other;
+            nearest = distance;
         }
     }
     return kin == nullptr ? 0 : kin->id;

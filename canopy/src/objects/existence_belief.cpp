@@ -38,12 +38,16 @@ void ExistenceBelief::observe(double stamp, bool detected, SensorReliability rel
     const double evidence = (if_there * prior) + (if_gone * (1.0 - prior));
     probability_ = evidence > 0.0 ? std::clamp(if_there * prior / evidence, 0.0, 1.0) : prior;
     updated_     = at;
+    // By stamp, as sources arrive a little out of order: a detection older than the last absence
+    // leaves that absence standing, and an absence older than the last detection is no miss since.
     if (detected)
     {
-        last_detected_ = std::max(last_detected_, stamp);
+        misses_since_detected_ = stamp >= last_absent_ ? 0 : misses_since_detected_;
+        last_detected_         = std::max(last_detected_, stamp);
     }
     else
     {
+        misses_since_detected_ += stamp > last_detected_ ? 1 : 0;
         last_absent_ = std::max(last_absent_, stamp);
     }
 }
@@ -56,9 +60,10 @@ double ExistenceBelief::probability(double now) const
 ExistenceBelief ExistenceBelief::restored(SurvivalPrior prior, State state)
 {
     ExistenceBelief belief(prior, state.updated);
-    belief.probability_   = std::clamp(state.probability, 0.0, 1.0);
-    belief.last_detected_ = state.last_detected;
-    belief.last_absent_   = state.last_absent;
+    belief.probability_           = std::clamp(state.probability, 0.0, 1.0);
+    belief.last_detected_         = state.last_detected;
+    belief.last_absent_           = state.last_absent;
+    belief.misses_since_detected_ = belief.missedSinceDetected() ? 1 : 0;
     return belief;
 }
 

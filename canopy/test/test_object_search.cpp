@@ -77,6 +77,33 @@ TEST(ObjectSearch, ScoresByWhatTheObjectIsCalled)
     EXPECT_DOUBLE_EQ(matches[2].score, 0.125);
 }
 
+TEST(ObjectSearch, RanksTheCubeDescribedByTheQuerysOtherWordsFirst)
+{
+    // Every cube's label holds "cube": the colour in a caption tells them apart.
+    std::vector<MappedObject> objects{ object(4, "cube"),
+                                       object(2, "cube"),
+                                       object(7, "cube"),
+                                       object(9, "cube"),
+                                       object(5, "box") };
+    objects[0].caption = "A small blue cube on the table.";
+    objects[1].caption = "A red cube.";
+    objects[2].caption = "A green cube.";
+    objects[3].caption = "Greenish, a cube.";  // Holds the letters, not the word.
+    objects[4].caption = "A green cube in a box.";
+    const auto matches =
+        searchObjects(pointers(objects), "Green cube", {}, tableWithBins(), SearchParams{});
+    ASSERT_EQ(matches.size(), 5U);
+    EXPECT_EQ(matches[0].object->id, 7);
+    EXPECT_DOUBLE_EQ(matches[0].score, 0.9);
+    // Equal scores by id; a caption alone stays below every label match.
+    EXPECT_EQ(matches[1].object->id, 2);
+    EXPECT_EQ(matches[2].object->id, 4);
+    EXPECT_EQ(matches[3].object->id, 9);
+    EXPECT_DOUBLE_EQ(matches[3].score, 0.8);
+    EXPECT_EQ(matches[4].object->id, 5);
+    EXPECT_DOUBLE_EQ(matches[4].score, 0.7);
+}
+
 TEST(ObjectSearch, FindsAThingByTheTablesOtherWordsAndByItsId)
 {
     const std::vector<MappedObject> objects{ object(7, "trash can"), object(12, "chair") };

@@ -7,7 +7,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace canopy
 {
@@ -29,6 +33,42 @@ bool sameLetter(char a, char b)
            std::tolower(static_cast<unsigned char>(b));
 }
 
+/// The words of @p text, in lower case, split wherever it holds no letter or digit.
+std::vector<std::string> wordsOf(std::string_view text)
+{
+    std::string spaced = lowered(text);
+    std::ranges::replace_if(spaced, [](unsigned char c) { return std::isalnum(c) == 0; }, ' ');
+    std::istringstream       tokens(spaced);
+    std::vector<std::string> words;
+    for (std::string token; tokens >> token;)
+    {
+        words.push_back(std::move(token));
+    }
+    return words;
+}
+
+/// Up to 0.1 for the words of @p asked, distinct, beyond the first that the object's label, name
+/// or caption holds: among cubes, all matched by their label, "green cube" puts the one described
+/// green first. Under the 0.2 between the scores it is added to, it never lifts a match past one.
+double wordBonus(const std::vector<std::string>& asked, const MappedObject& object)
+{
+    if (asked.size() < 2)
+    {
+        return 0.0;
+    }
+    const std::vector<std::string> label   = wordsOf(object.label());
+    const std::vector<std::string> name    = wordsOf(object.name);
+    const std::vector<std::string> caption = wordsOf(object.caption);
+    const auto holds = [](const std::vector<std::string>& words, const std::string& word) {
+        return std::ranges::find(words, word) != words.end();
+    };
+    const auto held = std::ranges::count_if(asked, [&](const std::string& word) {
+        return holds(label, word) || holds(name, word) || holds(caption, word);
+    });
+    return 0.1 * static_cast<double>(std::max<std::ptrdiff_t>(held - 1, 0)) /
+           static_cast<double>(asked.size() - 1);
+}
+
 }  // namespace
 
 std::string objectId(int id) { return "O" + std::to_string(id); }
@@ -45,18 +85,9 @@ bool containsWord(std::string_view haystack, std::string_view needle)
 
 bool namesNothing(std::string_view query, const std::vector<std::string>& words)
 {
-    std::string spaced = lowered(query);
-    std::ranges::replace_if(spaced, [](unsigned char c) { return std::isalnum(c) == 0; }, ' ');
-    std::istringstream tokens(spaced);
-    std::string        token;
-    while (tokens >> token)
-    {
-        if (std::ranges::find(words, token) == words.end())
-        {
-            return false;
-        }
-    }
-    return true;
+    return std::ranges::all_of(wordsOf(query), [&](const std::string& token) {
+        return std::ranges::find(words, token) != words.end();
+    });
 }
 
 std::vector<SearchMatch> searchObjects(
@@ -68,6 +99,9 @@ std::vector<SearchMatch> searchObjects(
     // "dustbin" finds what the detector calls a trash can.
     const std::string wanted = types.canonical(std::string(query));
     const bool everything = query_embedding.empty() && namesNothing(query, params.everything_words);
+    std::vector<std::string> asked = wordsOf(query);
+    std::ranges::sort(asked);
+    asked.erase(std::ranges::unique(asked).begin(), asked.end());
     for (const MappedObject* candidate : candidates)
     {
         const MappedObject& object = *candidate;
@@ -87,11 +121,11 @@ std::vector<SearchMatch> searchObjects(
                 containsWord(object.label(), query) || containsWord(query, object.label()) ||
                 containsWord(object.name, query) || containsWord(object.name, wanted))
             {
-                score = 0.8;
+                score = 0.8 + wordBonus(asked, object);
             }
             else if (containsWord(object.caption, query))
             {
-                score = 0.6;
+                score = 0.6 + wordBonus(asked, object);
             }
             else
             {
@@ -123,8 +157,9 @@ std::vector<SearchMatch> searchObjects(
             matches.push_back({ .object = &object, .score = score });
         }
     }
-    std::sort(matches.begin(), matches.end(), [](const SearchMatch& a, const SearchMatch& b) {
-        return a.score > b.score;
+    // Equal scores go by id, so one query is answered alike every time.
+    std::ranges::sort(matches, [](const SearchMatch& a, const SearchMatch& b) {
+        return a.score != b.score ? a.score > b.score : a.object->id < b.object->id;
     });
     return matches;
 }

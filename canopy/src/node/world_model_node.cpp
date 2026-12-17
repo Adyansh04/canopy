@@ -217,6 +217,7 @@ void WorldModelNode::createCameraFeeds()
         camera.info_topic  = spec.info_topic;
         camera.color_topic = spec.color_topic;
         camera.masks_topic = spec.masks_topic;
+        camera.mount_moves = spec.mount_moves;
         // Reliable and deep: a keyframe dropped is a view never segmented.
         camera.still_pub = create_publisher<sensor_msgs::msg::Image>(
             "~/" + spec.name + "/still_image",

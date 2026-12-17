@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <opencv2/core.hpp>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace canopy
@@ -131,6 +132,27 @@ remapLayer(const std::vector<T>& layer, const GridGeometry& from, const GridGeom
         }
     }
     return out;
+}
+
+/**
+ * @brief Where a cell lies on another grid, as when SLAM grows or shifts its map.
+ *
+ * @param[in] index A cell of @p from.
+ * @param[in] from  The grid @p index refers to.
+ * @param[in] to    The grid wanted.
+ * @return The cell of @p to under the centre of cell @p index, which on grids of one resolution
+ *         is where remapLayer() carries it; -1 where @p to does not reach, or @p index is off
+ *         @p from.
+ */
+[[nodiscard]] inline int remapIndex(int index, const GridGeometry& from, const GridGeometry& to)
+{
+    if (index < 0 || std::cmp_greater_equal(index, from.cellCount()))
+    {
+        return -1;
+    }
+    const CellIndex cell =
+        to.toCell(from.centreX(index % from.width), from.centreY(index / from.width));
+    return to.contains(cell) ? to.index(cell) : -1;
 }
 
 /**

@@ -1,7 +1,7 @@
 /**
  * @file test_ray_clearing.cpp
- * @brief Free space from depth views: a shifted table shrinks where it stood, and an object behind
- *        another keeps its voxels and its belief.
+ * @brief Free space from depth views: a shifted table shrinks where it stood, an object behind
+ *        another keeps its voxels and its belief, and a small one outlasts far views.
  */
 
 #include <gtest/gtest.h>
@@ -94,6 +94,103 @@ TEST(RayClearing, AnObjectBehindAnotherKeepsItsVoxelsAndItsBelief)
     EXPECT_EQ(table->voxels.size(), voxels);
     EXPECT_EQ(table->state, ObjectState::kActive);
     EXPECT_GT(table->existence.probability(5.0), 0.9);
+}
+
+const Box kCube{ "cube", { 2.50, 1.30, 0.75 }, { 2.55, 1.35, 0.80 } };
+const Box kCan{ "can", { 2.51, 1.32, 0.75 }, { 2.59, 1.40, 0.87 } };
+
+/// A camera on a robot's arm, looking down at table tops.
+Camera armCamera()
+{
+    return { .intrinsics = { 910.0, 910.0, 640.0, 360.0, 1280, 720 },
+             .height     = 1.57,
+             .pitch      = 0.45 };
+}
+
+/// A map that holds @p thing, on the table, after three close looks.
+ObjectMap mapWith(const Box& thing, const ObjectMapParams& params)
+{
+    const Camera camera = armCamera();
+    const auto   close  = camera.pose(2.5, -0.2, std::numbers::pi / 2.0);
+    ObjectMap    map(params);
+    for (const double stamp : { 1.0, 2.0, 2.5 })
+    {
+        fuse(map, render(camera, close, { kTable, thing, kWall }, { thing }, stamp));
+    }
+    return map;
+}
+
+TEST(RayClearing, ASmallObjectOutlastsFarViewsWhosePosesAreALittleOff)
+{
+    const Camera    camera = armCamera();
+    const auto      far    = camera.pose(2.5, -1.2, std::numbers::pi / 2.0);
+    ObjectMapParams params;
+    params.still_pose_error_rad = 0.004;
+    ObjectMap map               = mapWith(kCube, params);
+    const int id                = byLabel(map, "cube")->id;
+    double    stamp             = 3.0;
+    for (const double yaw_off : { -0.005, 0.0, 0.005 })
+    {
+        for (const double y_off : { -0.015, 0.0, 0.015 })
+        {
+            Frame frame = render(camera, far, { kTable, kCube, kWall }, {}, stamp);
+            frame.input.map_from_camera =
+                camera.pose(2.5, -1.2 + y_off, (std::numbers::pi / 2.0) + yaw_off);
+            fuse(map, frame);
+            stamp += 1.0;
+        }
+    }
+    EXPECT_GT(std::as_const(map).find(id)->existence.probability(stamp), 0.9);
+}
+
+TEST(RayClearing, ASmallObjectTakenAwayIsNoticed)
+{
+    const Camera    camera = armCamera();
+    const auto      far    = camera.pose(2.5, -1.2, std::numbers::pi / 2.0);
+    ObjectMapParams params;
+    params.still_pose_error_rad = 0.004;
+    ObjectMap map               = mapWith(kCan, params);
+    const int id                = byLabel(map, "can")->id;
+    for (const double stamp : { 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0 })
+    {
+        fuse(map, render(camera, far, { kTable, kWall }, {}, stamp));
+    }
+    EXPECT_EQ(std::as_const(map).find(id)->state, ObjectState::kRemoved);
+}
+
+TEST(RayClearing, FarViewsLeaveASmallObjectItsTop)
+{
+    // Its top, 1 cm under the centre of its top voxels, is all a far view passes over.
+    const Box       tin{ "tin", { 2.51, 1.32, 0.75 }, { 2.59, 1.40, 0.85 } };
+    const Camera    camera = armCamera();
+    const auto      far    = camera.pose(2.5, -1.2, std::numbers::pi / 2.0);
+    ObjectMapParams params;
+    ObjectMap       map    = mapWith(tin, params);
+    const auto      voxels = byLabel(map, "tin")->voxels.size();
+    const double    top    = byLabel(map, "tin")->z_max;
+    for (const double stamp : { 3.0, 4.0, 5.0, 6.0 })
+    {
+        fuse(map, render(camera, far, { kTable, tin, kWall }, {}, stamp));
+    }
+    EXPECT_EQ(byLabel(map, "tin")->voxels.size(), voxels);
+    EXPECT_NEAR(byLabel(map, "tin")->z_max, top, 1e-9);  // m
+}
+
+TEST(RayClearing, TheFramesOfOneStopAreOneLook)
+{
+    const Camera    camera = armCamera();
+    const auto      far    = camera.pose(2.5, -1.2, std::numbers::pi / 2.0);
+    ObjectMapParams params;
+    params.view_absence_gap_s = 1.0;
+    ObjectMap map             = mapWith(kCan, params);
+    const int id              = byLabel(map, "can")->id;
+    for (const double stamp : { 3.5, 3.6, 3.7, 3.8, 4.5 })
+    {
+        fuse(map, render(camera, far, { kTable, kWall }, {}, stamp));
+        EXPECT_DOUBLE_EQ(
+            std::as_const(map).find(id)->existence.lastAbsent(),
+            stamp < 4.5 ? 3.5 : 4.5);
+    }
 }
 
 /// A LiDAR's returns over the table's directions, cast into @p scene.

@@ -95,6 +95,12 @@ struct ObjectMapParams
     /// How far a view taken while moving may be turned from its pose: it shows an object gone only
     /// where every pixel this far around sees through, rad.
     double moving_pose_error_rad = 0.02;
+    /// The same for a view from standstill, rad: a small object far away is a few pixels wide, and
+    /// the robot's pose is not exact to that. 0 takes such a view's pose as exact.
+    double still_pose_error_rad = 0.0;
+    /// A camera shows an object gone at most this often, s: the frames of one stop are one look,
+    /// repeated, and the belief takes each update as independent.
+    double view_absence_gap_s = 1.0;
     /// A LiDAR shows an object gone at most this often, s: its scans are one look, repeated.
     double scan_absence_gap_s = 1.0;
     double scan_bin_rad       = 0.0175;  ///< Directions a scan's rays are binned by, rad.
@@ -103,7 +109,10 @@ struct ObjectMapParams
     double support_margin = 0.05;    ///< ...within this of its sides, m.
     double move_distance  = 0.5;     ///< A box moving this far, clear of its old place, moved, m.
     double relink_s       = 3600.0;  ///< How far apart, s, going missing and a new kin may link.
-    int    max_events     = 2000;    ///< History kept; the oldest go first.
+    /// Looks through an object's place since it was last detected that take it for gone, so that a
+    /// kin found elsewhere may be it, moved; a stale belief takes it for gone after fewer.
+    int relink_misses = 2;
+    int max_events    = 2000;  ///< History kept; the oldest go first.
 
     /// The robot's own body in its base frame: points inside are dropped, so a camera that sees a
     /// leg or an arm maps nothing there. Empty (the default) keeps every point.
@@ -311,9 +320,10 @@ public:
      * @details Each voxel is tested along its pixel's ray. A still view removes voxels it sees
      * more than `miss_margin` past (never an object's base), from objects it detected too. An
      * object not in @p matched that the view mostly sees through, by a margin that shrinks with
-     * its size, keeps its voxels and takes an absence into its belief; a moving view removes
-     * nothing and counts that only where every pixel within `moving_pose_error_rad` sees
-     * through. Occluded voxels, with depth short of them, are left as they are.
+     * its size, keeps its voxels and takes an absence into its belief, at most every
+     * `view_absence_gap_s`. Seen through, and seen past for removal, mean all of the voxel, also
+     * if the pose is off by `still_pose_error_rad`, or `moving_pose_error_rad` for a moving view,
+     * which removes no voxels. Occluded ones, with depth short of them, are left as they are.
      */
     void clearView(const DepthView& view, std::span<const int> matched);
 
@@ -459,11 +469,14 @@ private:
     /// Newly confirmed objects that are a missing one moved: each hands its geometry to that
     /// object's id and is dropped. Returns each dropped id with the id it moved to.
     std::vector<std::pair<int, int>> linkMoves(double now);
-    /// The object @p fresh may be, moved: confirmed, of its label or embedding, seen through at its
-    /// own place since its last detection, last seen before @p fresh appeared, found missing within
-    /// relink_s of it, in its room; nullptr if none.
+    /// The object @p fresh may be, moved: confirmed, of its label or embedding, taken for gone from
+    /// its own place, never removed by an operator or a clean-up, last seen before @p fresh appeared,
+    /// found missing within relink_s of it, in its room, and of those the nearest; nullptr if none.
     [[nodiscard]] MappedObject* movedFrom(const MappedObject& fresh);
-    void                        mergeInto(MappedObject& keep, MappedObject& drop) const;
+    /// Whether @p object is taken for gone from its place: relink_misses looks through it since it
+    /// was last detected, or a belief stale or removed.
+    [[nodiscard]] bool takenForGone(const MappedObject& object) const;
+    void               mergeInto(MappedObject& keep, MappedObject& drop) const;
 
     /// What the history last said of an object.
     struct Noted
@@ -474,8 +487,8 @@ private:
 
     void record(ObjectEvent event);
     void note(const MappedObject& object, double stamp);
-    /// The id of a confirmed object of @p object's label whose place was seen empty within
-    /// relink_s of its appearing, the most recently seen; 0 if none.
+    /// The id of a confirmed object of @p object's label taken for gone from its place, found
+    /// missing within relink_s of its appearing, the nearest; 0 if none.
     [[nodiscard]] int missingKin(const MappedObject& object) const;
 
     ObjectMapParams                params_;
@@ -483,9 +496,9 @@ private:
     std::vector<std::string>       dropped_;
     std::map<int, Noted>           noted_;
     std::deque<ObjectEvent>        events_;
-    std::uint64_t                  recorded_ = 0;  // Events ever recorded, for a step's own.
-    std::uint64_t                  version_  = 0;
-    int                            next_id_  = 1;
+    std::vector<ObjectEvent>       step_events_;  // Recorded by this step, all of them.
+    std::uint64_t                  version_ = 0;
+    int                            next_id_ = 1;
     std::optional<double>          last_housekeeping_;    // When merging and pruning last ran, s.
     std::vector<SensorReliability> reliabilities_;        // By SourceId.
     std::function<int(const Eigen::Vector2d&)> room_of_;  // Room label at a point; 0 outside.
