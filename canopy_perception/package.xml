@@ -28,6 +28,7 @@
   <!-- For the scripts, which talk to the host model servers so torch stays out of the robot's
        image. -->
   <exec_depend>rclpy</exec_depend>
+  <exec_depend>rosidl_runtime_py</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-zmq</exec_depend>
   <exec_depend>python3-msgpack</exec_depend>

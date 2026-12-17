@@ -25,7 +25,12 @@ from std_msgs.msg import UInt32
 
 from canopy_msgs.msg import InstanceMaskArray
 from canopy_perception.host_clients import VisionClient, image_to_array, masks_from_reply
-from canopy_perception.instances import instances_from_segments, masked_crop, suppress_duplicates
+from canopy_perception.instances import (
+    instances_from_segments,
+    masked_crop,
+    segment_service_type,
+    suppress_duplicates,
+)
 from canopy_perception.keyframe_queue import KeyframeQueue
 
 if TYPE_CHECKING:
@@ -109,11 +114,11 @@ class Detector(Node):
         # A service in place of the server's segment call; the server is then asked only to embed.
         self._segment_service = str(self._param("segment_service", ""))
         if self._segment_service:
-            # Imported here: only a workspace with sam3_inference has the type.
-            from sam3_inference_msgs.srv import SegmentObjects
-
-            self._segment_request = SegmentObjects.Request
-            self._segmenter = self.create_client(SegmentObjects, self._segment_service)
+            service_type = segment_service_type(
+                str(self._param("segment_service_type", "sam3_inference_msgs/srv/SegmentObjects"))
+            )
+            self._segment_request = service_type.Request
+            self._segmenter = self.create_client(service_type, self._segment_service)
         self._client = None
         self._pending = None
         if not self._segment_service or self._embed:

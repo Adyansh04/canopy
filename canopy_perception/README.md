@@ -62,7 +62,8 @@ colcon build --symlink-install --packages-select canopy_perception
 | Parameter | Default | Meaning |
 |---|---|---|
 | `server_address` | `tcp://127.0.0.1:5561` | The model server. |
-| `segment_service` | empty | A `sam3_inference_msgs/srv/SegmentObjects` service to segment with instead of the model server, which then only embeds. Needs `sam3_inference_msgs` in the workspace. |
+| `segment_service` | empty | A `sam3_inference_msgs/srv/SegmentObjects` service to segment with instead of the model server, which then only embeds. Its type's package must be in the workspace. |
+| `segment_service_type` | `sam3_inference_msgs/srv/SegmentObjects` | The service's type: any with the same fields, such as a robot's own copy of it. |
 | `detect_rate_hz` | 1.0 | How soon after an answer the next question about a live stream is asked; keyframes go as soon as the last answer is in. |
 | `still_frames` | true | Read `still_image`, the world model's keyframes, rather than `color/image_raw`: the model's time is spent only on frames the world model keeps masks from, one per view. |
 | `max_queue` | 64 | Keyframes held while the model works; past it the oldest view is dropped, with a warning. |

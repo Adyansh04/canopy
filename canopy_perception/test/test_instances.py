@@ -1,14 +1,17 @@
-"""The server's post-processing, redone for instances from a segmentation service."""
+"""The server's post-processing, redone for instances from a segmentation service, and that
+service's type loaded by name."""
 
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from canopy_perception.instances import (
     GREY,
     box_iou,
     instances_from_segments,
     masked_crop,
+    segment_service_type,
     suppress_duplicates,
 )
 
@@ -58,3 +61,15 @@ def test_a_segment_mask_padded_to_its_step_comes_back_unpadded():
     assert instance["roi"] == [4, 2, 5, 3]
     assert instance["mask"].shape == (3, 5)
     assert (instance["mask"] == 255).all()
+
+
+def test_a_service_type_loads_by_its_full_name():
+    service = segment_service_type("canopy_msgs/srv/Segment")
+    assert service.__name__ == "Segment"
+    assert hasattr(service, "Request")
+
+
+@pytest.mark.parametrize("name", ["canopy_msgs/msg/WorldObject", "no_such_msgs/srv/Segment", "x"])
+def test_a_name_that_is_no_service_fails_naming_the_parameter(name):
+    with pytest.raises(ValueError, match="segment_service_type"):
+        segment_service_type(name)

@@ -2,7 +2,8 @@
 
 The server drops a box that repeats a better one whatever either is called, and embeds each
 instance alone on a grey square. Instances that came from a segmentation service (sam3_inference)
-get the same here, so the world model cannot tell the two apart.
+get the same here, so the world model cannot tell the two apart. The service's type is loaded by
+name, as a robot may keep its own copy of it.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from rosidl_runtime_py.utilities import get_service
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -18,6 +20,27 @@ if TYPE_CHECKING:
 
 # The background an instance is embedded on, as servers/semantic/embedding.py's.
 GREY = 128
+
+
+def segment_service_type(name: str) -> Any:
+    """Load a segmentation service's type by its full name.
+
+    Any service with the fields of ``sam3_inference_msgs/srv/SegmentObjects`` serves, so a robot
+    may use its own copy of that service under another package.
+
+    Args:
+        name: The type's full name, ``<package>/srv/<Service>``.
+
+    Returns:
+        The service type, as ``create_client`` takes it.
+
+    Raises:
+        ValueError: If ``name`` is no service type built in this workspace.
+    """
+    try:
+        return get_service(name)
+    except (ValueError, ImportError, AttributeError) as error:
+        raise ValueError(f"segment_service_type {name!r} is not a service: {error}") from error
 
 
 def box_iou(a: Sequence[float], b: Sequence[float]) -> float:
