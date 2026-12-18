@@ -63,11 +63,16 @@ public:
         }
     }
 
-    /// Starts serving; call once every stub is made.
+    /// Starts serving, and returns once it does; call once every stub is made.
     void start()
     {
         executor_.add_node(server);
         spinner_ = std::jthread([this] { executor_.spin(); });
+        // A cancel() before spin() has begun is lost, and the destructor's join would never end.
+        while (!executor_.is_spinning())
+        {
+            std::this_thread::yield();
+        }
     }
 
     /// A factory with canopy's nodes on the client node.
