@@ -66,6 +66,24 @@ TEST(ExistenceBelief, TakesALateLookAtItsLastUpdate)
     EXPECT_DOUBLE_EQ(table.lastDetected(), 0.0);
 }
 
+TEST(ExistenceBelief, CountsTheLooksThatMissedItSinceItsLastDetection)
+{
+    ExistenceBelief cup(SurvivalPrior{}, 0.0);
+    cup.observe(1.0, false, kCamera);
+    cup.observe(2.0, false, kCamera);
+    EXPECT_EQ(cup.missesSinceDetected(), 2);
+    cup.observe(1.5, true, kCamera);  // Late, older than the last miss: that miss still stands.
+    EXPECT_EQ(cup.missesSinceDetected(), 2);
+    cup.observe(3.0, true, kCamera);
+    EXPECT_EQ(cup.missesSinceDetected(), 0);
+    cup.observe(2.5, false, kCamera);  // Late, from before the detection.
+    EXPECT_EQ(cup.missesSinceDetected(), 0);
+    cup.observe(4.0, false, kCamera);
+    cup.observe(5.0, false, kCamera);
+    // The count is not saved: a restored belief that was missed counts one.
+    EXPECT_EQ(ExistenceBelief::restored(cup.prior(), cup.state()).missesSinceDetected(), 1);
+}
+
 TEST(ExistenceBelief, IsRestoredAsSaved)
 {
     ExistenceBelief lamp(SurvivalPrior{}, 0.0);

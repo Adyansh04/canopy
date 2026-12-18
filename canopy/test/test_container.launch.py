@@ -29,7 +29,8 @@ TIMEOUT_S = 30.0
 def generate_test_description() -> LaunchDescription:
     container = Node(
         package="rclcpp_components",
-        executable="component_container_mt",
+        executable="component_container",
+        arguments=["--executor-type", "multi-threaded"],
         name="canopy_container",
         namespace="",
         output="screen",

@@ -255,7 +255,6 @@ std::pair<CoverageJournal, std::uint64_t> WorldModelNode::keepJournal(CoverageMa
 
 void WorldModelNode::applyJournal(const CoverageJournal& journal, std::uint64_t seq)
 {
-    // A journal from before the grid moved points at other cells: it is dropped, not replayed.
     coverage_.replay(journal);
     journals_applied_ = seq;
 }

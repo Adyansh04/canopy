@@ -74,17 +74,24 @@ Along the way:
 - **Two sightings confirm an object.** Two cameras catching the same instant count once; until the
   second sighting the object is hidden, and the camera pass goes back to look again.
 - Parts of one object seen from different sides merge when they touch.
-- Whether an object is still there is a belief, a persistence filter: detections raise it, a
-  view that sees through where it stood lowers it, and time wears it down by its label's mean
-  lifetime (`objects.existence.*`). Below `stale_below` the object is stale, below `remove_below`
-  removed, once a view has seen through where it stood since it was last detected: time alone
-  only lowers the belief, which `~/objects` reports as `existence`.
+- Whether an object is still there is a belief, a persistence filter: detections raise it, a view
+  that sees through where it stood lowers it, and time wears it down by its label's mean lifetime
+  (`objects.existence.*`). A camera's frames of one stop count as one look
+  (`objects.view_absence_gap_s`), as a LiDAR's scans do. Below `stale_below` the object is stale,
+  below `remove_below` removed, once a view has seen through where it stood since it was last
+  detected: time alone only lowers the belief, which `~/objects` reports as `existence`.
 - A still view clears the voxels it sees more than `objects.miss_margin` past, so a box shrinks
-  where part of an object went. An object it occludes keeps its voxels and its belief.
+  where part of an object went. An object it occludes keeps its voxels and its belief. Seen past or
+  through means the whole voxel, not its centre: a small object's top lies up to half a voxel under
+  that, and a far view grazing it would strike the object off (`objects.*_pose_error_rad` widen the
+  test by how far a view's pose may be off).
 - An object found elsewhere after it went missing keeps its id when it has the same label (or
-  embedding) and is in the same room: a `moved` event records both places. Without the absence at
-  the old place, both stay, as two tables would. A tracked box that shifts `objects.move_distance`
-  is a move only once clear of where it was: a sofa's box, growing as more of it is seen, is not.
+  embedding) and is in the same room, the nearest such one if several went: a `moved` event records
+  both places. Missing takes two looks through its place since it was last detected
+  (`objects.relink_misses`), or a belief below `objects.existence.stale_below`: one look can see
+  past a small object. Without them, both stay, as two tables would. A tracked box that shifts
+  `objects.move_distance` is a move only once clear of where it was: a sofa's box, growing as more
+  of it is seen, is not.
 - A frame taken while the base moves only shows what is gone and seeds candidates; confirming an
   object, its box, its crop and coverage need still frames (`moving.*`).
 - A LiDAR scan shows what is gone as a camera view does, weighted by the scan source's
@@ -99,7 +106,9 @@ Along the way:
 
 - A query matches an object's id (`O12`), or its label or name in the room table's words: full
   marks. A label or name holding the query, or held by it, scores less, the caption less again,
-  and a runner-up label by its share of the votes.
+  and a runner-up label by its share of the votes. Each further word of the query that the label,
+  name or caption holds adds a little within the score: "green cube" puts the cube described
+  green before the other cubes. Equal scores go by id.
 - A query embedding scores by cosine (`search.embedding_*`); the better of the two counts.
 - A stale object scores half. A query of only words such as "all the objects" lists everything.
 - Filters run before the scoring: the room, how recently it was seen, the belief that it is still
@@ -127,8 +136,8 @@ threads read snapshots only, so fusing never waits for them:
 | Saver | `save` and autosaves, which answer once the world is written, and JPEG encoding of crops and room views |
 
 `world_model` spins two executor threads, one for fusion and one for the queries. In a component
-container (`container:=`), use a multi-threaded one, such as `component_container_mt`, or the
-queries wait for fusion.
+container (`container:=`), use a multi-threaded one, `component_container --executor-type
+multi-threaded`, or the queries wait for fusion.
 
 | | Name | Type |
 |---|---|---|
@@ -166,8 +175,10 @@ queries wait for fusion.
 - **Sources** are configuration only. `sources` lists them, each with a `type` and its topics
   under `source.<name>.` (`config/canopy.yaml` describes every type); a key a type does not read
   fails configure. A camera's height, pitch, heading and field of view are read from TF and
-  `camera_info`, and the camera pass waits until at least one mount is known. A 3D source needs
-  no camera: its boxes or points are fused like a camera's lifted masks.
+  `camera_info`, and the camera pass waits until at least one mount is known. A camera on an arm
+  (`mount_moves: true`) has its mount read again wherever the arm holds it still, and its frames
+  count only while its view is still. A 3D source needs no camera: its boxes or points are fused
+  like a camera's lifted masks.
 
 ## What is saved
 
@@ -241,15 +252,16 @@ the nearest doorway, with the pockets last. A room it finished opens again when 
 more than `reopen_area_share`.
 
 `target_search` looks for the request's `target`, such as `mug`, and is refused without one. It
-first looks at each object the target names from `verify_standoff_m` away, then takes a second
-look at each glimpse of one from where it was seen, then searches the rooms the target is
-likeliest in by `room_types.yaml` (the nearest of equals first), each with a look around on
-entering, and follows frontiers to rooms not mapped yet. A room where the target is less likely
-than `unlikely_share` of its likeliest room type waits until the frontiers are done. A match with
-no reachable spot near it yet is looked at once the map around it is known. It answers done with
-the find's `target_id` once a verify look within `verify_max_range_m` sees it again and leaves it
-believed above `found_belief`; when nothing is left to search, with a believed match no close look
-saw again (the answer says so); otherwise with no `target_id`.
+first looks at each object the target names best from `verify_standoff_m` away (for "green cube", a
+cube described green rather than any cube), then takes a second look at each glimpse of one from
+where it was seen, then searches the rooms the target is likeliest in by `room_types.yaml` (the
+nearest of equals first), each with a look around on entering, and follows frontiers to rooms not
+mapped yet. A room where the target is less likely than `unlikely_share` of its likeliest room type
+waits until the frontiers are done. A match with no reachable spot near it yet is looked at once the
+map around it is known. It answers done with the find's `target_id` once a verify look within
+`verify_max_range_m` sees it again and leaves it believed above `found_belief`; when nothing is left
+to search, with a believed match no close look saw again (the answer says so); otherwise with no
+`target_id`.
 
 `reverify` patrols a long session: it looks again at each object believed below `verify_below`,
 or, with `verify_unseen_s` above 0, not detected for that long, nearest first; a look that sees

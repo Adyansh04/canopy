@@ -21,7 +21,11 @@ from sensor_msgs.msg import Image
 
 from canopy_msgs.srv import Segment
 from canopy_perception.host_clients import VisionClient, image_to_array, masks_from_reply
-from canopy_perception.instances import instances_from_segments, suppress_duplicates
+from canopy_perception.instances import (
+    instances_from_segments,
+    segment_service_type,
+    suppress_duplicates,
+)
 
 # Best effort, depth 1: only the newest frame of each camera is ever segmented.
 IMAGE_QOS = QoSProfile(
@@ -59,12 +63,12 @@ class Segmenter(Node):
         # The reentrant group runs calls in parallel, and a ZMQ REQ socket is not thread-safe.
         self._client_lock = threading.Lock()
         if self._segment_service:
-            # Imported here: only a workspace with sam3_inference has the type.
-            from sam3_inference_msgs.srv import SegmentObjects
-
-            self._segment_request = SegmentObjects.Request
+            service_type = segment_service_type(
+                str(self._param("segment_service_type", "sam3_inference_msgs/srv/SegmentObjects"))
+            )
+            self._segment_request = service_type.Request
             self._segmenter = self.create_client(
-                SegmentObjects, self._segment_service, callback_group=group
+                service_type, self._segment_service, callback_group=group
             )
         else:
             self._client = VisionClient(self._address, int(self._timeout_s * 1000))

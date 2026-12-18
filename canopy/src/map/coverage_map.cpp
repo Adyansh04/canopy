@@ -265,14 +265,16 @@ void CoverageMap::rebuildNearestFaces()
     }
 }
 
-bool CoverageMap::replay(const CoverageJournal& journal)
+void CoverageMap::replay(const CoverageJournal& journal)
 {
-    if (journal.revision != revision_)
+    const bool same_grid = journal.revision == revision_;
+    for (const auto& [mark, recorded] : journal.marks)
     {
-        return false;
-    }
-    for (const auto& [mark, index] : journal.marks)
-    {
+        const int index = same_grid ? recorded : remapIndex(recorded, journal.geometry, geometry_);
+        if (index < 0)
+        {
+            continue;
+        }
         switch (mark)
         {
             case CoverageJournal::Mark::kUnobservable:
@@ -289,11 +291,10 @@ bool CoverageMap::replay(const CoverageJournal& journal)
                 break;
         }
     }
-    if (journal.planned)
+    if (journal.planned && same_grid)
     {
         setPlanned(*journal.planned);
     }
-    return true;
 }
 
 int CoverageMap::bumpAttempts(int index, int shift)

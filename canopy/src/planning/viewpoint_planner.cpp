@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <string>
 #include <utility>
 
@@ -42,6 +43,26 @@ void countFailure(Entries& entries, double x, double y, double radius)
 }
 
 }  // namespace
+
+CameraModel cameraModelOf(const Eigen::Isometry3d& base_from_camera, const Intrinsics& intrinsics)
+{
+    const Eigen::Vector3d axis = base_from_camera.linear().col(2);
+    return { .height         = base_from_camera.translation().z(),
+             .pitch          = std::asin(std::clamp(-axis.z(), -1.0, 1.0)),
+             .horizontal_fov = 2.0 * std::atan(0.5 * intrinsics.width / intrinsics.fx),
+             .vertical_fov   = 2.0 * std::atan(0.5 * intrinsics.height / intrinsics.fy),
+             .yaw            = std::atan2(axis.y(), axis.x()) };
+}
+
+bool sameMount(const CameraModel& a, const CameraModel& b)
+{
+    // An arm brings a camera back to a held pose within millimetres; under these limits the
+    // predicted views barely change, so a plan made for one mount holds for the other.
+    constexpr double kMovedM    = 0.05;
+    constexpr double kTurnedRad = 5.0 * std::numbers::pi / 180.0;
+    return std::abs(a.height - b.height) < kMovedM && std::abs(a.pitch - b.pitch) < kTurnedRad &&
+           std::abs(wrapAngle(a.yaw - b.yaw)) < kTurnedRad;
+}
 
 ViewpointPlanner::ViewpointPlanner(PlannerParams params, CameraModel camera)
   : ViewpointPlanner(params, std::vector<CameraModel>{ camera })
@@ -221,25 +242,34 @@ void ViewpointPlanner::report(CoverageMap& coverage, std::uint32_t id, bool reac
     {
         countFailure(blacklist_, issued->x, issued->y, params_.blacklist_radius);
     }
-    // Indices into another grid, once SLAM has redrawn it, would charge unrelated targets.
-    else if (coverage.geometry() == issued->grid)
+    else
     {
-        const int count = static_cast<int>(coverage.geometry().cellCount());
+        // The targets are cells of the grid the plan was made on, which SLAM grows and shifts
+        // while the robot walks: each is charged where it lies now.
+        const GridGeometry& grid      = coverage.geometry();
+        const bool          same_grid = grid == issued->grid;
+        const int           count     = static_cast<int>(issued->grid.cellCount());
         for (const int target : issued->predicted)
         {
-            if (target < count)
+            const bool surface = target >= count;
+            const int  cell    = surface ? target - count : target;
+            const int  index   = same_grid ? cell : remapIndex(cell, issued->grid, grid);
+            if (index < 0)
             {
-                if (coverage.pending(target) &&
-                    coverage.countAttempt(target) >= params_.max_attempts)
+                continue;
+            }
+            if (!surface)
+            {
+                if (coverage.pending(index) && coverage.countAttempt(index) >= params_.max_attempts)
                 {
-                    coverage.markUnobservable(target);
+                    coverage.markUnobservable(index);
                 }
             }
             else if (
-                coverage.surfacePending(target - count) &&
-                coverage.countSurfaceAttempt(target - count) >= params_.max_attempts)
+                coverage.surfacePending(index) &&
+                coverage.countSurfaceAttempt(index) >= params_.max_attempts)
             {
-                coverage.markSurfaceUnobservable(target - count);
+                coverage.markSurfaceUnobservable(index);
             }
         }
     }

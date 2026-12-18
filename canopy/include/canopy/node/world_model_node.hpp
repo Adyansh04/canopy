@@ -197,7 +197,8 @@ private:
         std::string                     info_topic;
         std::string                     color_topic;
         std::string                     masks_topic;
-        bool                            coverage = true;  // Its depth credits camera coverage.
+        bool                            coverage    = true;   // Its depth credits camera coverage.
+        bool                            mount_moves = false;  // On an arm: read again where held.
         std::optional<Intrinsics>       intrinsics;
         std::optional<CameraModel>      model;  // Its mount, once TF has it.
         std::string                     frame;  // The depth frame's id.
@@ -387,6 +388,10 @@ private:
     /// Whether the camera of @p frame held its view (TF in the map) over settle_s before @p stamp:
     /// a body tilting for a posture is still to the odometry but not to the camera.
     [[nodiscard]] bool viewStill(const std::string& frame, double stamp) const;
+    /// Whether @p camera's frame @p frame was still before @p stamp: its robot's base, and the
+    /// view itself where the mount moves.
+    [[nodiscard]] bool
+    cameraStill(const CameraFeed& camera, const std::string& frame, double stamp) const;
     [[nodiscard]] std::optional<Eigen::Isometry3d>
     mapFrom(const std::string& frame, const builtin_interfaces::msg::Time& stamp) const;
     /// Robot @p robot's base on the map, from TF; the first robot's by default.
@@ -502,7 +507,8 @@ private:
         std::string info_topic;
         std::string color_topic;
         std::string masks_topic;
-        bool        coverage = true;  // Its depth credits camera coverage.
+        bool        coverage    = true;   // Its depth credits camera coverage.
+        bool        mount_moves = false;  // On an arm: read again where held.
     };
     std::vector<CameraSpec> camera_specs_;
     std::string             keepout_topic_;  // planning.keepout_mask_topic; empty: no mask.

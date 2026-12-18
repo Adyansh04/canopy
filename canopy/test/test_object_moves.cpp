@@ -127,6 +127,70 @@ TEST(ObjectMoves, ATableSeenAtItsNewPlaceFirstKeepsItsIdOnceTheOldIsSeenEmpty)
     EXPECT_THAT(kindsOf(map, id), ::testing::Contains(K::kMoved));
 }
 
+TEST(ObjectMoves, OneLookThroughItsPlaceLinksNothingButASecondDoes)
+{
+    const Camera camera = longView();
+    // Two cameras: one sees only the old place, one only the new.
+    const auto here  = camera.pose(-0.4, -1.5, std::numbers::pi / 2.0);
+    const auto there = camera.pose(3.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap  map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, here, { kHere }, { kHere }, stamp));
+    }
+    const int id = byLabel(map, "table")->id;
+    // One look sees past its place, as a far view can past a small object's top.
+    fuse(map, render(camera, here, {}, {}, 3.0));
+    for (const double stamp : { 4.0, 5.0 })
+    {
+        fuse(map, render(camera, there, { kThere }, { kThere }, stamp));
+    }
+    EXPECT_EQ(countActive(map), 2);
+    EXPECT_NEAR(std::as_const(map).find(id)->box_centre.x(), 0.6, 0.15);
+
+    fuse(map, render(camera, here, {}, {}, 6.0));
+    EXPECT_EQ(countActive(map), 1);
+    EXPECT_NEAR(std::as_const(map).find(id)->box_centre.x(), 2.6, 0.15);
+}
+
+TEST(ObjectMoves, OfTwoTablesGoneTheNearerTakesTheNewOne)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    const auto   right  = camera.pose(5.4, -1.5, std::numbers::pi / 2.0);
+    // Past support_merge_gap from the second table's box, which fusion would otherwise merge it into.
+    const Box beyond{ "table", { 4.2, 1.0, 0.0 }, { 5.0, 1.6, 0.75 } };
+    ObjectMap map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, pose, { kHere, kThere }, { kHere, kThere }, stamp));
+    }
+    const auto id_at = [&map](double x) {
+        const auto table = std::ranges::find_if(map.objects(), [x](const MappedObject& object) {
+            return std::abs(object.box_centre.x() - x) < 0.3;
+        });
+        return table == map.objects().end() ? 0 : table->id;
+    };
+    const int far_id  = id_at(0.6);
+    const int near_id = id_at(2.6);
+    ASSERT_NE(far_id, 0);
+    ASSERT_NE(near_id, 0);
+    // Both gone; then a table 2.0 m from the second's place and 4.0 m from the first's.
+    for (const double stamp : { 3.0, 4.0 })
+    {
+        fuse(map, render(camera, pose, {}, {}, stamp));
+    }
+    for (const double stamp : { 20.0, 21.0 })
+    {
+        fuse(map, render(camera, right, { beyond }, { beyond }, stamp));
+    }
+    const MappedObject* moved = std::as_const(map).find(near_id);
+    ASSERT_NE(moved, nullptr);
+    EXPECT_EQ(moved->state, ObjectState::kActive);
+    EXPECT_NEAR(moved->box_centre.x(), 4.6, 0.15);
+    EXPECT_NEAR(std::as_const(map).find(far_id)->box_centre.x(), 0.6, 0.15);  // Not linked.
+}
+
 TEST(ObjectMoves, ATableMovedWhileTheRobotWasAwayKeepsItsIdHoursLater)
 {
     const Camera camera = longView();

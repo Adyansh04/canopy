@@ -151,7 +151,7 @@ void WorldModelNode::integrateMasks(
     }
     else
     {
-        if (!wasStill(camera.robot, stamp))
+        if (!cameraStill(camera, masks.header.frame_id, stamp))
         {
             // Too loose in pose to place what it sees, it still shows what is gone and what is new.
             if (!wasSteady(camera.robot, stamp))

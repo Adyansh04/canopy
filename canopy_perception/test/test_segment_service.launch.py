@@ -63,6 +63,8 @@ def generate_test_description():
                 parameters=[
                     {
                         "segment_service": SERVICE,
+                        # Named explicitly: the type is loaded by name.
+                        "segment_service_type": "sam3_inference_msgs/srv/SegmentObjects",
                         "cameras": [f"main={CAMERA_TOPIC}"],
                         "max_image_age_s": 5.0,
                         "zmq_timeout_ms": 5000,

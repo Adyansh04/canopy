@@ -5,6 +5,8 @@
     server_address: tcp://127.0.0.1:5561
     # A SegmentObjects service to ask in place of the server; empty: the server.
     segment_service: ""
+    # Its type: any service with the fields of sam3_inference_msgs/srv/SegmentObjects.
+    segment_service_type: "sam3_inference_msgs/srv/SegmentObjects"
     # name=topic of each camera it may be asked about.
     cameras: ["main=color/image_raw"]
     # A frame older than this, s, is refused rather than segmented.

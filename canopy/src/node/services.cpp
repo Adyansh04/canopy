@@ -227,7 +227,7 @@ void WorldModelNode::onObjectHistory(
         std::set<int> ids;
         for (const auto& [object, score] : matches)
         {
-            if (score < search_.found_score || score < matches.front().score - 1e-6)
+            if (score < search_.found_score || score < matches.front().score - kScoreTie)
             {
                 break;
             }
@@ -293,7 +293,7 @@ void WorldModelNode::onGetApproachPose(
     double              nearest = std::numeric_limits<double>::infinity();
     for (const auto& [candidate, score] : matches)
     {
-        if (score < matches.front().score - 1e-6 || candidate->state != ObjectState::kActive)
+        if (score < matches.front().score - kScoreTie || candidate->state != ObjectState::kActive)
         {
             continue;
         }

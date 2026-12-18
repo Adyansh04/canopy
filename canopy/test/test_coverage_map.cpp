@@ -338,28 +338,42 @@ TEST(CoverageMap, ReplaysAPlannersWritesOnTheMapItCopied)
     EXPECT_EQ(journal.marks.size(), 3U);
 
     EXPECT_FALSE(coverage.unobservable(written_off));
-    ASSERT_TRUE(coverage.replay(journal));
+    coverage.replay(journal);
     EXPECT_TRUE(coverage.unobservable(written_off));
     EXPECT_EQ(coverage.statusGrid(), planners.statusGrid());
     // Two visits replayed, so the next is the third: counts are kept, not overwritten.
     EXPECT_EQ(coverage.countAttempt(visited), 3);
 }
 
-TEST(CoverageMap, RefusesAJournalFromBeforeTheGridMoved)
+TEST(CoverageMap, CarriesAJournalOntoAGridThatMoved)
 {
     const World world = twoRoomsAndACorridor();
     CoverageMap coverage;
     coverage.setMap(world.cells, world.geometry);
     CoverageMap planners = coverage;
     planners.startJournal();
-    planners.markUnobservable(world.geometry.index(world.geometry.toCell(1.0, 0.9)));
+    // Inside a cell, clear of its edges, where rounding could pick a neighbour.
+    planners.markUnobservable(world.geometry.index(world.geometry.toCell(1.01, 0.91)));
+    planners.setPlanned(std::vector<std::uint8_t>(world.geometry.cellCount(), 1));
+    const CoverageJournal journal    = planners.takeJournal();
+    CoverageJournal       marks_only = journal;
+    marks_only.planned.reset();
 
     // The grid grows a metre on every side, so every index now names another cell.
     cv::Mat grown(world.cells.rows + 40, world.cells.cols + 40, CV_8UC1, cv::Scalar(kUnknown));
     world.cells.copyTo(grown(cv::Rect(20, 20, world.cells.cols, world.cells.rows)));
-    coverage.setMap(grown, GridGeometry{ kResolution, -1.0, -1.0, grown.cols, grown.rows });
+    const GridGeometry wider{ kResolution, -1.0, -1.0, grown.cols, grown.rows };
+    coverage.setMap(grown, wider);
+    CoverageMap unplanned = coverage;
 
-    EXPECT_FALSE(coverage.replay(planners.takeJournal()));
+    coverage.replay(journal);
+    unplanned.replay(marks_only);
+    EXPECT_TRUE(coverage.unobservable(wider.index(wider.toCell(1.01, 0.91))));
+    EXPECT_EQ(
+        std::ranges::count_if(*coverage.layers()[2], [](std::uint8_t f) { return f != 0; }),
+        1);
+    // The planned cells were the old grid's: the next plan sets them.
+    EXPECT_EQ(coverage.statusGrid(), unplanned.statusGrid());
 }
 
 }  // namespace

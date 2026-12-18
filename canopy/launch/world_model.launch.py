@@ -24,7 +24,7 @@ settings.
 canopy is a lifecycle node: autostart:=true (the default) has it configure and activate itself, and
 container:=<name> loads it into that component container instead of a process of its own, so
 sources composed there hand it their messages without serialization; a multi-threaded container
-(component_container_mt) answers queries while canopy fuses.
+(component_container --executor-type multi-threaded) answers queries while canopy fuses.
 """
 
 from __future__ import annotations

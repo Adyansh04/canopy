@@ -237,9 +237,8 @@ void ObjectMap::absorbView(
 FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
 {
     ++version_;
-    // Counted, not read off events_: a full history drops one old event for each new one.
-    const std::uint64_t                recorded_before = recorded_;
-    const std::span<const Observation> observations    = batch.observations();
+    step_events_.clear();
+    const std::span<const Observation> observations = batch.observations();
     if (detections_.size() < observations.size())
     {
         detections_.resize(observations.size());
@@ -405,9 +404,7 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
     }
     relateSupports();
     noteChanges(now);
-    const auto fresh = static_cast<std::ptrdiff_t>(
-        std::min<std::uint64_t>(recorded_ - recorded_before, events_.size()));
-    fused.events.assign(events_.end() - fresh, events_.end());
+    fused.events = std::exchange(step_events_, {});
     std::ranges::sort(fused.changed_ids);
     fused.changed_ids.erase(
         std::unique(fused.changed_ids.begin(), fused.changed_ids.end()),

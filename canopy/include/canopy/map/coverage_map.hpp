@@ -138,6 +138,7 @@ struct CoverageJournal
     };
 
     std::uint64_t                            revision = 0;  ///< The grid the indices refer to.
+    GridGeometry                             geometry;      ///< That grid's geometry.
     std::vector<std::pair<Mark, int>>        marks;         ///< In the order they were made.
     std::optional<std::vector<std::uint8_t>> planned;       ///< The last setPlanned(), if any.
 };
@@ -331,25 +332,32 @@ public:
     /// Starts recording the planner's writes on this map, a copy the planner owns.
     void startJournal()
     {
-        journal_ = CoverageJournal{ .revision = revision_, .marks = {}, .planned = {} };
+        journal_ = CoverageJournal{ .revision = revision_,
+                                    .geometry = geometry_,
+                                    .marks    = {},
+                                    .planned  = {} };
     }
 
     /// @return What was recorded since startJournal(); recording stops.
     [[nodiscard]] CoverageJournal takeJournal()
     {
-        CoverageJournal journal =
-            journal_.value_or(CoverageJournal{ .revision = revision_, .marks = {}, .planned = {} });
+        CoverageJournal journal = journal_.value_or(CoverageJournal{ .revision = revision_,
+                                                                     .geometry = geometry_,
+                                                                     .marks    = {},
+                                                                     .planned  = {} });
         journal_.reset();
         return journal;
     }
 
     /**
      * @brief Makes the writes recorded on a copy of this map.
+     * @details Where this map's grid grew or shifted since the copy, each write goes to the cell
+     * it has moved to, and one off the new grid is dropped; the planned targets are then left
+     * as they were, for the next plan to set.
+     *
      * @param journal What the copy recorded.
-     * @return False, with nothing written, when this map's grid changed since the copy: its
-     *         indices then point at other cells.
      */
-    bool replay(const CoverageJournal& journal);
+    void replay(const CoverageJournal& journal);
 
     /// @return Counts the grid changes that move cell indices, so a journal knows its grid.
     [[nodiscard]] std::uint64_t revision() const { return revision_; }

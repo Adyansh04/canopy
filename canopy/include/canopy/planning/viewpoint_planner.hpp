@@ -16,6 +16,7 @@
  * from what the camera actually measured.
  */
 
+#include <Eigen/Geometry>
 #include <cstdint>
 #include <functional>
 #include <opencv2/core.hpp>
@@ -44,6 +45,27 @@ struct CameraModel
     double vertical_fov   = 1.01;  ///< rad.
     double yaw            = 0.0;   ///< Optical axis from the base's heading, rad, left positive.
 };
+
+/**
+ * @brief The mount a camera has, as the planner predicts with it.
+ *
+ * @param[in] base_from_camera The camera's optical frame in the robot's base frame, whose z is up
+ *                             from the floor.
+ * @param[in] intrinsics       The camera's pinhole intrinsics.
+ * @return Its height, the pitch and heading of its optical axis, and its field of view.
+ */
+[[nodiscard]] CameraModel
+cameraModelOf(const Eigen::Isometry3d& base_from_camera, const Intrinsics& intrinsics);
+
+/**
+ * @brief Whether two mounts give the same predicted views: within 5 cm of height and 5 degrees of
+ *        pitch and of heading.
+ *
+ * @param[in] a One mount.
+ * @param[in] b The other.
+ * @return True when a plan made for one holds for the other.
+ */
+[[nodiscard]] bool sameMount(const CameraModel& a, const CameraModel& b);
 
 struct PlannerParams
 {
@@ -243,8 +265,9 @@ public:
     /**
      * @brief Records how an issued viewpoint went.
      *
-     * Reached: every target it was meant to cover and still has not gets an attempt, and is
-     * written off after max_attempts. Not reached: the spot is avoided, after max_room_failures
+     * Reached: every target it was meant to cover and still has not gets an attempt, in the cell
+     * it lies in now that SLAM may have grown or shifted the grid, and is written off after
+     * max_attempts. Not reached: the spot is avoided, after max_room_failures
      * in a room never entered the whole room until nothing else is left, and then for good, and
      * after max_failures_in_a_row anywhere nothing is planned until the robot has moved.
      */
