@@ -11,7 +11,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from rosidl_runtime_py.utilities import get_service
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -37,6 +36,9 @@ def segment_service_type(name: str) -> Any:
     Raises:
         ValueError: If ``name`` is no service type built in this workspace.
     """
+    # Imported here: the model servers' tests load this module where ROS is not installed.
+    from rosidl_runtime_py.utilities import get_service
+
     try:
         return get_service(name)
     except (ValueError, ImportError, AttributeError) as error:
