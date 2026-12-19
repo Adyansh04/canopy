@@ -67,3 +67,31 @@ def test_count_covers_the_frame_in_flight_and_clear_empties_the_queue():
     assert q.count == 1
     q.done()
     assert q.count == 0
+
+
+def test_an_urgent_frame_goes_before_those_queued_and_after_other_urgent_ones():
+    q = queue(4)
+    q.push("a")
+    q.push("b", urgent=True)
+    q.push("c", urgent=True)
+    assert [q.take(0.0), q.take(0.0), q.take(0.0), q.take(0.0)] == ["b", "c", "a", None]
+
+
+def test_a_full_queue_drops_a_frame_nothing_waits_for_first():
+    q = queue(2)
+    q.push("a", urgent=True)
+    q.push("b")
+    assert q.push("c", urgent=True) is True
+    assert [q.take(0.0), q.take(0.0), q.take(0.0)] == ["a", "c", None]
+
+
+def test_an_urgent_frame_waiting_out_its_retry_does_not_hold_up_the_others():
+    q = queue()
+    q.push("a", urgent=True)
+    frame = q.take(0.0)
+    q.done()
+    q.push("b")
+    assert q.retry_once(frame, "a", 0.0, urgent=True) == "requeued"
+    assert q.take(1.0) == "b"
+    q.done()
+    assert q.take(6.0) == "a"

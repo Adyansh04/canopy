@@ -9,6 +9,11 @@
     # Mask rate. The camera runs at 10 Hz; the real detector well under 1.
     mock_rate_hz: 10.0
 
+    # Answer the world model's keyframes (still_request), at most mock_rate_hz of them, as the real
+    # detector does, rather than the camera's stream: what it is asked for then shows what the
+    # real one would cost.
+    still_frames: false
+
     # How far outside its box a pixel may sit and still count, m. Zero leaves a flat face almost
     # unmasked; well past a few millimetres it is a sloppy segmenter.
     mock_margin_m: 0.005
