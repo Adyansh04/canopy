@@ -363,6 +363,14 @@ colcon build --packages-select canopy_perception canopy --build-base build_asan 
   --install-base install_asan --cmake-args -DCANOPY_SANITIZE=address,undefined
 ```
 
+`bench/compare_bench.py` times two builds against each other, such as before and after a change. It
+runs them by turns and fails when a benchmark got more than 10 % slower. CI does this for every pull
+request and its base, on one machine:
+
+```bash
+python3 src/canopy/canopy/bench/compare_bench.py build_bench_before/canopy build_bench/canopy
+```
+
 The end-to-end run lives with a robot: grove-g1 explores its simulated flat and scores rooms,
 coverage and objects against ground truth.
 

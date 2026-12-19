@@ -8,7 +8,8 @@
 # -DCANOPY_SANITIZE=address,undefined (or thread) builds every canopy target, and what links it,
 # with those sanitizers; empty, the default, builds without.
 #
-# A missing tool warns and skips rather than failing configure.
+# A missing tool warns and skips its test rather than failing configure, unless
+# -DCANOPY_REQUIRE_LINTERS=ON, as in CI.
 
 set(CANOPY_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
 
@@ -17,8 +18,12 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
 endif()
 
-set(CANOPY_PYTHON_DIRS test launch scripts ${PROJECT_NAME})
+set(CANOPY_PYTHON_DIRS test launch scripts bench ${PROJECT_NAME})
 set(CANOPY_SANITIZE "" CACHE STRING "Sanitizers, as -fsanitize= takes them; empty for none")
+option(CANOPY_REQUIRE_LINTERS "Fail instead of skipping a lint test whose tool is missing" OFF)
+# What the clang_tidy tests run as clang-tidy: empty for clang-tidy itself, or a wrapper such as
+# CI's result cache, which skips a file whose preprocessed source and options are unchanged.
+set(CANOPY_CLANG_TIDY_BINARY "" CACHE STRING "clang-tidy, or a wrapper, for the clang_tidy tests")
 
 function(canopy_target_defaults target)
   target_include_directories(${target} PUBLIC
@@ -36,6 +41,14 @@ function(canopy_target_defaults target)
   endif()
 endfunction()
 
+# Leaves out the lint test `test` for `reason`, or fails where the linters are required.
+function(_canopy_skip_lint test reason)
+  if(CANOPY_REQUIRE_LINTERS)
+    message(FATAL_ERROR "${reason}; ${test} cannot run")
+  endif()
+  message(WARNING "${reason}; skipping ${test}")
+endfunction()
+
 function(_canopy_add_clang_format_test)
   file(GLOB_RECURSE _sources
     "${CMAKE_CURRENT_SOURCE_DIR}/include/*.hpp"
@@ -49,7 +62,7 @@ function(_canopy_add_clang_format_test)
   find_program(CLANG_FORMAT_EXECUTABLE clang-format)
   set(_config "${CANOPY_ROOT}/.clang-format")
   if(NOT CLANG_FORMAT_EXECUTABLE OR NOT EXISTS "${_config}")
-    message(WARNING "clang-format or ${_config} not found; skipping clang_format_check_${PROJECT_NAME}")
+    _canopy_skip_lint(clang_format_check_${PROJECT_NAME} "clang-format or ${_config} not found")
     return()
   endif()
 
@@ -68,7 +81,8 @@ function(_canopy_add_clang_tidy_test)
   find_program(RUN_CLANG_TIDY_EXECUTABLE NAMES run-clang-tidy run-clang-tidy-18 run-clang-tidy-14)
   set(_config "${CANOPY_ROOT}/.clang-tidy")
   if(NOT RUN_CLANG_TIDY_EXECUTABLE OR NOT EXISTS "${_config}" OR NOT CMAKE_EXPORT_COMPILE_COMMANDS)
-    message(WARNING "run-clang-tidy, ${_config} or compile commands missing; skipping clang_tidy_check_${PROJECT_NAME}")
+    _canopy_skip_lint(clang_tidy_check_${PROJECT_NAME}
+      "run-clang-tidy, ${_config} or compile commands missing")
     return()
   endif()
 
@@ -83,14 +97,20 @@ function(_canopy_add_clang_tidy_test)
     endif()
   endif()
 
-  # Labelled so `--ctest-args -LE clang_tidy` skips it for a fast local loop. CI runs it.
+  # Labelled so `--ctest-args -LE clang_tidy` skips it for a fast local loop. CI runs it. Only the
+  # package's own files: the compile database also lists gtest's and gmock's sources.
+  set(_binary)
+  if(CANOPY_CLANG_TIDY_BINARY)
+    set(_binary -clang-tidy-binary ${CANOPY_CLANG_TIDY_BINARY})
+  endif()
   add_test(
     NAME clang_tidy_check_${PROJECT_NAME}
-    COMMAND ${RUN_CLANG_TIDY_EXECUTABLE} -p ${CMAKE_BINARY_DIR} -quiet -j 4 ${_gcc_args}
+    COMMAND ${RUN_CLANG_TIDY_EXECUTABLE} -p ${CMAKE_BINARY_DIR} -quiet -j 4 ${_binary} ${_gcc_args}
+            "^${CMAKE_CURRENT_SOURCE_DIR}/"
   )
-  # Four jobs keep memory in bounds; a 4-core CI runner then needs over 15 min for the node's
-  # rclcpp-heavy sources.
-  set_tests_properties(clang_tidy_check_${PROJECT_NAME} PROPERTIES LABELS clang_tidy TIMEOUT 1800)
+  # Four jobs keep memory in bounds: canopy then takes over half an hour on a 4-core CI runner when
+  # nothing is cached, or a header most files include has changed.
+  set_tests_properties(clang_tidy_check_${PROJECT_NAME} PROPERTIES LABELS clang_tidy TIMEOUT 3600)
 endfunction()
 
 function(_canopy_add_ruff_test)
@@ -122,7 +142,7 @@ function(_canopy_add_ruff_test)
   find_program(RUFF_EXECUTABLE ruff)
   set(_config "${CANOPY_ROOT}/ruff.toml")
   if(NOT RUFF_EXECUTABLE OR NOT EXISTS "${_config}")
-    message(WARNING "ruff or ${_config} not found; skipping ruff_check_${PROJECT_NAME}")
+    _canopy_skip_lint(ruff_check_${PROJECT_NAME} "ruff or ${_config} not found")
     return()
   endif()
 
