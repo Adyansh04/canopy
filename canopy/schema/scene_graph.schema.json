@@ -71,6 +71,10 @@
           "existence": { "type": "number", "minimum": 0, "maximum": 1, "description": "Belief it is still there." },
           "observations": { "type": "integer", "minimum": 0 },
           "last_seen": { "type": "number" },
+          "held_by": {
+            "type": "string",
+            "description": "The robot that holds it: its box is where the hand is. Absent for an object that stands somewhere."
+          },
           "relations": {
             "type": "array",
             "items": {

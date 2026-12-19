@@ -131,8 +131,8 @@ private:
             const bool doubtful = object->existence.probability(context.now_s) < verify_below_;
             const bool unseen =
                 verify_unseen_s_ > 0.0 && context.now_s - object->last_seen >= verify_unseen_s_;
-            if (!context.world->shown(*object) || looked_at_.contains(object->id) ||
-                !(doubtful || unseen))
+            if (!context.world->shown(*object) || !object->held_by.empty() ||
+                looked_at_.contains(object->id) || !(doubtful || unseen))
             {
                 continue;
             }

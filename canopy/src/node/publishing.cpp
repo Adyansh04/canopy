@@ -83,6 +83,7 @@ WorldModelNode::toMessage(const WorldSnapshot& world, const MappedObject& object
     out.state        = static_cast<std::uint8_t>(object.state);
     out.existence    = static_cast<float>(object.existence.probability(now_s));
     out.robot        = robotOfSource(object.seen_by);
+    out.held_by      = object.held_by;
     for (std::size_t source = 0; source < source_names_.size() && source < 32; ++source)
     {
         if ((object.sources & (1U << source)) != 0U)
@@ -152,6 +153,7 @@ void WorldModelNode::publishState()
     {
         return;
     }
+    carryHeld();
     // Walls keep arriving from the LiDAR while the robot explores; rooms follow them.
     const int  seen = walls_.wallCells() + walls_.clearedCells();
     const bool walls_grew =

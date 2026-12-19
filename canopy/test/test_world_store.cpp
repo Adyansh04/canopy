@@ -174,6 +174,52 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     std::filesystem::remove_all(directory);
 }
 
+TEST(WorldStore, LoadsAHeldObjectAsStaleAndAPlacedOneAsExpected)
+{
+    SavedWorld world;
+    world.geometry        = { 0.05, 0.0, 0.0, 1, 1 };
+    world.cells           = { kFree };
+    world.plan            = { kFree };
+    world.quality         = { 0 };
+    world.surface_quality = { 0 };
+    world.flags           = { 0 };
+    world.structure_hits  = { 0 };
+    world.band_clear      = { 0 };
+    MappedObject held;
+    held.id             = 1;
+    held.votes          = { { "mug", 2.0F } };
+    held.voxels         = { 5, 9 };
+    held.observations   = 4;
+    held.last_seen      = 50.0;
+    held.held_by        = "robot";
+    MappedObject placed = held;
+    placed.id           = 2;
+    placed.held_by.clear();
+    placed.placed = true;
+    placed.words  = "red mug";
+    // An operator drew its box, which was saved where the hand was.
+    held.box_pinned = true;
+    world.objects   = { held, placed };
+
+    const std::string directory =
+        (std::filesystem::temp_directory_path() / "canopy_handling_store_test").string();
+    std::filesystem::remove_all(directory);
+    ASSERT_EQ(saveWorld(directory, world), "");
+    std::string error;
+    const auto  loaded = loadWorld(directory, error);
+    std::filesystem::remove_all(directory);
+    ASSERT_TRUE(loaded.has_value()) << error;
+    ASSERT_EQ(loaded->objects.size(), 2U);
+    // Nobody knows what the hand did since the save: looked at, and not where it stood.
+    EXPECT_TRUE(loaded->objects[0].held_by.empty());
+    EXPECT_EQ(loaded->objects[0].state, ObjectState::kStale);
+    EXPECT_TRUE(loaded->objects[0].existence.missedSinceDetected());
+    EXPECT_FALSE(loaded->objects[0].box_pinned);
+    EXPECT_TRUE(loaded->objects[1].placed);
+    EXPECT_EQ(loaded->objects[1].words, "red mug");
+    EXPECT_EQ(loaded->objects[1].state, ObjectState::kActive);
+}
+
 TEST(WorldStore, CarriesSavedStampsIntoTheLoadingClock)
 {
     const std::filesystem::path directory =

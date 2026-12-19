@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""What a robot reports it did to objects, told to a running canopy; no simulator.
+
+The node gets a room's map and a camera standing at a table (camera_scene.py), whose detector and
+whose robot's hand this test is. A mug that is picked leaves the map and goes with the hand, whose
+picture in the camera is neither a new object nor, as an arm, one at all. Put down elsewhere it is
+the same mug, and a thing canopy never knew joins the world where it is put down.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+import launch_testing
+import pytest
+import rclpy
+
+from canopy_msgs.msg import WorldObject
+from canopy_msgs.srv import FindObjects, GetApproachPose, LookNow, ReportHandling
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import camera_scene as scene  # noqa: E402
+
+WORLD_DIR = tempfile.mkdtemp(prefix="canopy_handling_")
+HAND, WRIST = "left_palm", "left_wrist"
+MUG_SIZE = (0.10, 0.10, 0.12)
+MUG = scene.on_table("mug", 2.4, 2.8, MUG_SIZE)
+AT_REST = (1.2, 2.2, 0.9)  # Beside the robot, out of the camera's view.
+
+
+@pytest.mark.launch_test
+def generate_test_description():
+    return scene.launch_canopy(**{"world_dir": WORLD_DIR, "self_frames": [WRIST]})
+
+
+class TestHandling(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        rclpy.init()
+        cls.stage = scene.Stage("canopy_handling_probe", [scene.TABLE, MUG], ["table", "mug"])
+        cls.move_hand(AT_REST)
+        node = cls.stage.node
+        cls.look = node.create_client(LookNow, "/canopy/look_now")
+        cls.report = node.create_client(ReportHandling, "/canopy/report_handling")
+        cls.find = node.create_client(FindObjects, "/canopy/find_objects")
+        cls.approach = node.create_client(GetApproachPose, "/canopy/get_approach_pose")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.stage.node.destroy_node()
+        rclpy.shutdown()
+
+    @classmethod
+    def move_hand(cls, at: tuple[float, float, float]) -> None:
+        cls.stage.body = {HAND: at, WRIST: (at[0] - 0.15, at[1], at[2])}
+        cls.stage.play(0.5)
+
+    def found(self, query: str) -> list[WorldObject]:
+        return list(self.stage.call(self.find, FindObjects.Request(query=query)).objects)
+
+    def kinds(self, object_id: str) -> list[str]:
+        return [event.kind for event in self.stage.events if event.id == object_id]
+
+    def test_1_what_a_hand_takes_leaves_the_map_and_goes_with_it(self) -> None:
+        self.assertTrue(self.stage.until(lambda: "mug" in [e.label for e in self.stage.events]))
+        (mug,) = self.found("mug")
+        type(self).mug_id = mug.id
+        self.stage.take_away(MUG)
+        self.move_hand((2.4, 2.8, 0.95))
+        # The task has a name of its own for it, and no id of canopy's.
+        answer = self.stage.call(
+            self.report,
+            ReportHandling.Request(
+                action="picked", hand_frame=HAND, object_id="mug_4", words="red mug"
+            ),
+        )
+        self.assertTrue(answer.success, answer.message)
+        self.assertEqual(answer.object_id, mug.id)
+        (held,) = self.found("mug")
+        self.assertEqual((held.id, held.held_by, held.label), (mug.id, "robot", "mug"))
+        self.assertEqual(held.support_id, "")
+        walk = self.stage.call(self.approach, GetApproachPose.Request(target="mug"))
+        self.assertFalse(walk.success)
+        self.assertIn("hand", walk.message)
+
+    def test_2_neither_the_hand_nor_the_arm_in_view_is_an_object(self) -> None:
+        self.move_hand((2.3, 3.0, 1.0))
+        in_hand = scene.Box("mug", (2.3, 3.0, 1.0), MUG_SIZE)
+        arm = scene.Box("toy robot", (2.1, 3.0, 1.0), (0.2, 0.08, 0.08))
+        self.stage.show(in_hand, arm)
+        answer = self.stage.call(self.look, LookNow.Request(also=["toy robot"]))
+        self.assertTrue(answer.success, answer.message)
+        self.assertEqual([thing.label for thing in answer.objects], ["table"])
+        self.assertEqual(len(self.found("mug")), 1)
+        self.assertEqual([t for t in self.found("toy robot") if t.label == "toy robot"], [])
+        self.stage.take_away(in_hand, arm)
+
+    def test_3_put_down_it_is_the_same_mug_at_its_new_place(self) -> None:
+        self.move_hand((2.6, 3.3, 0.95))
+        answer = self.stage.call(
+            self.report, ReportHandling.Request(action="placed", hand_frame=HAND)
+        )
+        self.assertTrue(answer.success, answer.message)
+        self.assertEqual(answer.object_id, self.mug_id)
+        (placed,) = self.found("mug")
+        self.assertEqual(placed.held_by, "")
+        self.assertAlmostEqual(placed.existence, 0.6, delta=0.05)
+        self.move_hand(AT_REST)
+        self.stage.show(scene.on_table("mug", 2.5, 3.2, MUG_SIZE))
+        answer = self.stage.call(self.look, LookNow.Request())
+        self.assertTrue(answer.success, answer.message)
+        (seen,) = self.found("mug")
+        self.assertEqual(seen.id, self.mug_id)
+        self.assertAlmostEqual(seen.pose.position.x, 2.5, delta=0.06)
+        self.assertGreater(seen.existence, 0.9)
+        (table,) = self.found("table")
+        self.assertEqual(seen.support_id, table.id)
+        self.assertEqual(self.kinds(self.mug_id), ["appeared", "picked", "placed"])
+        with open(os.path.join(WORLD_DIR, "scene_graph.json")) as stream:
+            mugs = [t for t in json.load(stream)["objects"] if t["label"] == "mug"]
+        self.assertEqual([thing["id"] for thing in mugs], [self.mug_id])
+        self.assertEqual(mugs[0]["relations"], [{"relation": "on", "object": table.id}])
+
+    def test_4_a_thing_canopy_never_knew_joins_the_world_where_it_is_put_down(self) -> None:
+        self.move_hand((2.4, 2.7, 0.95))
+        picked = self.stage.call(
+            self.report,
+            ReportHandling.Request(action="picked", hand_frame=HAND, words="tea tin"),
+        )
+        self.assertTrue(picked.success, picked.message)
+        self.stage.call(self.report, ReportHandling.Request(action="placed", hand_frame=HAND))
+        self.move_hand(AT_REST)
+        self.stage.show(scene.on_table("tea tin", 2.45, 2.75, (0.08, 0.08, 0.10)))
+        # Nobody names it to the look: canopy asks for what was put down and not seen since.
+        answer = self.stage.call(self.look, LookNow.Request())
+        self.assertIn(picked.object_id, [thing.id for thing in answer.objects])
+        (tin,) = self.found("tea tin")
+        self.assertEqual(tin.id, picked.object_id)
+        self.assertAlmostEqual(tin.pose.position.x, 2.45, delta=0.06)
+
+    def test_5_a_report_canopy_cannot_take_says_why(self) -> None:
+        refused = [
+            (ReportHandling.Request(action="placed", hand_frame=HAND), "holds nothing"),
+            (ReportHandling.Request(action="picked", hand_frame=HAND), "which object"),
+            (ReportHandling.Request(action="picked", hand_frame="tail", words="mug"), "tail"),
+            (ReportHandling.Request(action="dropped", hand_frame=HAND), "dropped"),
+        ]
+        for request, why in refused:
+            answer = self.stage.call(self.report, request)
+            self.assertFalse(answer.success)
+            self.assertIn(why, answer.message)
+
+    def test_6_of_two_the_words_fit_the_hand_has_the_nearer(self) -> None:
+        other = scene.on_table("cup", 2.8, 2.45, MUG_SIZE)
+        taken = scene.on_table("cup", 2.4, 2.45, MUG_SIZE)
+        # The farther one is known first, so that it is not the order canopy met them in.
+        for cup in (other, taken):
+            self.stage.show(cup)
+            self.stage.call(self.look, LookNow.Request(also=["cup"]))
+        cups = {
+            thing.pose.position.x: thing.id for thing in self.found("cup") if thing.label == "cup"
+        }
+        self.assertEqual(len(cups), 2, cups)
+        self.stage.take_away(taken)
+        self.move_hand((2.4, 2.45, 0.95))
+        answer = self.stage.call(
+            self.report, ReportHandling.Request(action="picked", hand_frame=HAND, words="cup")
+        )
+        self.assertTrue(answer.success, answer.message)
+        self.assertEqual(answer.object_id, cups[min(cups)])
+        type(self).cup_id = answer.object_id
+
+    def test_7_picked_by_its_id_alone_it_keeps_its_name(self) -> None:
+        put_down = ReportHandling.Request(action="placed", hand_frame=HAND)
+        self.stage.call(self.report, put_down)
+        answer = self.stage.call(
+            self.report,
+            ReportHandling.Request(action="picked", hand_frame=HAND, object_id=self.cup_id),
+        )
+        self.assertEqual(answer.object_id, self.cup_id)
+        self.stage.call(self.report, put_down)
+        self.move_hand(AT_REST)
+        self.stage.show(scene.on_table("cup", 2.4, 2.45, MUG_SIZE))
+        self.stage.requests.clear()
+        self.stage.call(self.look, LookNow.Request())
+        asked = {word for request in self.stage.requests for word in request.also}
+        self.assertNotIn(self.cup_id, asked)
+        (cup,) = [thing for thing in self.found("cup") if thing.id == self.cup_id]
+        self.assertEqual((cup.label, cup.held_by), ("cup", ""))
+
+
+@launch_testing.post_shutdown_test()
+class TestShutdown(unittest.TestCase):
+    def test_canopy_exits_cleanly(self, proc_info) -> None:
+        launch_testing.asserts.assertExitCodes(
+            proc_info, allowable_exit_codes=[0, -2, -15], process="world_model"
+        )

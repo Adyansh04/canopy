@@ -9,6 +9,7 @@
 #include <Eigen/Geometry>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -73,6 +74,15 @@ struct LiftParams
 [[nodiscard]] std::optional<Observation> liftMask(
     const MaskInput& mask, const FrameInput& frame, const LiftParams& params,
     ObservationBatch& batch);
+
+/**
+ * @brief Whether any of @p places lies within the box around @p points, or within @p margin_m of it.
+ * @details For a robot's own arm, which a detector takes for whatever it is asked for: the box
+ * around such a detection holds a wrist or a palm.
+ */
+[[nodiscard]] bool holdsAny(
+    std::span<const Eigen::Vector3f> points, std::span<const Eigen::Vector3f> places,
+    float margin_m);
 
 }  // namespace canopy
 

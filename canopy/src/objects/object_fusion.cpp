@@ -19,8 +19,16 @@ namespace canopy
 
 using detail::thinned;
 
-double
-ObjectMap::overlap(const std::vector<std::uint64_t>& from, const std::vector<std::uint64_t>& into)
+namespace
+{
+
+/// The index of no object: a detection that joined none.
+constexpr std::size_t kNoObject = std::numeric_limits<std::size_t>::max();
+
+}  // namespace
+
+double ObjectMap::overlap(
+    const std::vector<std::uint64_t>& from, const std::vector<std::uint64_t>& into, double enough)
 {
     if (from.empty() || into.empty())
     {
@@ -28,7 +36,8 @@ ObjectMap::overlap(const std::vector<std::uint64_t>& from, const std::vector<std
     }
     // A sample is plenty to measure a fraction, and keeps big furniture cheap.
     const std::vector<std::uint64_t> sample = thinned(from, 600);
-    int                              near   = 0;
+    const auto                       count  = static_cast<double>(sample.size());
+    std::size_t                      near   = sample.size();  // Counting on those to come.
     for (const std::uint64_t key : sample)
     {
         // Its own voxel first: most samples of a match are in it.
@@ -46,9 +55,12 @@ ObjectMap::overlap(const std::vector<std::uint64_t>& from, const std::vector<std
                 }
             }
         }
-        near += static_cast<int>(found);
+        if (!found && static_cast<double>(--near) / count < enough)
+        {
+            return 0.0;
+        }
     }
-    return static_cast<double>(near) / static_cast<double>(sample.size());
+    return static_cast<double>(near) / count;
 }
 
 double ObjectMap::proximity(const Detection& detection, const MappedObject& object) const
@@ -169,6 +181,11 @@ void ObjectMap::absorb(
             ++object.embedding_count;
         }
     }
+    if (std::exchange(object.placed, false))
+    {
+        object.voxels.clear();  // Where a hand let go was a guess; this is where it stands.
+        object.words.clear();
+    }
     std::vector<std::uint64_t> merged;
     merged.reserve(object.voxels.size() + detection.voxels.size());
     std::set_union(
@@ -234,6 +251,130 @@ void ObjectMap::absorbView(
     }
 }
 
+std::vector<std::size_t>
+ObjectMap::match(std::span<const Observation> observations, const std::vector<bool>& usable) const
+{
+    struct Pair
+    {
+        double      score;
+        bool        strong;
+        std::size_t observation;
+        std::size_t object;
+    };
+    std::vector<Pair> pairs;
+    for (std::size_t m = 0; m < observations.size(); ++m)
+    {
+        if (!usable[m])
+        {
+            continue;
+        }
+        const Detection&   detection = detections_[m];
+        const Observation& seen      = observations[m];
+        const std::string  label(seen.label);
+        for (std::size_t o = 0; o < objects_.size(); ++o)
+        {
+            const MappedObject& object = objects_[o];
+            if (object.state == ObjectState::kRemoved)
+            {
+                continue;
+            }
+            const double reach = params_.match_radius + (0.5 * object.box_size.maxCoeff());
+            if ((object.centroid - detection.centroid).head<2>().norm() > reach)
+            {
+                continue;
+            }
+            const double label_share = detail::labelShare(object, label);
+            const double cosine      = similarity(seen.embedding, object.embedding);
+            // Without a shared label only a close embedding makes them one kind of thing:
+            // overlap alone would put a book on a shelf into the shelf whose mask took it in.
+            const bool kin = label_share > 0.0 || cosine >= params_.kin_similarity;
+            if (object.placed)
+            {
+                // Expected about where the hand let go, so what is of its kind there and no object
+                // whose place is known is it.
+                const double off = (detection.centroid.head<2>() - object.box_centre).norm();
+                if (kin && off <= params_.placed_reach_m)
+                {
+                    pairs.push_back({ -off, false, m, o });
+                }
+                continue;
+            }
+            const double shared = overlap(detection.voxels, object.voxels);
+            const double geometric =
+                std::max(shared, label_share > 0.0 ? proximity(detection, object) : 0.0);
+            const double semantic = std::max(
+                label_share,
+                std::clamp((cosine - params_.embedding_floor) / params_.embedding_span, 0.0, 1.0));
+            const double score =
+                (params_.geometry_weight * geometric) + (params_.semantic_weight * semantic);
+            // Overlap alone decides only between comparable sizes: a mug's few voxels all sit
+            // within a voxel of the table top it stands on.
+            const bool strong =
+                shared >= params_.strong_overlap &&
+                static_cast<double>(detection.voxels.size()) >=
+                    params_.strong_share * static_cast<double>(object.voxels.size());
+            if ((kin && score >= params_.min_match && geometric >= params_.min_geometric) || strong)
+            {
+                pairs.push_back({ score + (strong ? 1.0 : 0.0), strong, m, o });
+            }
+        }
+    }
+    std::ranges::sort(pairs, std::ranges::greater{}, &Pair::score);
+    std::vector<bool>        object_taken(objects_.size(), false);
+    std::vector<std::size_t> object_of(observations.size(), kNoObject);
+    for (const Pair& pair : pairs)
+    {
+        if (object_of[pair.observation] == kNoObject && !object_taken[pair.object])
+        {
+            object_of[pair.observation] = pair.object;
+            object_taken[pair.object]   = true;
+        }
+    }
+    // Small neighbours lie within the voxel of slack overlap() allows, so the best scores can give
+    // them each other's masks. Where overlap tells them apart no better, distance does.
+    const auto pair_of = [&](std::size_t m, std::size_t o) {
+        return std::ranges::find_if(pairs, [&](const Pair& pair) {
+            return pair.observation == m && pair.object == o;
+        });
+    };
+    const auto off = [&](std::size_t m, std::size_t o) {
+        return (objects_[o].centroid - detections_[m].centroid).squaredNorm();
+    };
+    const auto crossed = [&](std::size_t m, std::size_t n) {
+        // A swap has to gain more than rounding can, m^2, or swapping might never end.
+        constexpr double  kGain = 1e-9;
+        const std::size_t a     = object_of[m];
+        const std::size_t b     = object_of[n];
+        if (a == kNoObject || b == kNoObject || observations[m].label != observations[n].label ||
+            off(m, b) + off(n, a) + kGain >= off(m, a) + off(n, b))
+        {
+            return false;
+        }
+        const auto mb = pair_of(m, b);
+        const auto na = pair_of(n, a);
+        return mb != pairs.end() && na != pairs.end() &&
+               static_cast<int>(mb->strong) + static_cast<int>(na->strong) >=
+                   static_cast<int>(pair_of(m, a)->strong) +
+                       static_cast<int>(pair_of(n, b)->strong);
+    };
+    for (bool swapped = true; swapped;)
+    {
+        swapped = false;
+        for (std::size_t m = 0; m < observations.size(); ++m)
+        {
+            for (std::size_t n = m + 1; n < observations.size(); ++n)
+            {
+                if (crossed(m, n))
+                {
+                    std::swap(object_of[m], object_of[n]);
+                    swapped = true;
+                }
+            }
+        }
+    }
+    return object_of;
+}
+
 FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
 {
     ++version_;
@@ -249,93 +390,46 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
     {
         usable[m] = voxelise(observations[m], detections_[m]);
     }
-    struct Pair
-    {
-        double      score;
-        std::size_t observation;
-        std::size_t object;
-    };
-    std::vector<Pair> pairs;
+    FusionOutcome fused;
+    fused.outcomes.resize(observations.size());
+    // What a hand holds, or held when a late frame was taken, is no new object and none on the map.
     for (std::size_t m = 0; m < observations.size(); ++m)
     {
         if (!usable[m])
         {
             continue;
         }
-        const Detection&   detection = detections_[m];
-        const Observation& seen      = observations[m];
-        for (std::size_t o = 0; o < objects_.size(); ++o)
+        if (HeldObject* held = heldIn(detections_[m], observations[m]))
         {
-            const MappedObject& object = objects_[o];
-            if (object.state == ObjectState::kRemoved)
-            {
-                continue;
-            }
-            const double reach = params_.match_radius + (0.5 * object.box_size.maxCoeff());
-            if ((object.centroid - detection.centroid).head<2>().norm() > reach)
-            {
-                continue;
-            }
-            const double shared = overlap(detection.voxels, object.voxels);
-            float        total  = 0.0F;
-            for (const auto& [label, weight] : object.votes)
-            {
-                total += weight;
-            }
-            const auto   vote        = object.votes.find(std::string(seen.label));
-            const double label_share = vote == object.votes.end() || total <= 0.0F ?
-                                           0.0 :
-                                           static_cast<double>(vote->second) / total;
-            const double geometric =
-                std::max(shared, label_share > 0.0 ? proximity(detection, object) : 0.0);
-            const double cosine   = similarity(seen.embedding, object.embedding);
-            const double semantic = std::max(
-                label_share,
-                std::clamp((cosine - params_.embedding_floor) / params_.embedding_span, 0.0, 1.0));
-            const double score =
-                (params_.geometry_weight * geometric) + (params_.semantic_weight * semantic);
-            // Overlap alone decides only between comparable sizes: a mug's few voxels all sit
-            // within a voxel of the table top it stands on.
-            const bool strong =
-                shared >= params_.strong_overlap &&
-                static_cast<double>(detection.voxels.size()) >=
-                    params_.strong_share * static_cast<double>(object.voxels.size());
-            // Without a shared label only a close embedding makes them one kind of thing:
-            // overlap alone would put a book on a shelf into the shelf whose mask took it in.
-            const bool kin = label_share > 0.0 || cosine >= params_.kin_similarity;
-            if ((kin && score >= params_.min_match && geometric >= params_.min_geometric) || strong)
-            {
-                pairs.push_back({ score + (strong ? 1.0 : 0.0), m, o });
-            }
+            held->object.last_seen = std::max(held->object.last_seen, observations[m].stamp);
+            usable[m]              = false;
+        }
+        else if (beforePlacing(detections_[m], observations[m]))
+        {
+            usable[m] = false;
         }
     }
-    std::ranges::sort(pairs, [](const Pair& a, const Pair& b) { return a.score > b.score; });
-    FusionOutcome fused;
-    fused.outcomes.resize(observations.size());
-    std::vector<bool> object_taken(objects_.size(), false);
-    std::vector<bool> taken(observations.size(), false);
-    for (const Pair& pair : pairs)
+    const std::vector<std::size_t> object_of = match(observations, usable);
+    for (std::size_t m = 0; m < observations.size(); ++m)
     {
-        if (taken[pair.observation] || object_taken[pair.object])
+        if (object_of[m] == kNoObject)
         {
             continue;
         }
-        taken[pair.observation]     = true;
-        object_taken[pair.object]   = true;
-        MappedObject&       object  = objects_[pair.object];
-        ObservationOutcome& outcome = fused.outcomes[pair.observation];
+        MappedObject&       object  = objects_[object_of[m]];
+        ObservationOutcome& outcome = fused.outcomes[m];
         outcome.object              = object.id;
         // A frame taken while moving is too loose in pose to reshape what is confirmed.
-        if (observations[pair.observation].motion == FrameMotion::kMoving && confirmed(object))
+        if (observations[m].motion == FrameMotion::kMoving && confirmed(object))
         {
             continue;
         }
-        absorb(object, detections_[pair.observation], observations[pair.observation]);
-        absorbView(object, observations[pair.observation], outcome);
+        absorb(object, detections_[m], observations[m]);
+        absorbView(object, observations[m], outcome);
     }
     for (std::size_t m = 0; m < observations.size(); ++m)
     {
-        if (taken[m] || !usable[m] || observations[m].score < params_.min_score)
+        if (object_of[m] != kNoObject || !usable[m] || observations[m].score < params_.min_score)
         {
             continue;
         }
@@ -354,6 +448,7 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
             fused.changed_ids.push_back(outcome.object);
         }
     }
+    noteNeighbours(observations, fused);
     // A camera's frame looks for what is gone, sparing what the same source saw in it.
     for (const SourceView& view : batch.views())
     {

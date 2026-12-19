@@ -18,6 +18,10 @@ namespace canopy
 namespace
 {
 
+/// How likely a view past the spot where a hand let go misses the object, which came to rest beside
+/// it: as likely as not, so that it takes more than one such view to call it gone.
+constexpr double kMissedBeside = 0.5;
+
 /// The nearest depth among the pixels within @p radius of (u, v), once every one that has depth
 /// sees farther than @p beyond_m, as a pose that far off would have; nullopt at the first that
 /// does not. Infinity where no pixel there has depth.
@@ -71,9 +75,10 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
         {
             continue;
         }
-        // What the view detected is there: it can only lose the voxels the view sees past.
+        // What the view detected is there: it can only lose the voxels the view sees past. Where a
+        // hand put something down is a guess, for a still view that would find it beside to judge.
         const bool detected = std::ranges::find(matched, object.id) != matched.end();
-        if (detected && !can_clear)
+        if ((detected || object.placed) && !can_clear)
         {
             continue;
         }
@@ -146,7 +151,12 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
             if (evidence >= needed &&
                 view.stamp - object.existence.lastAbsent() >= params_.view_absence_gap_s)
             {
-                object.existence.observe(view.stamp, false, reliabilityOf(view.source));
+                SensorReliability reliability = reliabilityOf(view.source);
+                if (object.placed)
+                {
+                    reliability.p_miss = std::max(reliability.p_miss, kMissedBeside);
+                }
+                object.existence.observe(view.stamp, false, reliability);
                 object.touched_by = view.source;
                 settle(object, view.stamp);
                 if (object.state != ObjectState::kRemoved)
@@ -226,7 +236,7 @@ void ObjectMap::clearScan(const ScanView& scan)
     for (MappedObject& object : objects_)
     {
         const double away = (object.centroid - origin).norm();
-        if (object.state == ObjectState::kRemoved || !confirmed(object) ||
+        if (object.state == ObjectState::kRemoved || !confirmed(object) || object.placed ||
             away > params_.miss_range ||
             scan.stamp - object.existence.lastAbsent() < params_.scan_absence_gap_s)
         {

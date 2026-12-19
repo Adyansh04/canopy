@@ -111,9 +111,85 @@ void ObjectMap::mergeInto(MappedObject& keep, MappedObject& drop) const
     refreshShape(keep);
 }
 
+void ObjectMap::noteNeighbours(std::span<const Observation> observations, const FusionOutcome& fused)
+{
+    // A few frames settle it either way, however many said the other.
+    constexpr int kMostFrames = 3;
+    // A mask over this share of an object is over all of it: within the voxel of slack overlap()
+    // allows, one over a small neighbour reaches two thirds.
+    constexpr double kCovered = 0.8;
+    const auto       covers   = [&](std::size_t mask, const std::vector<std::uint64_t>& voxels) {
+        return overlap(voxels, detections_[mask].voxels, kCovered) >= kCovered;
+    };
+    const auto mask_of = [&](int id) {
+        return static_cast<std::size_t>(std::distance(
+            fused.outcomes.begin(),
+            std::ranges::find(fused.outcomes, id, &ObservationOutcome::object)));
+    };
+    // One mask over all of another that has none of its own: what looked like two is one.
+    for (auto& [pair, frames] : apart_)
+    {
+        const std::size_t   first  = mask_of(pair.first);
+        const std::size_t   second = mask_of(pair.second);
+        const bool          one = (first == observations.size()) != (second == observations.size());
+        const MappedObject* hidden =
+            one ?
+                std::as_const(*this).find(first == observations.size() ? pair.first : pair.second) :
+                nullptr;
+        if (frames > 0 && hidden != nullptr && covers(std::min(first, second), hidden->voxels))
+        {
+            --frames;
+        }
+    }
+    for (std::size_t m = 0; m < observations.size(); ++m)
+    {
+        for (std::size_t n = m + 1; n < observations.size(); ++n)
+        {
+            const int a = fused.outcomes[m].object;
+            const int b = fused.outcomes[n].object;
+            if (a == 0 || b == 0 || a == b || observations[m].source != observations[n].source ||
+                observations[m].stamp != observations[n].stamp ||
+                observations[m].label != observations[n].label)
+            {
+                continue;
+            }
+            const std::pair pair{ std::min(a, b), std::max(a, b) };
+            if (const auto known = apart_.find(pair);
+                known != apart_.end() && known->second == kMostFrames)
+            {
+                continue;
+            }
+            // Only what stands this close could merge.
+            const MappedObject* one   = std::as_const(*this).find(a);
+            const MappedObject* other = std::as_const(*this).find(b);
+            if (one != nullptr && other != nullptr &&
+                detail::footprintsMeet(one->box(), other->box(), params_.merge_gap) &&
+                !covers(m, detections_[n].voxels) && !covers(n, detections_[m].voxels))
+            {
+                int& frames = apart_[pair];
+                frames      = std::min(frames + 1, kMostFrames);
+            }
+        }
+    }
+}
+
+bool ObjectMap::seenApart(const MappedObject& a, const MappedObject& b) const
+{
+    // A table's two ends either side of a chair are two masks of one table.
+    if (isSupport(a.label()))
+    {
+        return false;
+    }
+    const auto found = apart_.find({ std::min(a.id, b.id), std::max(a.id, b.id) });
+    return found != apart_.end() && found->second > 0;
+}
+
 int ObjectMap::mergeDuplicates()
 {
     ++version_;
+    std::erase_if(apart_, [this](const auto& entry) {
+        return !knows(entry.first.first) || !knows(entry.first.second);
+    });
     int merged = 0;
     for (std::size_t i = 0; i < objects_.size(); ++i)
     {
@@ -129,6 +205,10 @@ int ObjectMap::mergeDuplicates()
             }
             const bool same = a.label() == b.label();
             if (!same && !(similarity(a.embedding, b.embedding) >= params_.kin_similarity))
+            {
+                continue;
+            }
+            if (same && seenApart(a, b))
             {
                 continue;
             }

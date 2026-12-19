@@ -72,14 +72,16 @@ std::shared_ptr<const WorldSnapshot> SnapshotBuilder::build(const WorldLayers& l
     else
     {
         const std::vector<MappedObject>& objects = layers.objects->objects();
-        next->objects.reserve(objects.size());
-        for (const MappedObject& object : objects)
-        {
+        const std::vector<HeldObject>&   held    = layers.objects->held();
+        next->objects.reserve(objects.size() + held.size());
+        const auto share = [&](const MappedObject& object) {
             const std::shared_ptr<const MappedObject>* copy = lastCopy(object.id);
             next->objects.push_back(
                 copy != nullptr && **copy == object ? *copy :
                                                       std::make_shared<const MappedObject>(object));
-        }
+        };
+        std::ranges::for_each(objects, share);
+        std::ranges::for_each(held, share, &HeldObject::object);
         next->events =
             last_ && *last_->events == layers.objects->events() ?
                 last_->events :

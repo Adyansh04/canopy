@@ -30,6 +30,7 @@
 #include <canopy_msgs/srv/look_now.hpp>
 #include <canopy_msgs/srv/next_viewpoint.hpp>
 #include <canopy_msgs/srv/object_history.hpp>
+#include <canopy_msgs/srv/report_handling.hpp>
 #include <canopy_msgs/srv/report_viewpoint.hpp>
 #include <canopy_msgs/srv/set_pace.hpp>
 #include <chrono>
@@ -183,6 +184,9 @@ private:
     void               saveIfDirty();
     [[nodiscard]] bool active() const;
 
+    /// Where frames of a robot's body are in the map, by name.
+    using BodyPoints = std::map<std::string, Eigen::Vector3d, std::less<>>;
+
     /// A frame given to the detector, kept with its depth and poses until its masks come back.
     struct Keyframe
     {
@@ -192,6 +196,7 @@ private:
         /// The depth frame's pose in the map.
         Eigen::Isometry3d                map_from_camera = Eigen::Isometry3d::Identity();
         std::optional<Eigen::Isometry3d> map_from_base;  ///< The base's, for the self filter.
+        BodyPoints                       body;  ///< The robot's own frames and its full hands.
     };
 
     /// A camera_masks source as it runs: its depth, camera info, colour and instance-mask topics,
@@ -301,6 +306,19 @@ private:
     void onLookNow(
         const std::shared_ptr<rmw_request_id_t>&             header,
         const canopy_msgs::srv::LookNow::Request::SharedPtr& request);
+    /// Takes what a robot did to an object: picked it up, put it down or lost it.
+    void onReportHandling(
+        const canopy_msgs::srv::ReportHandling::Request::SharedPtr&  request,
+        const canopy_msgs::srv::ReportHandling::Response::SharedPtr& response);
+    /// The object a pick names: by its id, else the best match of its words within reach of the
+    /// hand at @p at; 0 for none.
+    [[nodiscard]] int pickedObject(
+        const canopy_msgs::srv::ReportHandling::Request& request, const Eigen::Vector3d& at) const;
+    /// Where robot @p robot's own frames, and the hands that hold something, are at @p stamp.
+    [[nodiscard]] BodyPoints
+    bodyAt(std::size_t robot, const builtin_interfaces::msg::Time& stamp) const;
+    /// Moves what the robots hold to where their hands are now.
+    void carryHeld();
     /// Holds a robot's pace for a while, over the one canopy picks.
     void onSetPace(
         const canopy_msgs::srv::SetPace::Request::SharedPtr&  request,
@@ -373,8 +391,11 @@ private:
     void finishLook(const ActiveLook& look);
     /// Answers every look still waiting that there will be none, because of @p why.
     void abandonLooks(const std::string& why);
-    /// What a detector of @p camera looks for besides its own list.
+    /// What a detector of @p camera looks for besides its own list: the words that found something
+    /// before, those of the looks under way, and what was put down and not seen since.
     [[nodiscard]] std::vector<std::string> wordsFor(const CameraFeed& camera) const;
+    /// Keeps the words of @p camera's looks that the detections @p masks answered.
+    void rememberWords(const CameraFeed& camera, const canopy_msgs::msg::InstanceMaskArray& masks);
     /// Notes that the world is no longer as it was saved: an object, a room or what it is called.
     void markChanged()
     {
@@ -691,9 +712,12 @@ private:
         rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odometry_sub;
         PaceKeeper                                               pace;
         std::optional<Pace>                                      noted_pace;  // Last logged.
+        /// TF frames of its arms and hands: a detection around one is the robot itself.
+        std::vector<std::string> self_frames;
     };
     std::vector<RobotFeed>      robots_;  // At least one; the first answers requests naming none.
     std::vector<std::string>    robot_names_;  // The robots parameter; empty for a single robot.
+    std::vector<std::string>    self_frames_;  // The single robot's.
     double                      claim_timeout_s_ = 120.0;
     std::unique_ptr<RoomClaims> claims_;  // Rooms the robots work in; with several robots only.
     Crops                       crops_;
@@ -775,6 +799,7 @@ private:
     rclcpp::Service<canopy_msgs::srv::ObjectHistory>::SharedPtr   history_srv_;
     rclcpp::Service<canopy_msgs::srv::LookNow>::SharedPtr         look_now_srv_;
     rclcpp::Service<canopy_msgs::srv::SetPace>::SharedPtr         set_pace_srv_;
+    rclcpp::Service<canopy_msgs::srv::ReportHandling>::SharedPtr  report_handling_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            save_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            reload_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            clean_up_srv_;

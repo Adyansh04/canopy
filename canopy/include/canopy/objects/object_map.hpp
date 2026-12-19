@@ -20,6 +20,7 @@
 
 #include <Eigen/Geometry>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <map>
@@ -113,6 +114,13 @@ struct ObjectMapParams
     /// kin found elsewhere may be it, moved; a stale belief takes it for gone after fewer.
     int relink_misses = 2;
     int max_events    = 2000;  ///< History kept; the oldest go first.
+    /// What is seen this near a hand that holds an object is that object, if its label or
+    /// embedding agrees, m; half as near, whatever it is taken for.
+    double held_reach_m = 0.30;
+    /// An object put down is looked for this far around where the hand let go, m.
+    double placed_reach_m = 0.5;
+    /// The belief in an object where a robot put it down, until a camera has seen it there.
+    double placed_belief = 0.6;
 
     /// The robot's own body in its base frame: points inside are dropped, so a camera that sees a
     /// leg or an arm maps nothing there. Empty (the default) keeps every point.
@@ -158,6 +166,8 @@ struct ObjectEvent
         kSeenAgain,  ///< Found again after it went missing.
         kRemoved,    ///< Not found again and again, or cleaned up, as `detail` says.
         kMerged,     ///< Found to be part of `other`, which keeps its history from here.
+        kPicked,     ///< Taken by a robot, `detail`, which holds it from here.
+        kPlaced,     ///< Put down here by a robot, `detail`.
     };
 
     double          stamp = 0.0;  ///< s.
@@ -167,14 +177,14 @@ struct ObjectEvent
     Eigen::Vector2d at    = Eigen::Vector2d::Zero();  ///< Its footprint's centre then, map frame.
     int             other = 0;
     std::string     detail;
-    /// Where it was before, for kMoved: its footprint's centre then, map frame.
+    /// Where it was before, for kMoved and kPlaced: its footprint's centre then, map frame.
     std::optional<Eigen::Vector2d> from;
     SourceId source = kNoSource;  ///< Whose observation made it happen; none for time.
 
     friend bool operator==(const ObjectEvent&, const ObjectEvent&) = default;
 };
 
-/// "appeared", "moved", "missing", "seen_again", "removed", "merged".
+/// "appeared", "moved", "missing", "seen_again", "removed", "merged", "picked", "placed".
 [[nodiscard]] std::string_view kindName(ObjectEvent::Kind kind);
 
 /// The kind a name names, for loading.
@@ -196,13 +206,26 @@ inline constexpr std::size_t kMaxSightingStamps = 16;
 /// Adds @p stamp_s to @p counted, keeping the newest kMaxSightingStamps in order.
 void recordSighting(std::vector<double>& counted, double stamp_s);
 
+/// An object's embedding. Two are equal when their bytes are: each snapshot compares those of all
+/// objects, which number by number is most of its time.
+struct Embedding : std::vector<float>
+{
+    using std::vector<float>::vector;
+
+    friend bool operator==(const Embedding& a, const Embedding& b)
+    {
+        return a.size() == b.size() &&
+               (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+    }
+};
+
 struct MappedObject
 {
     int                          id = 0;
     std::map<std::string, float> votes;
     std::string                  name;  ///< From the describer; empty until described.
     std::string                  caption;
-    std::vector<float>           embedding;  ///< Running mean, re-normalised.
+    Embedding                    embedding;  ///< Running mean, re-normalised.
     int                          embedding_count = 0;
 
     std::vector<std::uint64_t> voxels;                                ///< Sorted voxel keys.
@@ -248,6 +271,14 @@ struct MappedObject
     /// Why the clean-up removed it, for a person to judge; empty for anything else.
     std::string removed_by;
 
+    /// The robot that holds it; empty for one that stands somewhere.
+    std::string held_by;
+    /// A robot put it down here and no camera has seen it since: where it is and its shape are the
+    /// hand's word, until the next sighting gives both.
+    bool placed = false;
+    /// What the task that picked it calls it, for a detector to look for until it is seen again.
+    std::string words;
+
     /// Whether an operator has said anything about it; such an object keeps its id in a merge.
     [[nodiscard]] bool touchedByOperator() const
     {
@@ -265,6 +296,30 @@ struct MappedObject
     [[nodiscard]] Footprint box() const { return { box_centre, box_size, box_yaw }; }
 
     friend bool operator==(const MappedObject&, const MappedObject&) = default;
+};
+
+/// A robot taking hold of an object.
+struct Grasp
+{
+    int             id = 0;  ///< The object; 0 for one the map does not know.
+    std::string     words;   ///< What the task calls it, a label a detector may give it too.
+    std::string     hand;    ///< The TF frame of the hand.
+    std::string     robot;   ///< Who holds it.
+    Eigen::Vector3d at    = Eigen::Vector3d::Zero();  ///< The hand, map frame.
+    double          stamp = 0.0;                      ///< s.
+};
+
+/// An object in a robot's hand: off the map, so nothing plans to it, merges with it or misses it
+/// from where it stood.
+struct HeldObject
+{
+    MappedObject    object;  ///< As it stood, its box where the hand is.
+    std::string     hand;    ///< The TF frame of the hand.
+    Eigen::Vector3d at       = Eigen::Vector3d::Zero();  ///< The hand, map frame.
+    Eigen::Vector2d from     = Eigen::Vector2d::Zero();  ///< Where it was picked, map frame.
+    double          picked_s = 0.0;                      ///< When, s.
+    /// Where the hand was when the frame being fused was taken, which can be seconds ago.
+    Eigen::Vector3d in_frame = Eigen::Vector3d::Zero();
 };
 
 /// What happened to one observation of a batch.
@@ -389,6 +444,39 @@ public:
     /// Recomputes which object rests on which.
     void relateSupports();
 
+    /**
+     * @brief Takes an object off the map into a robot's hand.
+     * @details One the map does not know joins it under the grasp's words. What the hand held
+     * before is lost there.
+     * @return The object's id.
+     */
+    int pickUp(const Grasp& grasp);
+
+    /// Moves what @p hand holds to where the hand is, @p at in the map frame.
+    void carry(std::string_view hand, const Eigen::Vector3d& at);
+
+    /// Says where @p hand was when the next batch's frame was taken, so that what it held then is
+    /// recognised in that frame; the object stays where carry() put it.
+    void setHandInFrame(std::string_view hand, const Eigen::Vector3d& at);
+
+    /**
+     * @brief Puts what @p hand holds down under it, on the highest top there or the floor.
+     * @details It keeps its id, and its next sighting within placed_reach_m gives its exact place
+     * and shape.
+     * @return Its id; 0 when the hand holds nothing.
+     */
+    int putDown(std::string_view hand, double stamp);
+
+    /// As putDown(), for an object nobody knows the whereabouts of: it stays where the hand was,
+    /// stale, and is found again as any moved object is.
+    int lose(std::string_view hand, double stamp);
+
+    /// What the robots hold.
+    [[nodiscard]] const std::vector<HeldObject>& held() const { return held_; }
+
+    /// Whether @p id is an object on the map or in a hand.
+    [[nodiscard]] bool knows(int id) const;
+
     /// Removes what exploring left that is not an object, never anything an operator worked on:
     /// marked removed with the reason, so a person can bring it back. Returns "id label (why)".
     std::vector<std::string> cleanUp(const CleanupParams& params);
@@ -407,6 +495,12 @@ public:
 
     /// What happened to confirmed objects, oldest first: at most max_events.
     [[nodiscard]] const std::deque<ObjectEvent>& events() const { return events_; }
+
+    /// What has happened since the last call or fusion step, for changes made between steps.
+    [[nodiscard]] std::vector<ObjectEvent> takeStepEvents()
+    {
+        return std::exchange(step_events_, {});
+    }
 
     /// Notes in the history what changed since the last note, at @p stamp: after a clean-up or
     /// an operator's edit. integrate() notes its own changes at the frame's stamp.
@@ -458,9 +552,15 @@ private:
 
     /// Fills @p detection from @p observation; false when too few voxels remain.
     bool voxelise(const Observation& observation, Detection& detection) const;
-    [[nodiscard]] static double
-    overlap(const std::vector<std::uint64_t>& from, const std::vector<std::uint64_t>& into);
+    /// Share of @p from's voxels with one of @p into's at most a voxel away; 0 once it is certain
+    /// to stay below @p enough.
+    [[nodiscard]] static double overlap(
+        const std::vector<std::uint64_t>& from, const std::vector<std::uint64_t>& into,
+        double enough = 0.0);
     [[nodiscard]] double proximity(const Detection& detection, const MappedObject& object) const;
+    /// The object each observation joins, by index, each object once; the largest index for none.
+    [[nodiscard]] std::vector<std::size_t>
+    match(std::span<const Observation> observations, const std::vector<bool>& usable) const;
     /// Takes in what every source measures: where it is, what it is called, when it was seen.
     void absorb(MappedObject& object, const Detection& detection, const Observation& observation);
     /// Takes in what only an image shows: whether this view is the object's best.
@@ -481,6 +581,20 @@ private:
     /// Whether @p object is taken for gone from its place: relink_misses looks through it since it
     /// was last detected, or a belief stale or removed.
     [[nodiscard]] bool takenForGone(const MappedObject& object) const;
+    /// The object in a hand that @p detection shows, or nullptr: at the hand, or, in a frame from
+    /// before it was picked, where it stood.
+    [[nodiscard]] HeldObject* heldIn(const Detection& detection, const Observation& observation);
+    /// Whether @p detection shows an object a robot has since put down near there, still in its
+    /// hand: the frame is from before that.
+    [[nodiscard]] bool
+    beforePlacing(const Detection& detection, const Observation& observation) const;
+    /// Takes what @p hand holds out of it and stands it under the hand; nullopt for an empty hand.
+    std::optional<MappedObject> release(std::string_view hand, Eigen::Vector2d& from);
+    /// Notes, from one step's detections, which objects of one label a frame showed side by side,
+    /// and which of those one mask covers.
+    void noteNeighbours(std::span<const Observation> observations, const FusionOutcome& fused);
+    /// Whether the frames so far say @p a and @p b, of one label, are two objects.
+    [[nodiscard]] bool seenApart(const MappedObject& a, const MappedObject& b) const;
     void               mergeInto(MappedObject& keep, MappedObject& drop) const;
 
     /// What the history last said of an object.
@@ -496,18 +610,21 @@ private:
     /// missing within relink_s of its appearing, the nearest; 0 if none.
     [[nodiscard]] int missingKin(const MappedObject& object) const;
 
-    ObjectMapParams                params_;
-    std::vector<MappedObject>      objects_;
-    std::vector<std::string>       dropped_;
-    std::map<int, Noted>           noted_;
-    std::deque<ObjectEvent>        events_;
-    std::vector<ObjectEvent>       step_events_;  // Recorded by this step, all of them.
-    std::uint64_t                  version_ = 0;
-    int                            next_id_ = 1;
-    std::vector<int>               missed_;  // Not found by this step, and not yet removed.
-    std::optional<double>          last_housekeeping_;    // When merging and pruning last ran, s.
-    std::vector<SensorReliability> reliabilities_;        // By SourceId.
-    std::function<int(const Eigen::Vector2d&)> room_of_;  // Room label at a point; 0 outside.
+    ObjectMapParams           params_;
+    std::vector<MappedObject> objects_;
+    std::vector<HeldObject>   held_;
+    std::vector<std::string>  dropped_;
+    /// By the two ids, the lower first: above 0 while frames show two objects there, not one.
+    std::map<std::pair<int, int>, int> apart_;
+    std::map<int, Noted>               noted_;
+    std::deque<ObjectEvent>            events_;
+    std::vector<ObjectEvent>           step_events_;  // Recorded by this step, all of them.
+    std::uint64_t                      version_ = 0;
+    int                                next_id_ = 1;
+    std::vector<int>                   missed_;  // Not found by this step, and not yet removed.
+    std::optional<double>              last_housekeeping_;  // When merging and pruning last ran, s.
+    std::vector<SensorReliability>     reliabilities_;      // By SourceId.
+    std::function<int(const Eigen::Vector2d&)> room_of_;    // Room label at a point; 0 outside.
     std::vector<Detection> detections_;    // Per observation, reused between batches.
     std::vector<float>     scan_nearest_;  // Per direction bin, reused between scans, m.
     double                 frame_yaw_ = 0.0;

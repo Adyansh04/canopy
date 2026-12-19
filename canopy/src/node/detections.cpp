@@ -24,6 +24,9 @@ using detail::seconds;
 namespace
 {
 
+/// How far outside a detection's box a frame of the robot's body still makes it the robot's, m.
+constexpr float kOwnBodyMargin = 0.03F;
+
 /// @p area of an rgb8 or bgr8 image as BGR, or empty for any other encoding.
 cv::Mat bgrArea(const sensor_msgs::msg::Image& image, cv::Rect area)
 {
@@ -92,7 +95,8 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
               .color           = color,
               .depth           = depth,
               .map_from_camera = *pose,
-              .map_from_base   = mapFrom(robots_[camera.robot].base_frame, color->header.stamp) });
+              .map_from_base   = mapFrom(robots_[camera.robot].base_frame, color->header.stamp),
+              .body            = bodyAt(camera.robot, color->header.stamp) });
         while (camera.keyframes.size() > keyframe_max_)
         {
             camera.keyframes.pop_front();
@@ -154,6 +158,7 @@ void WorldModelNode::integrateMasks(
     std::optional<Eigen::Isometry3d>        pose;
     std::optional<Eigen::Isometry3d>        base;
     FrameMotion                             motion = FrameMotion::kStill;
+    BodyPoints                              body;
     // A keyframe's masks use the depth and poses kept with it, however late they come back.
     const auto keyframe = std::ranges::find_if(camera.keyframes, [stamp](const Keyframe& kept) {
         return std::abs(kept.stamp_s - stamp) < 1e-4;
@@ -165,6 +170,7 @@ void WorldModelNode::integrateMasks(
         color = keyframe->color;
         pose  = keyframe->map_from_camera;
         base  = keyframe->map_from_base;
+        body  = std::move(keyframe->body);
         camera.keyframes.erase(keyframe);
     }
     else
@@ -193,6 +199,7 @@ void WorldModelNode::integrateMasks(
         }
         pose  = mapFrom(depth->header.frame_id, depth->header.stamp);
         base  = mapFrom(robots_[camera.robot].base_frame, masks.header.stamp);
+        body  = bodyAt(camera.robot, masks.header.stamp);
         color = camera.color_history.at(stamp);
     }
     const auto view = depthView(*depth);
@@ -202,6 +209,19 @@ void WorldModelNode::integrateMasks(
         return;
     }
     ++mask_tally_.used;
+    rememberWords(camera, masks);
+    for (const auto& [frame_name, at] : body)
+    {
+        objects_.setHandInFrame(frame_name, at);
+    }
+    std::vector<Eigen::Vector3f> own;
+    for (const std::string& name : robots_[camera.robot].self_frames)
+    {
+        if (const auto at = body.find(name); at != body.end())
+        {
+            own.emplace_back(at->second.cast<float>());
+        }
+    }
 
     std::vector<MaskInput> inputs;
     inputs.reserve(masks.instances.size());
@@ -237,7 +257,8 @@ void WorldModelNode::integrateMasks(
     for (std::size_t slot = 0; slot < inputs.size(); ++slot)
     {
         std::optional<Observation> observation = liftMask(inputs[slot], frame, lift, batch_);
-        if (!observation)
+        // Around its own arm or hand, it is the robot, whatever a detector takes it for.
+        if (!observation || holdsAny(observation->points, own, kOwnBodyMargin))
         {
             continue;
         }

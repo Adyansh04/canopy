@@ -14,6 +14,7 @@
 #include <canopy_msgs/srv/get_approach_pose.hpp>
 #include <canopy_msgs/srv/look_now.hpp>
 #include <canopy_msgs/srv/next_viewpoint.hpp>
+#include <canopy_msgs/srv/report_handling.hpp>
 #include <canopy_msgs/srv/report_viewpoint.hpp>
 #include <canopy_msgs/srv/set_pace.hpp>
 #include <chrono>
@@ -111,6 +112,40 @@ class LookNow : public ServiceNode<canopy_msgs::srv::LookNow>
 {
 public:
     LookNow(const std::string& name, const BT::NodeConfig& config, std::optional<RosHandle> ros);
+    static BT::PortsList providedPorts();
+
+private:
+    std::string    fill(Request& request) override;
+    BT::NodeStatus judge(const Response& response) override;
+};
+
+/**
+ * @class ReportPicked
+ * @brief Tells canopy that a hand has taken an object, which is off the map from then on.
+ * @details The object goes by its id in the world, or by words: the best match within reach of the
+ * hand, or a new object under them.
+ */
+class ReportPicked : public ServiceNode<canopy_msgs::srv::ReportHandling>
+{
+public:
+    ReportPicked(const std::string& name, const BT::NodeConfig& config, std::optional<RosHandle> ros);
+    static BT::PortsList providedPorts();
+
+private:
+    std::string    fill(Request& request) override;
+    BT::NodeStatus judge(const Response& response) override;
+};
+
+/**
+ * @class ReportPlaced
+ * @brief Tells canopy that a hand has put down what it held, or lost it.
+ * @details The object stands under the hand from then on, under the id it had. Fails when canopy
+ * was not told that the hand holds anything.
+ */
+class ReportPlaced : public ServiceNode<canopy_msgs::srv::ReportHandling>
+{
+public:
+    ReportPlaced(const std::string& name, const BT::NodeConfig& config, std::optional<RosHandle> ros);
     static BT::PortsList providedPorts();
 
 private:
@@ -219,7 +254,7 @@ private:
  * @brief Registers every canopy node with @p factory, on @p ros or, when it is empty, on the node
  *        each tree leaves under its root blackboard's `node`.
  * @details Registers NextViewpoint, ReportViewpoint, FindObjects, GetApproachPose, LookNow,
- * WithPace, SaveWorld, CleanUpWorld and LookAround.
+ * ReportPicked, ReportPlaced, WithPace, SaveWorld, CleanUpWorld and LookAround.
  */
 void registerNodes(BT::BehaviorTreeFactory& factory, const std::optional<RosHandle>& ros = {});
 

@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -37,6 +38,24 @@ std::vector<T> thinned(const std::vector<T>& values, std::size_t limit)
         out.push_back(values[i]);
     }
     return out;
+}
+
+/// Share of what @p object is called that @p label has: of the votes, or all or nothing once an
+/// operator said what it is, whatever detectors took it for before.
+inline double labelShare(const MappedObject& object, const std::string& label)
+{
+    if (!object.operator_label.empty())
+    {
+        return label == object.operator_label || label == object.words ? 1.0 : 0.0;
+    }
+    float total = 0.0F;
+    for (const auto& [name, weight] : object.votes)
+    {
+        total += weight;
+    }
+    const auto vote = object.votes.find(label);
+    return vote == object.votes.end() || total <= 0.0F ? 0.0 :
+                                                         static_cast<double>(vote->second) / total;
 }
 
 /// Whether @p point lies within a footprint grown by @p grow on every side, m.

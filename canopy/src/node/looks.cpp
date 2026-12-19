@@ -132,21 +132,43 @@ void WorldModelNode::noteLooked(
 std::vector<std::string> WorldModelNode::wordsFor(const CameraFeed& camera) const
 {
     std::vector<std::string> words(words_.begin(), words_.end());
+    const auto               add = [&words](const std::string& word) {
+        if (!word.empty() && std::ranges::find(words, word) == words.end())
+        {
+            words.push_back(word);
+        }
+    };
     for (const ActiveLook& look : looks_)
     {
-        if (!look.look.through(camera.place))
+        if (look.look.through(camera.place))
         {
-            continue;
+            std::ranges::for_each(look.also, add);
         }
-        for (const std::string& word : look.also)
+    }
+    for (const MappedObject& object : objects_.objects())
+    {
+        if (object.placed)
         {
-            if (std::ranges::find(words, word) == words.end())
-            {
-                words.push_back(word);
-            }
+            add(object.words);
         }
     }
     return words;
+}
+
+void WorldModelNode::rememberWords(
+    const CameraFeed& camera, const canopy_msgs::msg::InstanceMaskArray& masks)
+{
+    for (const std::string& word : wordsFor(camera))
+    {
+        const bool found = std::ranges::any_of(masks.instances, [&](const auto& instance) {
+            return instance.label == nameOf(word);
+        });
+        if (found && std::ranges::find(words_, word) == words_.end())
+        {
+            words_.push_front(word);
+            words_.resize(std::min(words_.size(), kMaxWords));
+        }
+    }
 }
 
 void WorldModelNode::onLookNow(
@@ -227,21 +249,6 @@ void WorldModelNode::stepLooks()
 
 void WorldModelNode::finishLook(const ActiveLook& look)
 {
-    // What it was asked to look for, and found, is looked for from now on.
-    for (const std::string& word : look.also)
-    {
-        const bool found = std::ranges::any_of(look.seen, [&](int id) {
-            const MappedObject* object = std::as_const(objects_).find(id);
-            return object != nullptr && object->votes.contains(nameOf(word));
-        });
-        if (found)
-        {
-            std::erase(words_, word);
-            words_.push_front(word);
-            words_.resize(std::min(words_.size(), kMaxWords));
-        }
-    }
-
     const auto  response = std::make_shared<canopy_msgs::srv::LookNow::Response>();
     const auto  blind    = look.look.waitingFor();
     std::string unseen;

@@ -335,6 +335,90 @@ BT::NodeStatus LookNow::judge(const Response& response)
     return response.success ? BT::NodeStatus::SUCCESS : fail(response.message);
 }
 
+ReportPicked::ReportPicked(
+    const std::string& name, const BT::NodeConfig& config, std::optional<RosHandle> ros)
+  : ServiceNode(name, config, std::move(ros))
+{}
+
+BT::PortsList ReportPicked::providedPorts()
+{
+    return basicPorts(
+        "/canopy/report_handling",
+        {
+            BT::InputPort<std::string>("hand_frame", "The hand's TF frame, such as left_palm."),
+            BT::InputPort<std::string>("object_id", "", "Its id in the world, such as O12."),
+            BT::InputPort<std::string>(
+                "words",
+                "",
+                "What it is, such as toy robot, for when the world has no such id."),
+            BT::InputPort<std::string>(
+                "robot",
+                "",
+                "The robot when canopy serves several; empty with one."),
+            BT::OutputPort<std::string>("world_id", "Its id in the world."),
+        });
+}
+
+std::string ReportPicked::fill(Request& request)
+{
+    request.action     = Request::PICKED;
+    request.hand_frame = getInput<std::string>("hand_frame").value_or("");
+    request.object_id  = getInput<std::string>("object_id").value_or("");
+    request.words      = getInput<std::string>("words").value_or("");
+    request.robot      = getInput<std::string>("robot").value_or("");
+    if (request.hand_frame.empty())
+    {
+        return "needs a hand_frame";
+    }
+    return request.object_id.empty() && request.words.empty() ? "needs an object_id or words" :
+                                                                std::string();
+}
+
+BT::NodeStatus ReportPicked::judge(const Response& response)
+{
+    setOutput("message", response.message);
+    setOutput("world_id", response.object_id);
+    return response.success ? BT::NodeStatus::SUCCESS : fail(response.message);
+}
+
+ReportPlaced::ReportPlaced(
+    const std::string& name, const BT::NodeConfig& config, std::optional<RosHandle> ros)
+  : ServiceNode(name, config, std::move(ros))
+{}
+
+BT::PortsList ReportPlaced::providedPorts()
+{
+    return basicPorts(
+        "/canopy/report_handling",
+        {
+            BT::InputPort<std::string>("hand_frame", "The hand's TF frame, such as left_palm."),
+            BT::InputPort<bool>(
+                "lost",
+                false,
+                "The hand no longer holds it and nobody knows where it went."),
+            BT::InputPort<std::string>(
+                "robot",
+                "",
+                "The robot when canopy serves several; empty with one."),
+            BT::OutputPort<std::string>("world_id", "Its id in the world."),
+        });
+}
+
+std::string ReportPlaced::fill(Request& request)
+{
+    request.action     = getInput<bool>("lost").value_or(false) ? Request::LOST : Request::PLACED;
+    request.hand_frame = getInput<std::string>("hand_frame").value_or("");
+    request.robot      = getInput<std::string>("robot").value_or("");
+    return request.hand_frame.empty() ? "needs a hand_frame" : std::string();
+}
+
+BT::NodeStatus ReportPlaced::judge(const Response& response)
+{
+    setOutput("message", response.message);
+    setOutput("world_id", response.object_id);
+    return response.success ? BT::NodeStatus::SUCCESS : fail(response.message);
+}
+
 WorldTrigger::WorldTrigger(
     const std::string& name, const BT::NodeConfig& config, std::optional<RosHandle> ros)
   : ServiceNode(name, config, std::move(ros))

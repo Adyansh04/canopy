@@ -35,6 +35,10 @@ float32 existence
 # The robot that saw it last; empty with a single robot.
 string robot
 
+# Who holds it, a robot's id or "robot" with a single one: it stands nowhere, and its pose is the
+# hand's. Empty for an object that stands somewhere.
+string held_by
+
 # The configured sources that have observed it since the world was loaded.
 string[] sources
 
