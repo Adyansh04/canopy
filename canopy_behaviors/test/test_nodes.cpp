@@ -446,6 +446,45 @@ TEST_F(CanopyNodes, LookNowLooksThroughEveryCameraAndSavesUnlessToldOtherwise)
     EXPECT_EQ(tree.rootBlackboard()->get<std::string>("message"), "the robot kept moving");
 }
 
+TEST_F(CanopyNodes, ReportsOfAPickAndAPlaceNameTheHandAndTheObject)
+{
+    using Handling = canopy_msgs::srv::ReportHandling;
+    Stubs                          stubs;
+    std::mutex                     mutex;
+    std::vector<Handling::Request> asked;  // Guarded by mutex.
+    const auto                     report = stubs.server->create_service<Handling>(
+        "/canopy/report_handling",
+        [&](const std::shared_ptr<Handling::Request>&  request,
+            const std::shared_ptr<Handling::Response>& response) {
+            const std::lock_guard<std::mutex> lock(mutex);
+            asked.push_back(*request);
+            response->success   = request->action != Handling::Request::LOST;
+            response->object_id = response->success ? "O12" : "";
+            response->message   = response->success ? "" : "holds nothing";
+        });
+    stubs.start();
+    auto tree = stubs.factory().createTreeFromText(treeOf(R"(
+        <Sequence>
+          <ReportPicked hand_frame="left_palm" object_id="mug_4" words="red mug" world_id="{picked}"/>
+          <ReportPlaced hand_frame="left_palm" world_id="{placed}"/>
+          <Inverter><ReportPlaced hand_frame="left_palm" lost="true"/></Inverter>
+          <Inverter><ReportPicked hand_frame="left_palm"/></Inverter>
+          <Inverter><ReportPlaced hand_frame=""/></Inverter>
+        </Sequence>)"));
+
+    EXPECT_EQ(run(tree), BT::NodeStatus::SUCCESS);
+    EXPECT_EQ(tree.rootBlackboard()->get<std::string>("picked"), "O12");
+    EXPECT_EQ(tree.rootBlackboard()->get<std::string>("placed"), "O12");
+    const std::lock_guard<std::mutex> lock(mutex);
+    ASSERT_EQ(asked.size(), 3U);  // The last two say too little to be sent.
+    EXPECT_EQ(asked[0].action, Handling::Request::PICKED);
+    EXPECT_EQ(asked[0].hand_frame, "left_palm");
+    EXPECT_EQ(asked[0].object_id, "mug_4");
+    EXPECT_EQ(asked[0].words, "red mug");
+    EXPECT_EQ(asked[1].action, Handling::Request::PLACED);
+    EXPECT_EQ(asked[2].action, Handling::Request::LOST);
+}
+
 /// A set_pace stub that keeps what it was asked.
 struct PaceStub
 {

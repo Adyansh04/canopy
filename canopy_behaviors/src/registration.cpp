@@ -15,6 +15,8 @@ void registerNodes(BT::BehaviorTreeFactory& factory, const std::optional<RosHand
     factory.registerNodeType<FindObjects>("FindObjects", ros);
     factory.registerNodeType<GetApproachPose>("GetApproachPose", ros);
     factory.registerNodeType<LookNow>("LookNow", ros);
+    factory.registerNodeType<ReportPicked>("ReportPicked", ros);
+    factory.registerNodeType<ReportPlaced>("ReportPlaced", ros);
     factory.registerNodeType<WithPace>("WithPace", ros);
     factory.registerNodeType<WorldTrigger>("SaveWorld", WorldTrigger::portsFor("/canopy/save"), ros);
     factory.registerNodeType<WorldTrigger>(
