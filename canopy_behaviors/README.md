@@ -28,7 +28,8 @@ it succeeded, 1 when it failed, 2 when stopped and 3 when the tree could not be 
 
 Every service node calls its service without blocking the tick, waits up to `timeout_s` (default
 30 s) for the server, its answer and any retries, and sets `message` to the answer's text or to why
-there was none. `service_name` overrides the default service.
+there was none. `server_timeout_s` waits less for a server that is not there, for a tree that goes
+on without it. `service_name` overrides the default service.
 
 | Node | Service or action | Ports |
 |---|---|---|
@@ -36,6 +37,8 @@ there was none. `service_name` overrides the default service.
 | `ReportViewpoint` | `/canopy/report_viewpoint` | In: `viewpoint_id`, `reached`. |
 | `FindObjects` | `/canopy/find_objects` | In: `query`, `room`, `relation`, `relation_object_id`. Out: `object_id` (the best match), `object_ids`. Fails when nothing matches. |
 | `GetApproachPose` | `/canopy/get_approach_pose` | In: `target` (an object or a room), `room`, `standoff` (m; 0 for canopy's). Out: `pose`, `target_id`. |
+| `LookNow` | `/canopy/look_now` | In: `robot`, `cameras` (`head;chest`; empty for all), `also` (words to look for besides the detector's list), `save` (true). Out: `object_ids` (what it saw), `appeared`, `moved`, `gone`. Has canopy look at what is in view now and update the world from it, a few seconds with the robot standing still: at a table, or after putting something down. Fails when no look came about. |
+| `WithPace` | `/canopy/set_pace` | Decorator. In: `pace` (`explore` or `routine`), `robot`, `hold_s` (30 s). Holds how often canopy looks while its child runs, and lets canopy pick again when the child ends or is halted, or `hold_s` after the tree dies. The child runs whether canopy is there or not. |
 | `SaveWorld` | `/canopy/save` | Fails when canopy cannot save. |
 | `CleanUpWorld` | `/canopy/clean_up` | Fails when canopy reports a failure. |
 | `LookAround` | Nav2's `spin` action | In: `headings`, `dwell_s` (2 s), `turn_allowance_s` (15 s), `action_name` (`spin`). Starts facing the first heading, as walking to `NextViewpoint`'s `goal` leaves the robot, turns by the difference to each next one and dwells at each. A turn Nav2 does not finish is logged and the look goes on; a halt cancels the turn under way, one sent but not yet answered included. |

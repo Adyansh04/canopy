@@ -59,6 +59,14 @@ public:
                                         .origin = pose->translation().cast<float>() } });
     }
 
+    void skip(double horizon) override
+    {
+        if (pending_ != nullptr && seconds(pending_->header.stamp) <= horizon)
+        {
+            pending_ = nullptr;
+        }
+    }
+
 private:
     std::string                                                    topic_;
     SourceConfig                                                   config_;

@@ -124,6 +124,7 @@ void WorldModelNode::onNextViewpoint(
         refuse(Response::STATUS_REFUSED, std::format("no strategy '{}'; known: {}", asked, known));
         return;
     }
+    robots_[*asker].pace.exploring(now().seconds());
     ExplorationStrategy& strategy = *found->second;
     const StrategyNeeds  needs    = strategy.needs();
     if (needs.target && request->target.empty())
@@ -288,7 +289,9 @@ void WorldModelNode::finishPlan(const std::shared_ptr<rmw_request_id_t>& header,
         case PlanStatus::kDone:
             response.status = Response::STATUS_DONE;
             RCLCPP_INFO(get_logger(), "%s done: %s", outcome.pass.c_str(), plan.reason.c_str());
-            dirty_ = true;
+            robots_[outcome.asker].pace.finished();
+            explored_ = true;
+            markChanged();
             heading_to_.reset();
             reply();
             return;
@@ -392,8 +395,12 @@ void WorldModelNode::finishPlan(const std::shared_ptr<rmw_request_id_t>& header,
     observation_timing_.since_viewpoint.reset();
     state_timing_.since_viewpoint.reset();
     predicted_on_ = geometry_;
-    visits_.push_back(
-        { viewpoint.x, viewpoint.y, viewpoint.id, outcome.second_look.has_value(), std::nullopt });
+    visits_.push_back({ .x       = viewpoint.x,
+                        .y       = viewpoint.y,
+                        .id      = viewpoint.id,
+                        .glance  = outcome.second_look.has_value(),
+                        .reached = std::nullopt,
+                        .robot   = outcome.asker });
     reply();
 }
 
@@ -524,13 +531,14 @@ void WorldModelNode::onReportViewpoint(
     if (visit != visits_.end())
     {
         visit->reached = request->reached;
+        robots_[visit->robot].pace.exploring(now().seconds());
     }
     // The last heading's frame, after its dwell: a settled, unblurred look at the room.
     if (describe_ && request->reached)
     {
         storeRoomView();
     }
-    dirty_ = true;
+    markChanged();
 }
 
 }  // namespace canopy

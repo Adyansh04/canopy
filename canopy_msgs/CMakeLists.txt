@@ -11,6 +11,7 @@ find_package(std_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/DescribeRequest.msg"
   "msg/Description.msg"
+  "msg/DetectRequest.msg"
   "msg/Doorway.msg"
   "msg/InstanceMask.msg"
   "msg/InstanceMaskArray.msg"
@@ -23,10 +24,12 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/WorldObjectArray.msg"
   "srv/FindObjects.srv"
   "srv/GetApproachPose.srv"
+  "srv/LookNow.srv"
   "srv/NextViewpoint.srv"
   "srv/ObjectHistory.srv"
   "srv/ReportViewpoint.srv"
   "srv/Segment.srv"
+  "srv/SetPace.srv"
   DEPENDENCIES builtin_interfaces geometry_msgs sensor_msgs std_msgs
 )
 

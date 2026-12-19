@@ -72,9 +72,11 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
             ++views_moving_;
             continue;
         }
-        const auto view   = mapFrom(color->header.frame_id, color->header.stamp);
-        const bool forced = camera.force_keyframe && atSecondLook(stamp);
-        if (!view || !isKeyframe(camera.recent_views, *view, stamp, keyframe_rule_, forced))
+        const auto          view   = mapFrom(color->header.frame_id, color->header.stamp);
+        const KeyframeRule& rule   = keyframeRuleOf(camera);
+        const bool          second = camera.force_keyframe && atSecondLook(stamp);
+        const bool          asked  = lookWants(camera, stamp);
+        if (!view || !camera.given.due(*view, stamp, rule, second || asked))
         {
             continue;
         }
@@ -96,14 +98,29 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
             camera.keyframes.pop_front();
             ++mask_tally_.dropped;
         }
-        camera.force_keyframe = camera.force_keyframe && !forced;
-        camera.recent_views.push_back({ .pose = *view, .stamp_s = stamp });
-        if (camera.recent_views.size() > 16)
+        camera.force_keyframe = camera.force_keyframe && !second;
+        camera.given.take(*view, stamp, rule);
+        for (ActiveLook& look : looks_)
         {
-            camera.recent_views.erase(camera.recent_views.begin());
+            if (look.look.wants(camera.place, stamp))
+            {
+                look.look.sent(camera.place, stamp);
+            }
         }
         ++keyframes_taken_;
-        camera.still_pub->publish(*color);
+        ++keyframes_published_;
+        if (camera.still_pub->get_subscription_count() > 0)
+        {
+            camera.still_pub->publish(*color);
+        }
+        if (camera.request_pub->get_subscription_count() > 0)
+        {
+            auto detect    = std::make_unique<canopy_msgs::msg::DetectRequest>();
+            detect->image  = *color;
+            detect->also   = wordsFor(camera);
+            detect->urgent = asked;
+            camera.request_pub->publish(std::move(detect));
+        }
     }
 }
 
@@ -141,7 +158,8 @@ void WorldModelNode::integrateMasks(
     const auto keyframe = std::ranges::find_if(camera.keyframes, [stamp](const Keyframe& kept) {
         return std::abs(kept.stamp_s - stamp) < 1e-4;
     });
-    if (keyframe != camera.keyframes.end())
+    const bool streamed = keyframe == camera.keyframes.end();
+    if (!streamed)
     {
         depth = keyframe->depth;
         color = keyframe->color;
@@ -160,6 +178,12 @@ void WorldModelNode::integrateMasks(
                 return;
             }
             motion = FrameMotion::kMoving;
+        }
+        if (paceOf(camera.robot) == Pace::kRoutine &&
+            !takesStreamed(camera, masks.header.frame_id, stamp, motion))
+        {
+            ++mask_tally_.idle;
+            return;
         }
         depth = camera.depth_history.at(stamp);
         if (depth == nullptr)
@@ -240,7 +264,12 @@ void WorldModelNode::integrateMasks(
     batch_.add(SourceView{ seen });
     const FusionOutcome fused = objects_.integrate(batch_, stamp);
     dirty_                    = true;
+    camera.fused_s            = stamp;
     publishEvents(fused.events);
+    if (motion == FrameMotion::kStill)
+    {
+        noteLooked(camera, stamp, streamed, fused);
+    }
     for (const std::string& label : objects_.takeDropped())
     {
         RCLCPP_INFO(get_logger(), "dropped a '%s' nothing confirmed", label.c_str());

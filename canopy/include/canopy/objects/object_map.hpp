@@ -280,6 +280,10 @@ struct FusionOutcome
     std::vector<ObservationOutcome> outcomes;  ///< One per observation, in the batch's order.
     std::vector<ObjectEvent>        events;    ///< Added to the history, in time order.
     std::vector<int> changed_ids;  ///< Objects whose geometry, labels or belief changed.
+    /// Objects the batch left for another look to settle: seen, but not often enough yet to be
+    /// confirmed, or looked for and not found, but not often enough yet to be removed.
+    int              in_doubt = 0;
+    std::vector<int> missed;  ///< Of those, the ones looked for and not found.
 };
 
 /// What cleanUp() removes once exploring is over: objects that are the floor, and fragments
@@ -330,9 +334,10 @@ public:
     /**
      * @brief What a LiDAR scan shows of the objects in range: what is gone.
      * @details The scan's returns are binned by direction from its origin. A voxel shows as gone
-     * where the nearest return in its direction lies well past it; an object mostly gone takes
-     * an absence, weighted by the scan source's reliability, at most every `scan_absence_gap_s`.
-     * A scan removes no voxels.
+     * where every return in its direction, and around it as far as `moving_pose_error_rad` turns a
+     * view, lies well past it, and as there where one lies on the object. An object mostly gone
+     * takes an absence, weighted by the scan source's reliability, at most every
+     * `scan_absence_gap_s`. A scan removes no voxels, and one that is not steady shows nothing.
      */
     void clearScan(const ScanView& scan);
 
@@ -499,6 +504,7 @@ private:
     std::vector<ObjectEvent>       step_events_;  // Recorded by this step, all of them.
     std::uint64_t                  version_ = 0;
     int                            next_id_ = 1;
+    std::vector<int>               missed_;  // Not found by this step, and not yet removed.
     std::optional<double>          last_housekeeping_;    // When merging and pruning last ran, s.
     std::vector<SensorReliability> reliabilities_;        // By SourceId.
     std::function<int(const Eigen::Vector2d&)> room_of_;  // Room label at a point; 0 outside.

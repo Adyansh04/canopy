@@ -72,6 +72,12 @@ public:
      * @param horizon Measurements newer than this wait for their transforms, s.
      */
     virtual void drain(ObservationBatch& batch, const TfView& tf, double horizon) = 0;
+
+    /**
+     * @brief Drops what arrived, measured before @p horizon, unread. Fusing thread only.
+     * @param horizon Measurements newer than this stay queued, s.
+     */
+    virtual void skip(double horizon) = 0;
 };
 
 using SourceRegistry = Registry<SourceAdapter>;

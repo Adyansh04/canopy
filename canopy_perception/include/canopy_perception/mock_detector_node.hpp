@@ -9,6 +9,7 @@
  * the mask runs for real. SIMULATION ONLY: the robot has no ground truth.
  */
 
+#include <canopy_msgs/msg/detect_request.hpp>
 #include <canopy_msgs/msg/instance_mask_array.hpp>
 #include <deque>
 #include <memory>
@@ -33,7 +34,13 @@ public:
 private:
     void onTruth(vision_msgs::msg::Detection3DArray::ConstSharedPtr truth);
     void onDepth(sensor_msgs::msg::Image::ConstSharedPtr depth);
-    void publishMasks();
+    void onRequest(canopy_msgs::msg::DetectRequest::ConstSharedPtr request);
+    /// Publishes the masks of the stream's frame as old as the latency.
+    void answerStream();
+    /// Publishes the masks of the first keyframe that has waited out the latency.
+    void answerRequest();
+    /// Publishes the masks of the objects @p phrases name in @p depth.
+    void publishMasks(const sensor_msgs::msg::Image& depth, const std::vector<std::string>& phrases);
     /// Publishes @p masks drawn over the newest colour frame when the overlay has a subscriber.
     void publishOverlay(const canopy_msgs::msg::InstanceMaskArray& masks);
 
@@ -47,6 +54,7 @@ private:
     rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr            depth_sub_;
     rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr       info_sub_;
     rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr            colour_sub_;
+    rclcpp::Subscription<canopy_msgs::msg::DetectRequest>::SharedPtr    request_sub_;
     rclcpp::Publisher<canopy_msgs::msg::InstanceMaskArray>::SharedPtr   masks_pub_;
     rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr               overlay_pub_;
     rclcpp::TimerBase::SharedPtr                                        timer_;
@@ -55,6 +63,8 @@ private:
     /// Ground truth over the depth history's window: a delayed frame is cut against its own.
     std::deque<vision_msgs::msg::Detection3DArray::ConstSharedPtr> truths_;
     sensor_msgs::msg::CameraInfo::ConstSharedPtr                   camera_info_;
+    /// Keyframes not answered yet, urgent ones first, each kind oldest first.
+    std::deque<canopy_msgs::msg::DetectRequest::ConstSharedPtr> requests_;
     /// The newest colour frame, which the overlay is drawn on.
     sensor_msgs::msg::Image::ConstSharedPtr colour_;
 

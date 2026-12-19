@@ -102,6 +102,8 @@ if(BUILD_TESTING)
     ENV "PYTEST_ADDOPTS=-p no:launch_testing -p no:launch_ros")
   ament_add_pytest_test(test_instances test/test_instances.py
     ENV "PYTEST_ADDOPTS=-p no:launch_testing -p no:launch_ros")
+  ament_add_pytest_test(test_phrases test/test_phrases.py
+    ENV "PYTEST_ADDOPTS=-p no:launch_testing -p no:launch_ros")
 
   canopy_add_lint_tests()
 endif()

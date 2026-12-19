@@ -124,7 +124,7 @@ def nodes(context: LaunchContext) -> list[Node]:
                 parameters=detector_parameters,
                 remappings=[
                     ("color/image_raw", f"{images}/color/image_raw"),
-                    ("still_image", f"/canopy/{name}/still_image"),
+                    ("still_request", f"/canopy/{name}/still_request"),
                 ],
             )
         )
@@ -158,6 +158,9 @@ def nodes(context: LaunchContext) -> list[Node]:
     strategy = LaunchConfiguration("strategy").perform(context)
     if strategy:
         parameters.append({"default_strategy": strategy})
+    pace = LaunchConfiguration("pace").perform(context)
+    if pace:
+        parameters.append({"pace.mode": pace})
     remappings = [
         ("map", LaunchConfiguration("map_topic")),
         ("odom", LaunchConfiguration("odom_topic")),
@@ -282,6 +285,13 @@ def generate_launch_description() -> LaunchDescription:
                 description="The exploration strategy next_viewpoint uses when a request names none "
                 "(room_by_room, two_pass, frontier, coverage), over default_strategy in the "
                 "parameter files; empty keeps theirs.",
+            ),
+            DeclareLaunchArgument(
+                "pace",
+                default_value="",
+                description="How often canopy looks: auto (closely while a robot explores, now and "
+                "then while it works), explore or routine, over pace.mode in the parameter files; "
+                "empty keeps theirs. explore suits mapping a known world further by joystick.",
             ),
             DeclareLaunchArgument(
                 "rviz",
