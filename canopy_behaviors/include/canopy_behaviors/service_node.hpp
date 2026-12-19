@@ -29,10 +29,11 @@ namespace canopy_behaviors
  * @details The client lives in a callback group of its own, spun by the node itself on each tick,
  * so the runner need not spin anything. The request goes out once the server is there; until
  * `timeout_s` from the first tick the node waits for the server, for the answer and for each
- * retry judge() asks for. A halt forgets the pending request.
+ * retry judge() asks for. A server that is not there is waited for no longer than
+ * `server_timeout_s`, for a tree that goes on without it. A halt forgets the pending request.
  *
- * Ports of every service node: `service_name` (in), `timeout_s` (in) and `message` (out, the
- * answer's text or why there was none).
+ * Ports of every service node: `service_name`, `timeout_s` and `server_timeout_s` (in) and
+ * `message` (out, the answer's text or why there was none).
  *
  * @tparam ServiceT The service type.
  */
@@ -67,6 +68,10 @@ public:
             30.0,
             "How long to wait for the server, its answer and any retries, s; the node fails "
             "then."));
+        more.insert(BT::InputPort<double>(
+            "server_timeout_s",
+            0.0,
+            "How long to wait for a server that is not there, s; 0 for timeout_s."));
         more.insert(
             BT::OutputPort<std::string>("message", "The answer's text, or why there was none."));
         return more;
@@ -95,10 +100,15 @@ public:
         {
             return fail(problem);
         }
+        const auto after = [](double seconds) {
+            return Clock::now() + std::chrono::duration_cast<Clock::duration>(
+                                      std::chrono::duration<double>(std::max(seconds, 0.0)));
+        };
         const double timeout_s = getInput<double>("timeout_s").value_or(30.0);
-        deadline_              = Clock::now() + std::chrono::duration_cast<Clock::duration>(
-                                       std::chrono::duration<double>(std::max(timeout_s, 0.0)));
-        send_at_ = Clock::now();
+        const double server_s  = getInput<double>("server_timeout_s").value_or(0.0);
+        deadline_              = after(timeout_s);
+        server_deadline_       = server_s > 0.0 ? after(std::min(server_s, timeout_s)) : deadline_;
+        send_at_               = Clock::now();
         pending_.reset();
         waiting_for_.clear();
         return onRunning();
@@ -125,12 +135,12 @@ public:
             }
             send_at_ = Clock::now() + retryAfter();
         }
+        if (Clock::now() >= server_deadline_ && !client_->service_is_ready())
+        {
+            return fail(std::format("{} is not there", client_->get_service_name()));
+        }
         if (Clock::now() >= deadline_)
         {
-            if (!client_->service_is_ready())
-            {
-                return fail(std::format("{} is not there", client_->get_service_name()));
-            }
             return fail(std::format(
                 "{} kept asking to wait{}",
                 client_->get_service_name(),
@@ -187,6 +197,7 @@ private:
     std::shared_ptr<Request>                                             request_;
     std::optional<typename rclcpp::Client<ServiceT>::FutureAndRequestId> pending_;
     Clock::time_point                                                    deadline_;
+    Clock::time_point                                                    server_deadline_;
     Clock::time_point                                                    send_at_;
     std::string                                                          waiting_for_;
 };

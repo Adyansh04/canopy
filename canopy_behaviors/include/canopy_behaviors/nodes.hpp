@@ -8,11 +8,14 @@
 
 #include <behaviortree_cpp/action_node.h>
 #include <behaviortree_cpp/bt_factory.h>
+#include <behaviortree_cpp/decorator_node.h>
 
 #include <canopy_msgs/srv/find_objects.hpp>
 #include <canopy_msgs/srv/get_approach_pose.hpp>
+#include <canopy_msgs/srv/look_now.hpp>
 #include <canopy_msgs/srv/next_viewpoint.hpp>
 #include <canopy_msgs/srv/report_viewpoint.hpp>
+#include <canopy_msgs/srv/set_pace.hpp>
 #include <chrono>
 #include <nav2_msgs/action/spin.hpp>
 #include <optional>
@@ -97,6 +100,64 @@ private:
 };
 
 /**
+ * @class LookNow
+ * @brief Has canopy look at what the cameras show now and update the world from it.
+ * @details For a robot that stands at a table, or has just put something down. Runs until what is
+ * in view is settled, a few seconds with the robot standing still, and hands on the ids of what it
+ * saw and of what appeared, moved or is gone. Fails when no look came about: the robot kept
+ * moving, or no detector answered.
+ */
+class LookNow : public ServiceNode<canopy_msgs::srv::LookNow>
+{
+public:
+    LookNow(const std::string& name, const BT::NodeConfig& config, std::optional<RosHandle> ros);
+    static BT::PortsList providedPorts();
+
+private:
+    std::string    fill(Request& request) override;
+    BT::NodeStatus judge(const Response& response) override;
+};
+
+/**
+ * @class WithPace
+ * @brief Holds how often canopy looks while its child runs: closely (explore) or now and then
+ *        (routine), whatever canopy would pick by itself.
+ * @details Asks canopy on the first tick, renews the hold before it runs out, and lets canopy pick
+ * again when the child ends or is halted. A tree that dies holds nothing for longer than `hold_s`.
+ * The child runs whether canopy is there or not, and its status is the node's.
+ */
+class WithPace : public BT::DecoratorNode, public Explained
+{
+public:
+    WithPace(const std::string& name, const BT::NodeConfig& config, std::optional<RosHandle> ros);
+    static BT::PortsList providedPorts();
+
+    void halt() override;
+
+private:
+    using Clock   = std::chrono::steady_clock;
+    using SetPace = canopy_msgs::srv::SetPace;
+
+    BT::NodeStatus tick() override;
+    /// Asks canopy to hold @p pace for @p for_s; the next tick logs a refusal.
+    void ask(const std::string& pace, double for_s);
+    /// Lets canopy pick again, if it was asked to hold a pace.
+    void letGo();
+
+    RosHandle                                 ros_;
+    rclcpp::CallbackGroup::SharedPtr          group_;
+    rclcpp::executors::SingleThreadedExecutor executor_;
+    rclcpp::Client<SetPace>::SharedPtr        client_;
+    std::string                               pace_;
+    std::string                               robot_;
+    double                                    hold_s_ = 0.0;
+    Clock::time_point                         ask_at_;
+    bool                                      held_ = false;
+    // The last request, until its answer is read.
+    std::optional<rclcpp::Client<SetPace>::FutureAndRequestId> asked_;
+};
+
+/**
  * @class WorldTrigger
  * @brief Calls one of canopy's trigger services, such as `save` or `clean_up`; succeeds when it
  *        reports success.
@@ -157,8 +218,8 @@ private:
 /**
  * @brief Registers every canopy node with @p factory, on @p ros or, when it is empty, on the node
  *        each tree leaves under its root blackboard's `node`.
- * @details Registers NextViewpoint, ReportViewpoint, FindObjects, GetApproachPose, SaveWorld,
- * CleanUpWorld and LookAround.
+ * @details Registers NextViewpoint, ReportViewpoint, FindObjects, GetApproachPose, LookNow,
+ * WithPace, SaveWorld, CleanUpWorld and LookAround.
  */
 void registerNodes(BT::BehaviorTreeFactory& factory, const std::optional<RosHandle>& ros = {});
 
