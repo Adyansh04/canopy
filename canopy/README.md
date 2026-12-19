@@ -95,7 +95,10 @@ Along the way:
 - A frame taken while the base moves only shows what is gone and seeds candidates; confirming an
   object, its box, its crop and coverage need still frames (`moving.*`).
 - A LiDAR scan shows what is gone as a camera view does, weighted by the scan source's
-  `p_miss` and `p_false`, at most every `objects.scan_absence_gap_s`; it removes no voxels.
+  `p_miss` and `p_false`, at most every `objects.scan_absence_gap_s`; it removes no voxels. It has
+  a ray or two for a small thing, so every ray around must go on past it too: a chair taken away
+  shows in a scan, a mug mostly to the cameras. A scan taken while the robot turns
+  (`moving.max_angular_speed`) shows nothing.
 - An object no mask has outlined, from a LiDAR or a 3D detector, takes its crop from the first
   still camera frame that shows it whole, and the describer names it from that.
 - Furniture boxes snap to the outline the map shows under them, so an approach pose is computed
@@ -115,6 +118,30 @@ Along the way:
   there, a distance from a point or another object, and a relation to another object: `on`
   (resting on it), `in` (its centre inside the other's box) or `under` (below the other's top,
   within its footprint).
+
+### How often it looks (`frames/pace`, `frames/look`)
+
+canopy is meant to run all the time: while a robot explores, and while it works.
+
+| | Explore | Routine |
+|---|---|---|
+| A new view | a frame for the detector | the same, at most one per `pace.routine.frame_gap_s` (10 s) and camera |
+| The same view | again after `keyframe.period_s` (5 s) | again after `pace.routine.view_period_s` (60 s) |
+| Something new or gone in it, to the camera or a LiDAR | as any view | looked at again at once, until it is settled or `pace.routine.max_rechecks` is reached |
+| LiDARs and 3D detectors | every message | every `pace.routine.source_gap_s` (5 s), and every second while they show something new or gone |
+| Autosave | every `autosave_period_s` | the same when something changed; every `pace.routine.autosave_period_s` (10 min) when only beliefs and coverage moved on |
+
+- canopy picks the pace for each robot. It explores from its first `next_viewpoint` until the
+  strategy is done or `pace.idle_s` pass without a call, and all the time in a world nobody has
+  explored yet. Otherwise it is at work.
+- `pace.mode` holds one pace, `~/set_pace` one for a while, such as for a part of a mission.
+- **A look now.** `~/look_now` is for a task that knows the view is worth it: the robot stands at a
+  table, or has just put something down. canopy waits for it to stand still, takes two frames a
+  second apart, more while something in view is in doubt, and answers once the world, the topics and
+  the files on disk have it: in 3 to 5 s with a detector that takes 1 s a frame, and in up to 10 s
+  when it has to make sure that something just seen there is gone.
+- A task may name what to look for besides the detector's list ("toy robot"). What a word finds is
+  remembered with the world, so the detector goes on looking for it.
 
 ## Node: `canopy` (executable `world_model`, component `canopy::WorldModelNode`)
 
@@ -159,12 +186,15 @@ multi-threaded`, or the queries wait for fusion.
 | Pub | `~/markers` | `visualization_msgs/MarkerArray` for RViz: rooms, doorways, objects, viewpoints, the cameras' view on the floor |
 | Pub | `~/describe_requests` | `canopy_msgs/DescribeRequest`, with `describe:=true` |
 | Pub | `~/object_events` | `canopy_msgs/ObjectEvent`, reliable, keep last 200: each change to an object as it is fused (appeared, moved with where from, missing, seen again, removed, merged) |
-| Pub | `~/timing` | `diagnostic_msgs/DiagnosticArray` every `timing_period_s` (10 s): count, mean, p50, p90, p99 and maximum of the depth, mask, cloud, observations, state and plan work since the last |
-| Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: that camera's keyframes, one per view from a still base and camera (`keyframe.*`), while a detector with `still_frames` reads them; each is kept with its depth and poses until its masks come back, so a slow detector's masks still land |
+| Pub | `~/timing` | `diagnostic_msgs/DiagnosticArray` every `timing_period_s` (10 s): count, mean, p50, p90, p99 and maximum of the depth, mask, cloud, observations, state and plan work since the last, and each robot's pace with the keyframes given out |
+| Pub | `~/<camera>/still_request` | `canopy_msgs/DetectRequest`, reliable: that camera's keyframes, one per view from a still base and camera (`keyframe.*`, `pace.*`), while a detector with `still_frames` reads them, with the words to look for besides its list; each is kept with its depth and poses until its masks come back, so a slow detector's masks still land |
+| Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: the same keyframes as plain images, to show a detector's masks on |
 | Srv | `~/next_viewpoint`, `~/report_viewpoint` | the exploration loop |
 | Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given, near a point or object, `on`, `in` or `under` another, seen since a time, believed above `min_existence`; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them; `searched_coverage` counts what the camera saw within `coverage.max_age_s` |
 | Srv | `~/object_history` | `canopy_msgs/ObjectHistory`: what happened to the objects a query names, oldest first: when each appeared, moved, went missing (looked at and not found), was seen again, removed or merged, and the object it may have become after a move |
-| Srv | `~/save` | `std_srvs/Trigger`: writes the world to `world_dir` (it also saves every minute), unless someone else changed it on disk since |
+| Srv | `~/look_now` | `canopy_msgs/LookNow`: looks at what the cameras show now and answers once it is in the world, with what changed and the objects it saw |
+| Srv | `~/set_pace` | `canopy_msgs/SetPace`: holds how often canopy looks, for a while |
+| Srv | `~/save` | `std_srvs/Trigger`: writes the world to `world_dir` (it also saves every minute while something changes), unless someone else changed it on disk since |
 | Srv | `~/reload` | `std_srvs/Trigger`: takes the world in `world_dir` as it is on disk now, e.g. after the map editor |
 | Srv | `~/clean_up` | `std_srvs/Trigger`: once exploring is over, marks removed what is surely not an object (the floor, a piece inside something far more seen), with the reason; the map editor can bring any back |
 | Srv | `~/export_scene_graph` | `std_srvs/Trigger`: writes `scene_graph.json` to `world_dir` now, without a save; its message is the file's path |
@@ -188,7 +218,7 @@ multi-threaded`, or the queries wait for fusion.
 |---|---|
 | `map.pgm`, `map.yaml` | The floor plan, as `map_saver` writes it: SLAM's map with every room closed and furniture solid. |
 | `semantic_map.png` | That plan with rooms tinted and named, and every object's box and label. |
-| `world.yaml` | Rooms and objects in plain text: ids, names, types, boxes, what rests on what, and the newest `max_events` of what happened to them. |
+| `world.yaml` | Rooms and objects in plain text: ids, names, types, boxes, what rests on what, the newest `max_events` of what happened to them, and the words tasks had detectors look for. |
 | `objects.bin`, `coverage.bin`, `crops/` | Object voxels, what the camera has seen with the map SLAM made and when, and each object's best view. |
 | `wall_hits.png` | The LiDAR's returns at wall height, to rebuild the floor plan offline. |
 | `scene_graph.json` | The building as a scene graph for tools outside ROS: rooms with outlines, doorways and neighbours, and the objects canopy shows, with their rooms, boxes, beliefs, last sightings and what each rests on. `schema/scene_graph.schema.json` (installed in the package's share) defines it as `canopy.scene_graph/1`. |
@@ -220,6 +250,7 @@ ros2 launch canopy world_model.launch.py world_dir:=/data/worlds/home rviz:=true
   the camera.
 - `detector:=true` starts canopy_perception's detector per camera, against the host model server
   in `servers/` (start that first). In a simulator, `mock_detector` can publish the same masks.
+- `pace:=explore` or `routine` holds one pace; canopy picks it otherwise.
 - `container:=<name>` loads canopy into that running component container, with intra-process
   communication, so sources composed beside it hand over their messages without serialization.
   `autostart:=false` leaves it unconfigured for a lifecycle manager.
@@ -317,11 +348,11 @@ The algorithms are plain C++ in the `canopy_core` library, one folder per module
 | `map` | The occupancy grid, the LiDAR's wall layers, camera coverage |
 | `rooms` | Room segmentation and typing, and each room's identity across re-segmentation |
 | `objects` | The object map (lifting, fusion, clean-up, history, footprints) and object search |
-| `frames` | Which camera frames are keyframes, and when the view is still |
+| `frames` | Which camera frames are keyframes, at which pace, what a look asked for takes, and when the view is still |
 | `planning` | The viewpoint planner's passes, walking distances, frontiers and pockets, approach poses |
 | `store` | Saving, loading and drawing the world |
 | `describe` | Which room or object the describer is asked about next |
-| `node` | The ROS node, one source file per concern: parameters, camera frames, detections, walls, rooms, viewpoints, services, saving, state and markers |
+| `node` | The ROS node, one source file per concern: parameters, camera frames, detections, looks and paces, walls, rooms, viewpoints, services, saving, state and markers |
 
 Headers in a module's `detail/` folder are canopy's own: they are not part of its API.
 
@@ -344,8 +375,11 @@ No simulator. One gtest file per part of `canopy_core`, named after it (`test_fr
   in a process of its own or a component container.
 - `test_deferred_plan`: while a plan runs on the planner's thread, the fusing thread and the
   queries keep answering.
+- `test_look_now`: at the routine pace a table nothing changes on is left alone and a mug put on it
+  is confirmed in one look; a look asked for adds what a task names, on disk too, or says why not.
+  The test is the detector, on frames it renders (`test/camera_scene.py`).
 - `test_sources`: a 3D source fed by canopy_perception's `mock_observation_source` adds objects
-  with no camera, and a key no source reads fails configure.
+  with no camera, at the routine pace too, and a key no source reads fails configure.
 
 Timings and sanitizers, outside the normal build (`cmake/canopy_common.cmake`). The benchmarks
 in `bench/bench_fusion.cpp` time per-frame work (coverage credit, mask fusion into an empty and

@@ -48,7 +48,7 @@ WorldModelNode::CameraFeed::CameraFeed(std::string feed_name, bool credits_cover
 void WorldModelNode::onColor(CameraFeed& camera, sensor_msgs::msg::Image::ConstSharedPtr color)
 {
     // Judged once its transforms are in (takeKeyframes), and only for a detector that reads them.
-    if (camera.still_pub->get_subscription_count() > 0)
+    if (camera.keyframesRead())
     {
         camera.pending_color.push_back(color);
         while (camera.pending_color.size() > 32)

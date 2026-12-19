@@ -99,6 +99,12 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
     yaml << YAML::Key << "next_room" << YAML::Value << world.next_room;
     yaml << YAML::Key << "next_object" << YAML::Value << world.next_object;
     yaml << YAML::Key << "voxel" << YAML::Value << world.voxel;
+    yaml << YAML::Key << "words" << YAML::Value << YAML::Flow << YAML::BeginSeq;
+    for (const std::string& word : world.words)
+    {
+        yaml << YAML::DoubleQuoted << word;
+    }
+    yaml << YAML::EndSeq;
     yaml << YAML::Key << "saved" << YAML::Value << YAML::Flow << YAML::BeginMap;
     yaml << YAML::Key << "stamp" << YAML::Value << world.saved_stamp_s;
     yaml << YAML::Key << "wall" << YAML::Value << world.saved_wall_s;

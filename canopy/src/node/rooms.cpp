@@ -25,7 +25,7 @@ void WorldModelNode::onDescription(const canopy_msgs::msg::Description::ConstSha
     {
         if (rooms_.takeDescription(subject, description->room_type, description->confidence))
         {
-            dirty_ = true;
+            markChanged();
         }
         return;
     }
@@ -47,7 +47,7 @@ void WorldModelNode::onDescription(const canopy_msgs::msg::Description::ConstSha
     object->name    = description->name;
     object->caption = description->caption;
     describe_scheduler_.described(object->id);
-    dirty_ = true;
+    markChanged();
     if (!description->label_ok)
     {
         RCLCPP_INFO(
@@ -78,7 +78,7 @@ void WorldModelNode::resegment()
     walls_pub_->publish(gridMessage(walls_only));
     floor_plan_pub_->publish(gridMessage(floorPlan()));
     rooms_.resegment(walls_only, geometry_, segmentation_params_);
-    dirty_ = true;
+    markChanged();
     RCLCPP_INFO(get_logger(), "segmented %zu rooms", rooms_.rooms().size());
 }
 
@@ -146,6 +146,9 @@ bool WorldModelNode::applyRestore()
         }
     }
     crops_ = loadCrops(world_dir_, ids);
+    words_.assign(snapshot.words.begin(), snapshot.words.end());
+    words_.resize(std::min(words_.size(), kMaxWords));
+    explored_ = true;
     RCLCPP_INFO(
         get_logger(),
         "resumed %zu objects and the camera coverage",
@@ -157,7 +160,7 @@ void WorldModelNode::typeRooms()
 {
     if (rooms_.typeFromObjects(objects_, room_types_, describe_scheduler_.params().rooms_below))
     {
-        dirty_ = true;
+        markChanged();
     }
 }
 

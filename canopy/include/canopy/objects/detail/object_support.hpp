@@ -39,6 +39,16 @@ std::vector<T> thinned(const std::vector<T>& values, std::size_t limit)
     return out;
 }
 
+/// Whether @p point lies within a footprint grown by @p grow on every side, m.
+inline bool within(const Footprint& box, const Eigen::Vector2d& point, double grow = 0.0)
+{
+    const Eigen::Vector2d offset = point - box.centre;
+    const double          c      = std::cos(box.yaw);
+    const double          s      = std::sin(box.yaw);
+    return std::abs((c * offset.x()) + (s * offset.y())) <= (0.5 * box.size.x()) + grow &&
+           std::abs((c * offset.y()) - (s * offset.x())) <= (0.5 * box.size.y()) + grow;
+}
+
 /// Whether two footprints, grown by @p gap between them, overlap.
 inline bool footprintsMeet(const Footprint& a, const Footprint& b, double gap)
 {

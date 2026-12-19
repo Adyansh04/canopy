@@ -10,6 +10,7 @@
 #include <optional>
 #include <utility>
 
+#include "canopy/objects/detail/object_support.hpp"
 #include "canopy/objects/object_map.hpp"
 
 namespace canopy
@@ -148,6 +149,10 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
                 object.existence.observe(view.stamp, false, reliabilityOf(view.source));
                 object.touched_by = view.source;
                 settle(object, view.stamp);
+                if (object.state != ObjectState::kRemoved)
+                {
+                    missed_.push_back(object.id);
+                }
             }
             continue;
         }
@@ -162,21 +167,29 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
 
 void ObjectMap::clearScan(const ScanView& scan)
 {
-    if (scan.points.empty())
+    if (scan.points.empty() || !scan.steady)
     {
         return;
     }
     const double bin     = std::max(params_.scan_bin_rad, 1e-3);
     const int    columns = static_cast<int>(std::ceil(2.0 * std::numbers::pi / bin));
     const int    rows    = static_cast<int>(std::ceil(std::numbers::pi / bin));
-    const auto   bin_of  = [&](const Eigen::Vector3d& offset, double range) {
+    struct Bin
+    {
+        int column;
+        int row;
+    };
+    const auto bin_of = [&](const Eigen::Vector3d& offset, double range) {
         const double azimuth = std::atan2(offset.y(), offset.x()) + std::numbers::pi;
         const double elevation =
             std::asin(std::clamp(offset.z() / range, -1.0, 1.0)) + (0.5 * std::numbers::pi);
-        const int column = std::min(columns - 1, static_cast<int>(azimuth / bin));
-        const int row    = std::min(rows - 1, static_cast<int>(elevation / bin));
-        return (static_cast<std::size_t>(row) * static_cast<std::size_t>(columns)) +
-               static_cast<std::size_t>(column);
+        return Bin{ .column = std::min(columns - 1, static_cast<int>(azimuth / bin)),
+                    .row    = std::min(rows - 1, static_cast<int>(elevation / bin)) };
+    };
+    const auto nearest_in = [&](Bin at) -> float& {
+        return scan_nearest_
+            [(static_cast<std::size_t>(at.row) * static_cast<std::size_t>(columns)) +
+             static_cast<std::size_t>(at.column)];
     };
     // The nearest return in each direction: a voxel is gone only where every ray past it went on.
     scan_nearest_.assign(
@@ -189,19 +202,42 @@ void ObjectMap::clearScan(const ScanView& scan)
         const double          range  = offset.norm();
         if (range >= params_.min_depth)
         {
-            float& nearest = scan_nearest_[bin_of(offset, range)];
+            float& nearest = nearest_in(bin_of(offset, range));
             nearest        = std::min(nearest, static_cast<float>(range));
         }
     }
+    // Whether every ray within `around` bins of a direction went on past `beyond`.
+    const auto all_past = [&](Bin at, int around, double beyond) {
+        for (int row = std::max(0, at.row - around); row <= std::min(rows - 1, at.row + around);
+             ++row)
+        {
+            for (int step = -around; step <= around; ++step)
+            {
+                if (nearest_in({ .column = (at.column + step + columns) % columns, .row = row }) <=
+                    beyond)
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
     bool changed = false;
     for (MappedObject& object : objects_)
     {
+        const double away = (object.centroid - origin).norm();
         if (object.state == ObjectState::kRemoved || !confirmed(object) ||
-            (object.centroid - origin).norm() > params_.miss_range ||
+            away > params_.miss_range ||
             scan.stamp - object.existence.lastAbsent() < params_.scan_absence_gap_s)
         {
             continue;
         }
+        // A scan has a ray or two for a small thing, which can pass just beside it, and comes
+        // whether the robot stands or walks: as far round as a moving view, all of it must go on.
+        const int    around = static_cast<int>(std::ceil(
+            (params_.moving_pose_error_rad +
+             (0.5 * params_.voxel / std::max(away, params_.min_depth))) /
+            bin));
         const double extent =
             std::max({ object.box_size.x(), object.box_size.y(), object.height() });
         const double margin = std::clamp(0.25 * extent, 0.75 * params_.voxel, params_.miss_margin);
@@ -219,17 +255,28 @@ void ObjectMap::clearScan(const ScanView& scan)
             {
                 continue;  // What it stood on is still there.
             }
-            const Eigen::Vector3d offset  = voxel - origin;
-            const double          range   = offset.norm();
-            const float           nearest = range >= params_.min_depth ?
-                                                scan_nearest_[bin_of(offset, range)] :
-                                                std::numeric_limits<float>::infinity();
+            const Eigen::Vector3d offset = voxel - origin;
+            const double          range  = offset.norm();
+            if (range < params_.min_depth)
+            {
+                continue;
+            }
+            const Bin    at      = bin_of(offset, range);
+            const double nearest = nearest_in(at);
             if (!std::isfinite(nearest))
             {
                 continue;  // No ray that way.
             }
-            through += nearest > range + margin ? 1 : 0;
-            present += nearest <= range + margin && nearest > range - margin ? 1 : 0;
+            if (nearest > range + margin)
+            {
+                through += all_past(at, around, range + margin) ? 1 : 0;
+                continue;
+            }
+            // Its near side hides its far one from the scan: that is the object too.
+            const Eigen::Vector3d hit = origin + (offset * (nearest / range));
+            const bool own = hit.z() >= object.z_min && hit.z() <= object.z_max + margin &&
+                             detail::within(object.box(), hit.head<2>(), margin);
+            present += own ? 1 : 0;
         }
         const int evidence = through + present;
         const int counted  = above > 0 ? above : static_cast<int>(object.voxels.size());
@@ -239,6 +286,10 @@ void ObjectMap::clearScan(const ScanView& scan)
             object.existence.observe(scan.stamp, false, reliabilityOf(scan.source));
             object.touched_by = scan.source;
             settle(object, scan.stamp);
+            if (object.state != ObjectState::kRemoved)
+            {
+                missed_.push_back(object.id);
+            }
             changed = true;
         }
     }

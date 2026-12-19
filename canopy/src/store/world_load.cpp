@@ -138,7 +138,11 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
         }
         world.next_room   = yaml["next_room"].as<int>(1);
         world.next_object = yaml["next_object"].as<int>(1);
-        world.voxel       = yaml["voxel"].as<double>(0.0);
+        for (const YAML::Node& word : yaml["words"])
+        {
+            world.words.push_back(word.as<std::string>(""));
+        }
+        world.voxel = yaml["voxel"].as<double>(0.0);
         for (const YAML::Node& room : yaml["rooms"])
         {
             RoomRecord record;

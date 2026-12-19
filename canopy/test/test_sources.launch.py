@@ -3,7 +3,8 @@
 
 canopy runs with its camera source, which gets no frames, and an observations_3d source fed by
 the stand-in 3D detector from ground-truth boxes. The cabinet the boxes hold is confirmed and
-found. A second canopy, whose 3D source has a key no source reads, refuses to configure.
+found, also at the routine pace on a robot whose LiDAR must never show that something is gone. A
+second canopy, whose 3D source has a key no source reads, refuses to configure.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ BOXES = {
     "source.boxes.type": "observations_3d",
     "source.boxes.topic": "/observations_3d",
 }
+AT_WORK = {"pace.mode": "routine", "objects.scan_absence_gap_s": 1.0e6}
 
 
 def canopy(name: str, extra: dict[str, object]) -> LifecycleNode:
@@ -71,7 +73,7 @@ def generate_test_description() -> LaunchDescription:
     )
     return LaunchDescription(
         [
-            canopy("canopy", {}),
+            canopy("canopy", AT_WORK),
             canopy("canopy_typo", {"source.boxes.topik": "/observations_3d"}),
             mock,
             robot,

@@ -174,6 +174,7 @@ WorldModelNode::CallbackReturn WorldModelNode::on_deactivate(const rclcpp_lifecy
     active_.store(false, std::memory_order_release);
     stopTimers();
     unsubscribe();
+    abandonLooks("canopy was deactivated");
     // Plans and saves already asked for are answered before the node stops.
     for (const auto& worker : { planner_worker_.get(), saver_worker_.get() })
     {
@@ -218,9 +219,13 @@ void WorldModelNode::createCameraFeeds()
         camera.color_topic = spec.color_topic;
         camera.masks_topic = spec.masks_topic;
         camera.mount_moves = spec.mount_moves;
+        camera.place       = cameras_.size() - 1;
         // Reliable and deep: a keyframe dropped is a view never segmented.
         camera.still_pub = create_publisher<sensor_msgs::msg::Image>(
             "~/" + spec.name + "/still_image",
+            rclcpp::QoS(rclcpp::KeepLast(keyframe_max_)).reliable());
+        camera.request_pub = create_publisher<canopy_msgs::msg::DetectRequest>(
+            "~/" + spec.name + "/still_request",
             rclcpp::QoS(rclcpp::KeepLast(keyframe_max_)).reliable());
     }
 }
@@ -364,6 +369,21 @@ void WorldModelNode::advertise()
         },
         rclcpp::ServicesQoS(),
         query_group_);
+    // Answered later: once the detectors' answers are in the map.
+    look_now_srv_ = create_service<canopy_msgs::srv::LookNow>(
+        "~/look_now",
+        [this](
+            const std::shared_ptr<rmw_request_id_t>&             header,
+            const canopy_msgs::srv::LookNow::Request::SharedPtr& request) {
+            guard("look_now", [&] { onLookNow(header, request); });
+        });
+    set_pace_srv_ = create_service<canopy_msgs::srv::SetPace>(
+        "~/set_pace",
+        [this](
+            const canopy_msgs::srv::SetPace::Request::SharedPtr&  request,
+            const canopy_msgs::srv::SetPace::Response::SharedPtr& response) {
+            serve("set_pace", *response, [&] { onSetPace(request, response); });
+        });
     // Answered later: the world is written on the saver's thread.
     save_srv_ = create_service<TriggerSrv>(
         "~/save",
@@ -403,10 +423,12 @@ void WorldModelNode::startTimers()
                 drainCompletions();
                 integratePending();
                 drainSources();
+                stepLooks();
             });
         });
     publish_timer_  = create_wall_timer(std::chrono::duration<double>(publish_period_s_), [this] {
         guard("publish", [this] {
+            notePaces();
             const auto started = std::chrono::steady_clock::now();
             publishState();
             state_timing_.record(std::chrono::steady_clock::now() - started);
@@ -426,7 +448,7 @@ void WorldModelNode::startTimers()
         autosave_timer_ =
             create_wall_timer(std::chrono::duration<double>(autosave_period_s_), [this] {
                 guard("autosave", [this] {
-                    if (!dirty_)
+                    if (!autosaveDue())
                     {
                         return;
                     }
@@ -478,6 +500,7 @@ void WorldModelNode::release()
     planner_worker_.reset();
     saver_worker_.reset();
     drainCompletions();
+    abandonLooks("canopy is shutting down");
     snapshot_.store(nullptr, std::memory_order_release);
     snapshots_.reset();
     cameras_.clear();
@@ -499,6 +522,8 @@ void WorldModelNode::release()
     find_objects_srv_.reset();
     approach_srv_.reset();
     history_srv_.reset();
+    look_now_srv_.reset();
+    set_pace_srv_.reset();
     save_srv_.reset();
     reload_srv_.reset();
     clean_up_srv_.reset();

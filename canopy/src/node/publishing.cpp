@@ -129,6 +129,20 @@ void WorldModelNode::publishTiming()
     report("observations", observation_timing_.since_publish);
     report("state", state_timing_.since_publish);
     report("plan", plan_timing_.since_publish);
+    // How closely each robot's surroundings are watched, and what that costs the detectors.
+    diagnostic_msgs::msg::DiagnosticStatus pace;
+    pace.level       = diagnostic_msgs::msg::DiagnosticStatus::OK;
+    pace.name        = "canopy: pace";
+    pace.hardware_id = "canopy";
+    for (std::size_t robot = 0; robot < robots_.size(); ++robot)
+    {
+        const std::string name(paceName(paceOf(robot)));
+        pace.message += (pace.message.empty() ? "" : ", ") + name;
+        pace.values.push_back(entry(robots_[robot].id.empty() ? "robot" : robots_[robot].id, name));
+    }
+    pace.values.push_back(
+        entry("keyframes", std::to_string(std::exchange(keyframes_published_, 0))));
+    array.status.push_back(std::move(pace));
     timing_pub_->publish(array);
 }
 

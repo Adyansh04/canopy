@@ -64,6 +64,14 @@ public:
         }
     }
 
+    void skip(double horizon) override
+    {
+        while (!pending_.empty() && seconds(pending_.front()->header.stamp) <= horizon)
+        {
+            pending_.pop_front();
+        }
+    }
+
 private:
     void
     add(ObservationBatch& batch, const vision_msgs::msg::Detection3D& detection,

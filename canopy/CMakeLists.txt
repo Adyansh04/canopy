@@ -29,6 +29,8 @@ find_package(yaml-cpp REQUIRED)
 add_library(canopy_core
   src/describe/describe_scheduler.cpp
   src/frames/keyframes.cpp
+  src/frames/look.cpp
+  src/frames/pace.cpp
   src/frames/stillness.cpp
   src/map/coverage_credit.cpp
   src/map/coverage_map.cpp
@@ -97,6 +99,7 @@ target_link_libraries(canopy_core PRIVATE nlohmann_json::nlohmann_json)
 
 add_library(canopy_node
   src/node/detections.cpp
+  src/node/looks.cpp
   src/node/markers.cpp
   src/node/parameters.cpp
   src/node/persistence.cpp
@@ -223,6 +226,12 @@ if(BUILD_TESTING)
   ament_add_gmock(test_keyframes test/test_keyframes.cpp)
   target_link_libraries(test_keyframes canopy_core)
 
+  ament_add_gmock(test_look test/test_look.cpp)
+  target_link_libraries(test_look canopy_core)
+
+  ament_add_gmock(test_pace test/test_pace.cpp)
+  target_link_libraries(test_pace canopy_core)
+
   ament_add_gmock(test_latency_histogram test/test_latency_histogram.cpp)
   target_link_libraries(test_latency_histogram canopy_core)
 
@@ -337,6 +346,8 @@ if(BUILD_TESTING)
   add_launch_test(test/test_live_changes.launch.py TARGET test_live_changes TIMEOUT 120)
   # find_objects' relations and distance, and the objects as vision_msgs boxes; no simulator.
   add_launch_test(test/test_find_objects.launch.py TARGET test_find_objects TIMEOUT 120)
+  # The routine pace, a pace held, and a look asked for now, with the test as the detector.
+  add_launch_test(test/test_look_now.launch.py TARGET test_look_now TIMEOUT 180)
 
   canopy_add_lint_tests()
 endif()

@@ -25,14 +25,8 @@ namespace
 /// legs seen alone sit under it, too low to touch it.
 bool nested(const MappedObject& a, const MappedObject& b)
 {
-    const bool            a_smaller = a.box_size.prod() <= b.box_size.prod();
-    const MappedObject&   inner     = a_smaller ? a : b;
-    const MappedObject&   outer     = a_smaller ? b : a;
-    const Eigen::Vector2d offset    = inner.box_centre - outer.box_centre;
-    const double          c         = std::cos(outer.box_yaw);
-    const double          s         = std::sin(outer.box_yaw);
-    return std::abs((offset.x() * c) + (offset.y() * s)) <= 0.5 * outer.box_size.x() &&
-           std::abs((offset.y() * c) - (offset.x() * s)) <= 0.5 * outer.box_size.y();
+    const bool a_smaller = a.box_size.prod() <= b.box_size.prod();
+    return detail::within((a_smaller ? b : a).box(), (a_smaller ? a : b).box_centre);
 }
 
 /// Longest side of the axis-aligned box around both footprints.
