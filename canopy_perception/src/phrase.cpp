@@ -50,4 +50,11 @@ bool isInstanceOf(std::string_view class_id, std::string_view slug)
     });
 }
 
+bool narrows(std::string_view phrase, std::string_view listed)
+{
+    const std::string words = slugify(phrase);
+    const std::string kind  = slugify(listed);
+    return !kind.empty() && (words == kind || words.ends_with("_" + kind));
+}
+
 }  // namespace canopy_perception

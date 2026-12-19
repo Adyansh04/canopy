@@ -47,6 +47,8 @@ rclcpp::QoS maskQos() { return rclcpp::QoS(rclcpp::KeepLast(2)).reliable().durab
 /// Headroom over the configured latency, so timer and camera drift cannot lose the frame.
 constexpr double kDepthHistoryHeadroomS = 2.0;
 
+constexpr std::size_t kMaxRequests = 64;
+
 }  // namespace
 
 MockDetector::MockDetector(const rclcpp::NodeOptions& options)
@@ -61,6 +63,7 @@ MockDetector::MockDetector(const rclcpp::NodeOptions& options)
     margin_m_            = declare_parameter<double>("mock_margin_m", 0.005);
     min_pixels_          = static_cast<int>(declare_parameter<int>("min_pixels", 50));
     const double rate_hz = declare_parameter<double>("mock_rate_hz", 10.0);
+    const bool   still   = declare_parameter<bool>("still_frames", false);
 
     masks_pub_ =
         create_publisher<canopy_msgs::msg::InstanceMaskArray>("~/instance_masks", maskQos());
@@ -90,9 +93,27 @@ MockDetector::MockDetector(const rclcpp::NodeOptions& options)
         sensorQos(),
         [this](sensor_msgs::msg::Image::ConstSharedPtr colour) { colour_ = std::move(colour); });
 
-    timer_ =
-        create_wall_timer(std::chrono::duration<double>(1.0 / std::max(rate_hz, 0.1)), [this]() {
-            publishMasks();
+    if (still)
+    {
+        // Reliable and deep, as the real detector reads them: each is a view seen once.
+        request_sub_ = create_subscription<canopy_msgs::msg::DetectRequest>(
+            "still_request",
+            rclcpp::QoS(rclcpp::KeepLast(kMaxRequests)).reliable(),
+            [this](canopy_msgs::msg::DetectRequest::ConstSharedPtr request) {
+                onRequest(std::move(request));
+            });
+    }
+    timer_ = create_wall_timer(
+        std::chrono::duration<double>(1.0 / std::max(rate_hz, 0.1)),
+        [this, still]() {
+            if (still)
+            {
+                answerRequest();
+            }
+            else
+            {
+                answerStream();
+            }
         });
 }
 
@@ -229,24 +250,85 @@ std::optional<canopy_msgs::msg::InstanceMask> MockDetector::maskFor(
     return out;
 }
 
-void MockDetector::publishMasks()
+void MockDetector::onRequest(canopy_msgs::msg::DetectRequest::ConstSharedPtr request)
+{
+    if (requests_.size() >= kMaxRequests)
+    {
+        requests_.pop_back();
+    }
+    const auto after =
+        request->urgent ?
+            std::ranges::find_if(requests_, [](const auto& waiting) { return !waiting->urgent; }) :
+            requests_.end();
+    requests_.insert(after, std::move(request));
+}
+
+void MockDetector::answerStream()
 {
     // Re-read every pass, as the real detector does, so a tree's writes to `phrases` apply.
     const std::vector<std::string> phrases = get_parameter("phrases").as_string_array();
-    if (truths_.empty() || camera_info_ == nullptr || phrases.empty())
+    if (phrases.empty())
     {
         return;
     }
-
     // The frame a detector with this latency would just have finished: old masks, old depth.
-    const sensor_msgs::msg::Image::ConstSharedPtr chosen =
-        depth_frames_.atOrBefore(now().seconds() - latency_s_);
-    if (chosen == nullptr || chosen->encoding != "32FC1")
+    if (const auto depth = depth_frames_.atOrBefore(now().seconds() - latency_s_))
+    {
+        publishMasks(*depth, phrases);
+    }
+}
+
+void MockDetector::answerRequest()
+{
+    std::vector<std::string> phrases = get_parameter("phrases").as_string_array();
+    if (phrases.empty())
+    {
+        requests_.clear();
+        return;
+    }
+    if (requests_.empty() ||
+        now().seconds() - DepthHistory::stampSeconds(requests_.front()->image.header) < latency_s_)
+    {
+        return;
+    }
+    const auto request = std::move(requests_.front());
+    requests_.pop_front();
+    const std::size_t listed = phrases.size();
+    for (const std::string& word : request->also)
+    {
+        const bool covered = std::any_of(
+            phrases.begin(),
+            phrases.begin() + static_cast<std::ptrdiff_t>(listed),
+            [&word](const std::string& entry) { return narrows(nameOf(word), nameOf(entry)); });
+        if (!covered)
+        {
+            phrases.push_back(word);
+        }
+    }
+    const double stamp = DepthHistory::stampSeconds(request->image.header);
+    const auto   depth = depth_frames_.atOrBefore(stamp);
+    if (depth == nullptr || std::abs(DepthHistory::stampSeconds(depth->header) - stamp) > 1e-4)
+    {
+        RCLCPP_WARN_THROTTLE(
+            get_logger(),
+            *get_clock(),
+            5000,
+            "no depth frame for a keyframe %.2f s old: not answered",
+            now().seconds() - stamp);
+        return;
+    }
+    publishMasks(*depth, phrases);
+}
+
+void MockDetector::publishMasks(
+    const sensor_msgs::msg::Image& depth, const std::vector<std::string>& phrases)
+{
+    if (truths_.empty() || camera_info_ == nullptr || depth.encoding != "32FC1")
     {
         return;
     }
     // Where the objects were when that frame was taken, not now.
-    const double at = DepthHistory::stampSeconds(chosen->header);
+    const double at = DepthHistory::stampSeconds(depth.header);
     const auto   truth =
         std::min_element(truths_.begin(), truths_.end(), [at](const auto& a, const auto& b) {
             return std::abs(DepthHistory::stampSeconds(a->header) - at) <
@@ -254,10 +336,10 @@ void MockDetector::publishMasks()
         });
 
     canopy_msgs::msg::InstanceMaskArray masks;
-    masks.header.stamp    = chosen->header.stamp;
+    masks.header.stamp    = depth.header.stamp;
     masks.header.frame_id = camera_info_->header.frame_id;
-    masks.image_width     = chosen->width;
-    masks.image_height    = chosen->height;
+    masks.image_width     = depth.width;
+    masks.image_height    = depth.height;
     masks.model           = "mock";
 
     for (const vision_msgs::msg::Detection3D& detection : (*truth)->detections)
@@ -277,7 +359,7 @@ void MockDetector::publishMasks()
             continue;
         }
         std::optional<canopy_msgs::msg::InstanceMask> instance =
-            maskFor(detection, *chosen, nameOf(*match));
+            maskFor(detection, depth, nameOf(*match));
         if (instance)
         {
             masks.instances.push_back(std::move(*instance));

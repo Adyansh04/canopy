@@ -11,6 +11,7 @@ namespace
 {
 
 using canopy_perception::isInstanceOf;
+using canopy_perception::narrows;
 using canopy_perception::slugify;
 
 TEST(Slugify, MakesAPhraseIntoAnObjectId)
@@ -29,6 +30,16 @@ TEST(IsInstanceOf, TakesNumberedBodiesAsTheirClass)
     EXPECT_FALSE(isInstanceOf("chair_left", "chair"));
     EXPECT_FALSE(isInstanceOf("chair_", "chair"));
     EXPECT_FALSE(isInstanceOf("table_1", "coffee_table"));
+}
+
+TEST(Narrows, TakesAPhraseThatOnlySaysMoreAboutAKind)
+{
+    EXPECT_TRUE(narrows("red mug", "mug"));
+    EXPECT_TRUE(narrows("Mug", "mug"));
+    EXPECT_FALSE(narrows("mug", "red mug"));
+    EXPECT_FALSE(narrows("beermug", "mug"));
+    EXPECT_FALSE(narrows("mug rack", "mug"));
+    EXPECT_FALSE(narrows("mug", ""));
 }
 
 }  // namespace
