@@ -52,7 +52,8 @@ struct WorldSnapshot
     std::shared_ptr<const RoomModel> rooms;
     /// Object boxes taken from the map, which win over an object's own.
     std::shared_ptr<const FittedBoxes> fitted;
-    /// Every object, in the object map's order.
+    /// Every object, in the object map's order, then those in a robot's hand (held_by), which
+    /// stand nowhere: nothing to walk to or look for.
     std::vector<std::shared_ptr<const MappedObject>> objects;
     /// What happened to confirmed objects, oldest first.
     std::shared_ptr<const std::deque<ObjectEvent>> events;

@@ -175,8 +175,12 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
             object.last_seen    = node["last_seen"].as<double>(0.0);
             object.top_seen     = node["top_seen"].as<bool>(false);
             object.still_seen   = node["still_seen"].as<bool>(true);
-            object.state        = stateOf(node["state"].as<std::string>("active"));
-            if (const YAML::Node belief = node["existence"])
+            // In a hand when it was saved, and that hand may have let go since: it is looked for
+            // again, as one gone from where it was picked.
+            const bool held = !node["held_by"].as<std::string>("").empty();
+            object.state =
+                held ? ObjectState::kStale : stateOf(node["state"].as<std::string>("active"));
+            if (const YAML::Node belief = node["existence"]; belief && !held)
             {
                 object.existence = ExistenceBelief::restored(
                     {},
@@ -187,7 +191,7 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
             }
             else
             {
-                // No saved belief: as sure as its state says, as of its last sighting.
+                // No belief to go by: as sure as its state says, as of its last sighting.
                 const double probability = object.state == ObjectState::kActive ? 1.0 :
                                            object.state == ObjectState::kStale  ? 0.2 :
                                                                                   0.0;
@@ -204,12 +208,15 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
             object.operator_label  = node["operator_label"].as<std::string>("");
             object.operator_named  = node["operator_named"].as<bool>(false);
             object.removed_by      = node["removed_by"].as<std::string>("");
+            object.placed          = node["placed"].as<bool>(false);
+            object.words           = node["words"].as<std::string>("");
             // Restored, the newest counted sighting is the last seen.
             if (object.observations > 0)
             {
                 object.sighting_stamps = { object.last_seen };
             }
-            object.box_pinned = node["box_pinned"].as<bool>(false);
+            // In a hand, its box was saved where that hand was.
+            object.box_pinned = !held && node["box_pinned"].as<bool>(false);
             object.checked    = node["checked"].as<bool>(false);
             if (object.box_pinned)
             {
@@ -291,7 +298,7 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
             error = "objects.bin is truncated";
             return std::nullopt;
         }
-        std::vector<float> embedding(dimensions);
+        Embedding embedding(dimensions);
         objects.read(
             reinterpret_cast<char*>(embedding.data()),
             static_cast<std::streamsize>(dimensions * sizeof(float)));

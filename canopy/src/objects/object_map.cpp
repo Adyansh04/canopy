@@ -359,6 +359,24 @@ void ObjectMap::restore(std::vector<MappedObject> objects, int next_id)
         // Lifetimes are configuration, not saved: each belief takes its label's.
         object.existence.setPrior(params_.existence.priorFor(object.label()));
     }
+    held_.clear();
+    // Neighbours detectors give one label were told apart before they were saved, or they would be
+    // one; a label an operator gave since is no such sign.
+    apart_.clear();
+    for (std::size_t i = 0; i < objects_.size(); ++i)
+    {
+        for (std::size_t j = i + 1; j < objects_.size(); ++j)
+        {
+            const MappedObject& a = objects_[i];
+            const MappedObject& b = objects_[j];
+            if (confirmed(a) && confirmed(b) && a.label() == b.label() &&
+                a.operator_label.empty() && b.operator_label.empty() &&
+                detail::touching(a, b, params_.merge_gap))
+            {
+                apart_[{ std::min(a.id, b.id), std::max(a.id, b.id) }] = 1;
+            }
+        }
+    }
     // What rests on what is not saved: re-derived here, as integrate() would on the next frame.
     relateSupports();
     // The history goes on from the objects as restored: nothing has happened to them yet.

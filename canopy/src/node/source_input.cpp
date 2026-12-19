@@ -262,7 +262,8 @@ void WorldModelNode::createRobots()
                             .motion       = {},
                             .odometry_sub = nullptr,
                             .pace         = PaceKeeper(pace_mode_, pace_idle_s_),
-                            .noted_pace   = std::nullopt });
+                            .noted_pace   = std::nullopt,
+                            .self_frames  = self_frames_ });
         return;
     }
     for (const std::string& id : robot_names_)
@@ -279,7 +280,8 @@ void WorldModelNode::createRobots()
               .motion       = {},
               .odometry_sub = nullptr,
               .pace         = PaceKeeper(pace_mode_, pace_idle_s_),
-              .noted_pace   = std::nullopt });
+              .noted_pace   = std::nullopt,
+              .self_frames  = params.get("self_frames", std::vector<std::string>{}) });
         if (const auto unread = params.unread(); !unread.empty())
         {
             throw ConfigError(std::format("robot.{} has keys canopy does not read", id));

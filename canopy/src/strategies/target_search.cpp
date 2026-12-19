@@ -194,7 +194,7 @@ private:
         std::vector<const MappedObject*> shown;
         for (const auto& object : context.world->objects)
         {
-            if (context.world->shown(*object))
+            if (context.world->shown(*object) && object->held_by.empty())
             {
                 shown.push_back(object.get());
             }

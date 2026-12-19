@@ -263,6 +263,31 @@ TEST(ObjectMap, DropsWhatTheRobotsOwnBodyBoxHolds)
     }
 }
 
+TEST(ObjectMap, WhatAnOperatorCalledAnObjectDecidesWhichMasksJoinIt)
+{
+    // Masks of what stood on it once gave the table more votes as a bowl than as a table.
+    const Camera camera;
+    const Box    bowl{ "bowl", { 2.5, 1.3, 0.75 }, { 2.7, 1.5, 0.83 } };
+    const auto   pose = camera.pose(2.6, 0.6, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, pose, { kTable, kWall }, { kTable }, stamp));
+    }
+    MappedObject* table   = map.find(byLabel(map, "table")->id);
+    table->votes["bowl"]  = 3.0F * table->votes["table"];
+    table->operator_label = "table";
+    const int id          = table->id;
+    for (const double stamp : { 3.0, 4.0 })
+    {
+        fuse(map, render(camera, pose, { kTable, bowl, kWall }, { kTable, bowl }, stamp));
+    }
+    EXPECT_EQ(countActive(map), 2);
+    EXPECT_EQ(byLabel(map, "table")->id, id);
+    ASSERT_NE(byLabel(map, "bowl"), nullptr);
+    EXPECT_LT(byLabel(map, "bowl")->box_size.maxCoeff(), 0.35);
+}
+
 TEST(ObjectMap, CountsTwoCamerasAtOneInstantAsOneSighting)
 {
     // Two cameras catch a fragment in one render, a few ms apart; only the table is seen again.

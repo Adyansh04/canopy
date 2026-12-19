@@ -71,6 +71,68 @@ TEST(ObjectMoves, ATableMoved2mKeepsItsIdAndTakesItsNewPlace)
     EXPECT_NEAR(move->from->x(), 0.6, 0.15);
 }
 
+TEST(ObjectMoves, OfTwoNewOnesTheNearerIsTheOneThatMoved)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    const Box    near{ "crate", { 1.5, 1.0, 0.0 }, { 2.0, 1.6, 0.75 } };
+    const Box    far{ "crate", { 2.8, 1.0, 0.0 }, { 3.3, 1.6, 0.75 } };
+    const Box    start{ "crate", { 0.0, 1.0, 0.0 }, { 0.5, 1.6, 0.75 } };
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, pose, { start }, { start }, stamp));
+    }
+    ASSERT_NE(byLabel(map, "crate"), nullptr);
+    const int id                         = byLabel(map, "crate")->id;
+    map.find(id)->box_pinned             = true;
+    const Eigen::Vector2d where_it_stood = std::as_const(map).find(id)->box_centre;
+    // The farther one is mapped first, while something hides where the first stood.
+    const Box screen{ "screen", { -0.6, 0.0, 0.0 }, { 1.2, 0.05, 1.5 } };
+    for (const double stamp : { 3.0, 4.0 })
+    {
+        fuse(map, render(camera, pose, { screen, far }, { far }, stamp));
+    }
+    for (const double stamp : { 5.0, 6.0, 7.0, 8.0 })
+    {
+        fuse(map, render(camera, pose, { near, far }, { near, far }, stamp));
+    }
+    EXPECT_EQ(countActive(map), 2);
+    const MappedObject* moved = std::as_const(map).find(id);
+    ASSERT_NE(moved, nullptr);
+    EXPECT_NEAR(moved->box_centre.x(), 1.75, 0.1);
+    EXPECT_GT((moved->box_centre - where_it_stood).norm(), 1.0);
+    EXPECT_FALSE(moved->box_pinned);
+}
+
+TEST(ObjectMoves, OneFoundAgainOnItsOldSpotHasNotMoved)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, pose, { kHere }, { kHere }, stamp));
+    }
+    ASSERT_NE(byLabel(map, "table"), nullptr);
+    const int id = byLabel(map, "table")->id;
+    // Taken away until it is struck off, then put back.
+    for (int stamp = 3; stamp < 15; ++stamp)
+    {
+        fuse(map, render(camera, pose, { kThere }, {}, stamp));
+    }
+    ASSERT_EQ(std::as_const(map).find(id)->state, ObjectState::kRemoved);
+    for (const double stamp : { 15.0, 16.0 })
+    {
+        fuse(map, render(camera, pose, { kHere }, { kHere }, stamp));
+    }
+    ASSERT_NE(byLabel(map, "table"), nullptr);
+    EXPECT_EQ(byLabel(map, "table")->id, id);
+    const auto kinds = kindsOf(map, id);
+    EXPECT_EQ(kinds.back(), ObjectEvent::Kind::kSeenAgain);
+    EXPECT_THAT(kinds, ::testing::Not(::testing::Contains(ObjectEvent::Kind::kMoved)));
+}
+
 TEST(ObjectMoves, AMoveIsReportedWhenTheHistoryIsFull)
 {
     const Camera    camera = longView();

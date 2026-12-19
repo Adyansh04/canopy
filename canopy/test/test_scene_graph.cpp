@@ -237,6 +237,20 @@ TEST(SceneGraph, HoldsTheShownObjectsInTheirRoomsWithWhatTheyRestOn)
     }
 }
 
+TEST(SceneGraph, SaysWhoHoldsAnObject)
+{
+    const World   world    = twoRoomsAndACorridor();
+    WorldSnapshot snapshot = snapshotOf(world);
+    auto          mug      = thing(2, "mug", 2.6, 4.4);
+    mug->held_by           = "robot";
+    snapshot.objects[1]    = mug;
+    const Json objects     = Json::parse(sceneGraphJson(snapshot, 10.0, "map"))["objects"];
+    ASSERT_EQ(objects.size(), 2U);
+    EXPECT_FALSE(objects[0].contains("held_by"));
+    EXPECT_EQ(objects[1]["held_by"], "robot");
+    EXPECT_TRUE(objects[1]["relations"].empty());
+}
+
 TEST(SceneGraph, MeetsTheSchemaCanopyInstalls)
 {
     const Graph   graph;

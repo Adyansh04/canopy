@@ -41,6 +41,7 @@ add_library(canopy_core
   src/objects/object_cleanup.cpp
   src/objects/object_footprints.cpp
   src/objects/object_fusion.cpp
+  src/objects/object_handling.cpp
   src/objects/object_history.cpp
   src/objects/object_map.cpp
   src/objects/object_moves.cpp
@@ -99,6 +100,7 @@ target_link_libraries(canopy_core PRIVATE nlohmann_json::nlohmann_json)
 
 add_library(canopy_node
   src/node/detections.cpp
+  src/node/handling.cpp
   src/node/looks.cpp
   src/node/markers.cpp
   src/node/parameters.cpp
@@ -199,6 +201,9 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_object_fusion test/test_object_fusion.cpp TIMEOUT 120)
   target_link_libraries(test_object_fusion canopy_core)
+
+  ament_add_gmock(test_object_handling test/test_object_handling.cpp TIMEOUT 120)
+  target_link_libraries(test_object_handling canopy_core)
 
   ament_add_gmock(test_object_history test/test_object_history.cpp TIMEOUT 120)
   target_link_libraries(test_object_history canopy_core)
@@ -348,6 +353,8 @@ if(BUILD_TESTING)
   add_launch_test(test/test_find_objects.launch.py TARGET test_find_objects TIMEOUT 120)
   # The routine pace, a pace held, and a look asked for now, with the test as the detector.
   add_launch_test(test/test_look_now.launch.py TARGET test_look_now TIMEOUT 180)
+  # Objects a robot reports it picked, put down or lost, with the test as the detector and the hand.
+  add_launch_test(test/test_handling.launch.py TARGET test_handling TIMEOUT 180)
 
   canopy_add_lint_tests()
 endif()

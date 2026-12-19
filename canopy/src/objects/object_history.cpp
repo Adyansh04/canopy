@@ -38,13 +38,15 @@ int idNamed(std::string_view text)
     return std::stoi(std::string(text.substr(1)));
 }
 
-constexpr std::array<std::pair<ObjectEvent::Kind, std::string_view>, 6> kKindNames{ {
+constexpr std::array<std::pair<ObjectEvent::Kind, std::string_view>, 8> kKindNames{ {
     { ObjectEvent::Kind::kAppeared, "appeared" },
     { ObjectEvent::Kind::kMoved, "moved" },
     { ObjectEvent::Kind::kMissing, "missing" },
     { ObjectEvent::Kind::kSeenAgain, "seen_again" },
     { ObjectEvent::Kind::kRemoved, "removed" },
     { ObjectEvent::Kind::kMerged, "merged" },
+    { ObjectEvent::Kind::kPicked, "picked" },
+    { ObjectEvent::Kind::kPlaced, "placed" },
 } };
 
 }  // namespace
