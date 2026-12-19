@@ -35,7 +35,7 @@ jobs:
       - name: Install dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends python3-pip \
+          apt-get install -y --no-install-recommends curl python3-pip \
             "clang-format-${LLVM_VERSION}" "clang-tidy-${LLVM_VERSION}"
           for tool in clang-format clang-tidy run-clang-tidy; do
             update-alternatives --install "/usr/bin/${tool}" "${tool}" \
@@ -46,10 +46,35 @@ jobs:
           rosdep update --rosdistro lyrical
           rosdep install --from-paths src --ignore-src --rosdistro lyrical -y
 
+      - name: Install ctcache
+        id: ctcache
+        run: |
+          # ctcache (https://github.com/matus-chochlik/ctcache, Boost Software License) skips a file
+          # whose preprocessed source, config and options passed before; a finding is never stored.
+          curl -fsSL -o /usr/local/bin/clang-tidy-cache \
+            https://raw.githubusercontent.com/matus-chochlik/ctcache/2cb1c2bdd86f5e56a9044908f7c36a8a04a30ca2/src/ctcache/clang_tidy_cache.py
+          printf '#!/bin/bash\nexec python3 /usr/local/bin/clang-tidy-cache /usr/bin/clang-tidy "$@"\n' \
+            > /usr/local/bin/clang-tidy-cached
+          chmod +x /usr/local/bin/clang-tidy-cached
+          echo "CTCACHE_DIR=$GITHUB_WORKSPACE/.ctcache" >> "$GITHUB_ENV"
+          # ctcache does not hash clang-tidy's version: a new one, with new checks, starts empty.
+          echo "version=$(clang-tidy --version | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore clang-tidy's results
+        uses: actions/cache/restore@v6
+        with:
+          path: .ctcache
+          key: ctcache-${{ steps.ctcache.outputs.version }}-${{ github.ref_name }}-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: |
+            ctcache-${{ steps.ctcache.outputs.version }}-${{ github.ref_name }}-
+            ctcache-${{ steps.ctcache.outputs.version }}-main-
+
       - name: Build
         run: |
           source /opt/ros/lyrical/setup.bash
-          colcon build --cmake-args -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          colcon build --cmake-args -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCANOPY_REQUIRE_LINTERS=ON \
+            -DCANOPY_CLANG_TIDY_BINARY=/usr/local/bin/clang-tidy-cached
 
       - name: Test
         run: |
@@ -58,6 +83,14 @@ jobs:
           colcon test --executor sequential --return-code-on-test-failure || status=$?
           colcon test-result --verbose
           exit "${status}"
+
+      # Whatever became of this run, the next one need not check the same files again.
+      - name: Save clang-tidy's results
+        if: always() && steps.ctcache.outputs.version
+        uses: actions/cache/save@v6
+        with:
+          path: .ctcache
+          key: ctcache-${{ steps.ctcache.outputs.version }}-${{ github.ref_name }}-${{ github.sha }}-${{ github.run_attempt }}
 
       - name: Servers and editor
         working-directory: src/canopy
@@ -68,13 +101,12 @@ jobs:
           python3 -m unittest canopy/scripts/test_upgrade_world.py
 
   bench:
-    # Times canopy's core in Release, keeps the result as an artifact, and fails a pull request
-    # whose medians are more than 10 % slower than main's last run (canopy/bench/compare_bench.py).
+    # Times canopy's core in Release before and after a pull request, by turns on this one machine,
+    # and fails when a benchmark got more than 10 % slower (canopy/bench/compare_bench.py). GitHub's
+    # machines differ by up to half: a run of main on another one would say nothing about the code.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     container: ros:lyrical-ros-base
-    permissions:
-      contents: read
-      actions: read
     defaults:
       run:
         shell: bash
@@ -82,6 +114,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: src/canopy
+          fetch-depth: 2 # The pull request merged into its base, and that base.
 
       - name: Install dependencies
         run: |
@@ -91,53 +124,25 @@ jobs:
           rosdep install --from-paths src --ignore-src --rosdistro lyrical -y
 
       # Tracing on, so the tracepoint provider is compiled somewhere in CI.
-      - name: Build
+      - name: Build the base and the pull request
         run: |
           source /opt/ros/lyrical/setup.bash
-          colcon build --packages-up-to canopy --cmake-args -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTING=OFF -DCANOPY_BENCHMARKS=ON -DCANOPY_TRACING=ON
+          git config --global --add safe.directory "$PWD/src/canopy"
+          git -C src/canopy worktree add --quiet --detach "$PWD/base/canopy" HEAD^1
+          for side in base src; do
+            colcon build --base-paths "$side" --build-base "build-$side" \
+              --install-base "install-$side" --packages-up-to canopy --cmake-args \
+              -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCANOPY_BENCHMARKS=ON \
+              -DCANOPY_TRACING=ON
+          done
 
-      - name: Run
+      - name: Compare with the base
         run: |
-          build/canopy/bench_canopy --benchmark_repetitions=5 \
-            --benchmark_report_aggregates_only=true \
-            --benchmark_out=bench.json --benchmark_out_format=json
+          python3 src/canopy/canopy/bench/compare_bench.py \
+            build-base/canopy build-src/canopy --out bench
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: bench
-          path: bench.json
-
-      - name: Find main's last run
-        id: main
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUNS: ${{ github.api_url }}/repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1
-        run: |
-          run_id=$(python3 -c '
-          import json, os, urllib.request
-          request = urllib.request.Request(
-              os.environ["RUNS"], headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"]})
-          runs = json.load(urllib.request.urlopen(request))["workflow_runs"]
-          print(runs[0]["id"] if runs else "")')
-          echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
-
-      # A run of main without the artifact leaves nothing to compare.
-      - uses: actions/download-artifact@v4
-        if: steps.main.outputs.run_id != ''
-        continue-on-error: true
-        with:
-          name: bench
-          path: main
-          run-id: ${{ steps.main.outputs.run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Compare with main
-        if: github.event_name == 'pull_request'
-        run: |
-          if [[ ! -f main/bench.json ]]; then
-            echo "No benchmark run on main yet; nothing to compare."
-            exit 0
-          fi
-          python3 src/canopy/canopy/bench/compare_bench.py main/bench.json bench.json --threshold 0.10
+          path: bench
