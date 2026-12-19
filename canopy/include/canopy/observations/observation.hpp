@@ -101,6 +101,8 @@ struct ScanView
     double                           stamp  = 0.0;  ///< s.
     std::span<const Eigen::Vector3f> points;        ///< Map frame, m; held by the batch.
     Eigen::Vector3f                  origin = Eigen::Vector3f::Zero();  ///< Map frame, m.
+    /// Taken while the robot hardly turned: one swept in a turn puts everything beside its place.
+    bool steady = true;
 };
 
 using SourceView = std::variant<DepthView, ScanView>;
@@ -147,6 +149,8 @@ public:
 
     [[nodiscard]] std::span<const Observation> observations() const { return observations_; }
     [[nodiscard]] std::span<const SourceView>  views() const { return views_; }
+    /// The views, for what their sources cannot know, such as how the robot moved.
+    [[nodiscard]] std::span<SourceView> views() { return views_; }
     [[nodiscard]] bool empty() const { return observations_.empty() && views_.empty(); }
 
     /// Memory for work within the step, valid until releaseScratch().

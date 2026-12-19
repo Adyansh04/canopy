@@ -1,0 +1,31 @@
+# Looks at what the cameras show now and updates the world from it, for a task that knows the view
+# is worth it: the robot stands at a table, or has just put something down. canopy waits for the
+# robot to stand still, gives the detector two frames a second apart, and more while something in
+# view is new or missing, and answers once that is settled.
+
+# The robot that looks when canopy serves several; empty with one.
+string robot
+
+# The cameras to look through, by their names among canopy's sources; empty for all the robot has.
+string[] cameras
+
+# Words to look for besides the detector's own list, such as "toy robot". canopy remembers them, so
+# what they found is recognised later too.
+string[] also
+
+# Write the world to disk before answering, when canopy keeps it there.
+bool save true
+
+# How long to wait for a still robot and the detector's answers, s; 0 for canopy's own limit.
+float32 timeout_s
+---
+bool success
+
+# What the look did, or why there was none: the robot kept moving, or no detector answered.
+string message
+
+# What changed in the world while canopy looked, oldest first.
+ObjectEvent[] events
+
+# The objects the look saw, as the world has them now.
+WorldObject[] objects

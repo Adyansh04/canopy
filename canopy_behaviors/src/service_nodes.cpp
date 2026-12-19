@@ -6,11 +6,14 @@
 #include <behaviortree_cpp/decorators/loop_node.h>
 
 #include <algorithm>
+#include <canopy_msgs/msg/object_event.hpp>
 #include <cmath>
 #include <deque>
 #include <geometry_msgs/msg/pose_stamped.hpp>
+#include <initializer_list>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "canopy_behaviors/nodes.hpp"
@@ -254,6 +257,82 @@ BT::NodeStatus GetApproachPose::judge(const Response& response)
     setOutput("pose", response.pose);
     setOutput("target_id", response.target_id);
     return BT::NodeStatus::SUCCESS;
+}
+
+LookNow::LookNow(const std::string& name, const BT::NodeConfig& config, std::optional<RosHandle> ros)
+  : ServiceNode(name, config, std::move(ros))
+{}
+
+BT::PortsList LookNow::providedPorts()
+{
+    return basicPorts(
+        "/canopy/look_now",
+        {
+            BT::InputPort<std::string>(
+                "robot",
+                "",
+                "The robot that looks when canopy serves several; empty with one."),
+            BT::InputPort<std::vector<std::string>>(
+                "cameras",
+                "",
+                "The cameras to look through, such as head;chest; empty for all."),
+            BT::InputPort<std::vector<std::string>>(
+                "also",
+                "",
+                "Words to look for besides the detector's own list, such as toy robot;tea tin."),
+            BT::InputPort<bool>("save", true, "Write the world to disk once it has looked."),
+            BT::OutputPort<std::vector<std::string>>("object_ids", "The objects it saw."),
+            BT::OutputPort<std::vector<std::string>>("appeared", "Those new to the world."),
+            BT::OutputPort<std::vector<std::string>>("moved", "Those found somewhere else."),
+            BT::OutputPort<std::vector<std::string>>(
+                "gone",
+                "Those no longer where they were: missing or removed."),
+        });
+}
+
+std::string LookNow::fill(Request& request)
+{
+    const auto words = [this](const std::string& port) {
+        auto list = getInput<std::vector<std::string>>(port).value_or(std::vector<std::string>{});
+        std::erase(list, std::string());
+        return list;
+    };
+    request.robot   = getInput<std::string>("robot").value_or("");
+    request.cameras = words("cameras");
+    request.also    = words("also");
+    request.save    = getInput<bool>("save").value_or(true);
+    // canopy gives up a little earlier than the node, so that its reason gets here.
+    request.timeout_s =
+        static_cast<float>(std::max(1.0, getInput<double>("timeout_s").value_or(30.0) - 2.0));
+    return {};
+}
+
+BT::NodeStatus LookNow::judge(const Response& response)
+{
+    using Event = canopy_msgs::msg::ObjectEvent;
+    std::vector<std::string> seen;
+    for (const auto& object : response.objects)
+    {
+        seen.push_back(object.id);
+    }
+    const auto happened = [&response](std::initializer_list<std::string_view> kinds) {
+        std::vector<std::string> ids;
+        for (const Event& event : response.events)
+        {
+            if (std::ranges::find(kinds, event.kind) != kinds.end() &&
+                std::ranges::find(ids, event.id) == ids.end())
+            {
+                ids.push_back(event.id);
+            }
+        }
+        return ids;
+    };
+    setOutput("object_ids", seen);
+    setOutput("appeared", happened({ "appeared" }));
+    setOutput("moved", happened({ "moved" }));
+    setOutput("gone", happened({ "missing", "removed" }));
+    setOutput("message", response.message);
+    return response.success ? BT::NodeStatus::SUCCESS : fail(response.message);
 }
 
 WorldTrigger::WorldTrigger(

@@ -20,20 +20,25 @@
 #include <atomic>
 #include <canopy_msgs/msg/describe_request.hpp>
 #include <canopy_msgs/msg/description.hpp>
+#include <canopy_msgs/msg/detect_request.hpp>
 #include <canopy_msgs/msg/instance_mask_array.hpp>
 #include <canopy_msgs/msg/object_event.hpp>
 #include <canopy_msgs/msg/room_array.hpp>
 #include <canopy_msgs/msg/world_object_array.hpp>
 #include <canopy_msgs/srv/find_objects.hpp>
 #include <canopy_msgs/srv/get_approach_pose.hpp>
+#include <canopy_msgs/srv/look_now.hpp>
 #include <canopy_msgs/srv/next_viewpoint.hpp>
 #include <canopy_msgs/srv/object_history.hpp>
 #include <canopy_msgs/srv/report_viewpoint.hpp>
+#include <canopy_msgs/srv/set_pace.hpp>
 #include <chrono>
 #include <cstdint>
 #include <deque>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <functional>
+#include <limits>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -60,6 +65,8 @@
 
 #include "canopy/describe/describe_scheduler.hpp"
 #include "canopy/frames/keyframes.hpp"
+#include "canopy/frames/look.hpp"
+#include "canopy/frames/pace.hpp"
 #include "canopy/frames/stillness.hpp"
 #include "canopy/map/coverage_map.hpp"
 #include "canopy/map/wall_layers.hpp"
@@ -152,10 +159,13 @@ private:
      *         not among them.
      */
     void createStrategies();
-    /// Creates a feed and its still-image publisher for each camera in camera_specs_.
+    /// Creates a feed and its keyframe publishers for each camera in camera_specs_.
     void createCameraFeeds();
     /// Fuses what the sources other than cameras sent, one batch per step.
     void drainSources();
+    /// Has the cameras that have any of @p missed in view look again: a LiDAR sees small things
+    /// with a ray or two, so where a camera can look it has the say.
+    void askCameras(std::span<const int> missed, double stamp);
     /// A LiDAR scan's returns into the wall band.
     void integrateScan(const ScanView& scan);
     /// Creates the subscriptions, each camera's topics among them.
@@ -191,6 +201,7 @@ private:
         CameraFeed(std::string feed_name, bool credits_coverage, double history_s);
 
         std::string                     name;
+        std::size_t                     place  = 0;  // Its place in cameras_, as looks name it.
         SourceId                        source = 0;  // Its place among the sources.
         std::size_t                     robot  = 0;  // Index into robots_ of its robot.
         std::string                     depth_topic;
@@ -210,15 +221,51 @@ private:
         rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr             color_sub;
         rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr        info_sub;
         rclcpp::Subscription<canopy_msgs::msg::InstanceMaskArray>::SharedPtr masks_sub;
-        // Its keyframes, for a detector too slow to spend on the other frames.
+        // Its keyframes, for a detector too slow to spend on the other frames: as requests for one
+        // that takes words and an order, and as plain images for whoever shows or reads them.
         rclcpp_lifecycle::LifecyclePublisher<sensor_msgs::msg::Image>::SharedPtr still_pub;
+        rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::DetectRequest>::SharedPtr request_pub;
         // Colour frames waiting for their transforms before the keyframe rules judge them.
         std::deque<sensor_msgs::msg::Image::ConstSharedPtr> pending_color;
         // Keyframes given to the detector whose masks have not come back, oldest first.
-        std::deque<Keyframe>  keyframes;
-        std::vector<KeptView> recent_views;  // The newest keyframes' cameras in the map.
+        std::deque<Keyframe> keyframes;
+        KeyframeChooser      given;  // Which of its frames become keyframes.
+        // Which answers of a detector that reads the camera itself are used at the routine pace.
+        KeyframeChooser streamed;
+        double          fused_s = -std::numeric_limits<double>::infinity();  // The last answer's.
         // The next still frame is a keyframe whatever the rules say: a second look's first.
         bool force_keyframe = false;
+
+        /// Something reads its keyframes.
+        [[nodiscard]] bool keyframesRead() const
+        {
+            return still_pub->get_subscription_count() > 0 ||
+                   request_pub->get_subscription_count() > 0;
+        }
+    };
+
+    /// A source besides the cameras, as it runs.
+    struct SourceFeed
+    {
+        std::unique_ptr<SourceAdapter> adapter;
+        std::size_t                    robot = 0;  // Index into robots_ of its robot.
+        double taken_s = -std::numeric_limits<double>::infinity();  // When it was last read.
+        // What it left in doubt then: something seen once, and objects it did not find.
+        bool             glimpsed = false;
+        std::vector<int> missed;
+    };
+
+    /// A look a task asked for, until it is answered.
+    struct ActiveLook
+    {
+        std::shared_ptr<rmw_request_id_t> header;
+        Look                              look;
+        double                            asked_s    = 0.0;
+        double                            deadline_s = 0.0;
+        std::vector<std::string>          also;  // Words to look for.
+        bool                              save = true;
+        std::vector<ObjectEvent>          events;  // What happened to objects since it was asked.
+        std::set<int>                     seen;    // The objects its frames showed.
     };
 
     void onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& map);
@@ -250,6 +297,14 @@ private:
     void onObjectHistory(
         const canopy_msgs::srv::ObjectHistory::Request::SharedPtr&  request,
         const canopy_msgs::srv::ObjectHistory::Response::SharedPtr& response) const;
+    /// Looks through a robot's cameras now; answered once what they show is settled.
+    void onLookNow(
+        const std::shared_ptr<rmw_request_id_t>&             header,
+        const canopy_msgs::srv::LookNow::Request::SharedPtr& request);
+    /// Holds a robot's pace for a while, over the one canopy picks.
+    void onSetPace(
+        const canopy_msgs::srv::SetPace::Request::SharedPtr&  request,
+        const canopy_msgs::srv::SetPace::Response::SharedPtr& response);
     /// Answered from the saver's thread, once the world is written.
     void onSave(const std::shared_ptr<rmw_request_id_t>& header);
     /// Takes world_dir's world as it is on disk now, e.g. after a map editor changed it.
@@ -297,6 +352,38 @@ private:
      */
     template <typename Work>
     void guard(const char* name, Work&& work);
+
+    /// How often robot @p robot's cameras and sensors are used now.
+    [[nodiscard]] Pace paceOf(std::size_t robot) const;
+    /// When @p camera's frames are keyframes, at its robot's pace.
+    [[nodiscard]] const KeyframeRule& keyframeRuleOf(const CameraFeed& camera) const;
+    /// Logs each robot's pace when it changes.
+    void notePaces();
+    /// Whether a look asked for needs @p camera's still frame of @p stamp.
+    [[nodiscard]] bool lookWants(const CameraFeed& camera, double stamp) const;
+    /// Whether the answer of a detector that reads the camera itself is used: at the routine pace,
+    /// only those a detector of keyframes would have been asked for.
+    [[nodiscard]] bool
+    takesStreamed(CameraFeed& camera, const std::string& frame, double stamp, FrameMotion motion);
+    /// Tells the keyframe rules and the looks what a still frame's detections left in doubt.
+    void noteLooked(CameraFeed& camera, double stamp, bool streamed, const FusionOutcome& fused);
+    /// Answers the looks that have seen enough, and those out of time.
+    void stepLooks();
+    /// Publishes what @p look changed, saves if it asked for that, and answers it.
+    void finishLook(const ActiveLook& look);
+    /// Answers every look still waiting that there will be none, because of @p why.
+    void abandonLooks(const std::string& why);
+    /// What a detector of @p camera looks for besides its own list.
+    [[nodiscard]] std::vector<std::string> wordsFor(const CameraFeed& camera) const;
+    /// Notes that the world is no longer as it was saved: an object, a room or what it is called.
+    void markChanged()
+    {
+        dirty_   = true;
+        changed_ = true;
+    }
+    /// Whether the world should be written now: a change is worth a save, and so is what moved on
+    /// only beliefs and coverage while a robot explores, or for long enough at the routine pace.
+    [[nodiscard]] bool autosaveDue() const;
 
     /// Integrates queued depth frames and masks old enough for their transform to exist.
     void integratePending();
@@ -486,6 +573,14 @@ private:
     double       settle_s_             = 1.0;
     double       still_view_rad_       = 0.05;
     KeyframeRule keyframe_rule_;
+    /// At the routine pace: pace.routine.*, with keyframe.*'s view limits.
+    KeyframeRule routine_rule_{ .period_s = 60.0, .min_gap_s = 10.0, .max_rechecks = 4 };
+    double       routine_source_gap_s_      = 5.0;    // Between two reads of a LiDAR or 3D source.
+    double       routine_autosave_period_s_ = 600.0;  // While only beliefs and coverage move on.
+    PaceMode     pace_mode_                 = PaceMode::kAuto;
+    double       pace_idle_s_               = 180.0;
+    LookRule     look_rule_;
+    double       look_timeout_s_     = 20.0;
     std::size_t  keyframe_max_       = 80;
     double       keyframe_max_age_s_ = 180.0;
     double       tf_wait_s_          = 0.2;
@@ -569,6 +664,7 @@ private:
         std::uint32_t       id     = 0;
         bool                glance = false;  // A second look at a glimpse.
         std::optional<bool> reached;         // Unset until the tree reports it.
+        std::size_t         robot = 0;       // Index into robots_ of who was sent.
     };
     std::vector<Visit>       visits_;  // Every viewpoint issued, in order, for RViz.
     nav_msgs::msg::Path      trail_;   // Where the robot has walked, for RViz.
@@ -581,7 +677,7 @@ private:
     // Made at configure; next() runs on the planner's thread only.
     // Each robot's own strategies, by name: a strategy keeps the state of one exploration.
     std::vector<std::map<std::string, std::unique_ptr<ExplorationStrategy>, std::less<>>> strategies_;
-    std::vector<std::unique_ptr<SourceAdapter>> sources_;  // Besides cameras, configure to cleanup.
+    std::vector<SourceFeed> sources_;  // Besides cameras, configure to cleanup.
 
     std::deque<CameraFeed> cameras_;  // A deque: callbacks hold references into it.
     std::vector<float>     depth_scratch_;
@@ -593,6 +689,8 @@ private:
         std::string                                              odom_topic;
         std::deque<MotionSample>                                 motion;
         rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odometry_sub;
+        PaceKeeper                                               pace;
+        std::optional<Pace>                                      noted_pace;  // Last logged.
     };
     std::vector<RobotFeed>      robots_;  // At least one; the first answers requests naming none.
     std::vector<std::string>    robot_names_;  // The robots parameter; empty for a single robot.
@@ -602,6 +700,14 @@ private:
     double last_scan_fusion_ = -1e9;  // When scans alone last went to the objects, s.
     std::map<std::string, std::deque<std::vector<std::uint8_t>>> room_views_;  // JPEGs by room id.
     bool                                                         dirty_ = false;
+    bool                  changed_ = false;  // Dirty by more than beliefs and coverage.
+    rclcpp::Time          last_save_{ 0, 0, RCL_ROS_TIME };
+    bool                  explored_ = false;  // Loaded from disk, or an exploration of it finished.
+    std::list<ActiveLook> looks_;
+    /// Words tasks had detectors look for that found something, newest first: looked for from then
+    /// on, so that those objects are recognised again.
+    std::deque<std::string>      words_;
+    static constexpr std::size_t kMaxWords = 16;  // Each costs a detector a pass per frame.
     // Frames since the last viewpoint, by what became of them.
     struct FrameTally
     {
@@ -610,11 +716,13 @@ private:
         int no_depth = 0;
         int no_pose  = 0;
         int dropped  = 0;  // Pushed out of a full queue before its turn came.
+        int idle     = 0;  // Not needed at the routine pace.
     };
     FrameTally depth_tally_;
     FrameTally mask_tally_;
     int        keyframes_taken_ = 0;  // Since the last viewpoint.
     int        views_moving_    = 0;  // Still frames viewStill rejected, since the last viewpoint.
+    int        keyframes_published_ = 0;  // Since ~/timing was last published.
     // Time this node's own work takes, since the last viewpoint: what keeps the world model
     // real time beside a detector's queue.
     /// One timed path, counted twice: since the last viewpoint, for that viewpoint's log line, and
@@ -665,6 +773,8 @@ private:
     rclcpp::Service<canopy_msgs::srv::FindObjects>::SharedPtr     find_objects_srv_;
     rclcpp::Service<canopy_msgs::srv::GetApproachPose>::SharedPtr approach_srv_;
     rclcpp::Service<canopy_msgs::srv::ObjectHistory>::SharedPtr   history_srv_;
+    rclcpp::Service<canopy_msgs::srv::LookNow>::SharedPtr         look_now_srv_;
+    rclcpp::Service<canopy_msgs::srv::SetPace>::SharedPtr         set_pace_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            save_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            reload_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            clean_up_srv_;

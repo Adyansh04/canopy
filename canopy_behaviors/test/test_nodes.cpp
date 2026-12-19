@@ -9,6 +9,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -359,6 +360,180 @@ TEST_F(CanopyNodes, QueriesFindObjectsAndApproachPosesHandOnWhatCanopyFound)
     EXPECT_THAT(board.get<std::vector<std::string>>("all"), ::testing::ElementsAre("O2", "O4"));
     EXPECT_EQ(board.get<std::string>("at"), "O2");
     EXPECT_DOUBLE_EQ(board.get<geometry_msgs::msg::PoseStamped>("pose").pose.position.y, 2.5);
+}
+
+TEST_F(CanopyNodes, AServerThatIsNotThereIsWaitedForOnlyAsLongAsTheTreeSays)
+{
+    Stubs stubs;
+    stubs.start();
+    auto tree = stubs.factory().createTreeFromText(
+        treeOf(R"(<LookNow timeout_s="60" server_timeout_s="0.2" message="{message}"/>)"));
+
+    const auto started = std::chrono::steady_clock::now();
+    EXPECT_EQ(run(tree), BT::NodeStatus::FAILURE);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, 3s);
+    EXPECT_EQ(tree.rootBlackboard()->get<std::string>("message"), "/canopy/look_now is not there");
+}
+
+TEST_F(CanopyNodes, LookNowAsksForWhatTheTaskNamesAndHandsOnWhatChanged)
+{
+    using LookNowSrv = canopy_msgs::srv::LookNow;
+    Stubs               stubs;
+    std::mutex          mutex;
+    LookNowSrv::Request asked;  // Guarded by mutex.
+    const auto          look = stubs.server->create_service<LookNowSrv>(
+        "/canopy/look_now",
+        [&](const std::shared_ptr<LookNowSrv::Request>&  request,
+            const std::shared_ptr<LookNowSrv::Response>& response) {
+            const std::lock_guard<std::mutex> lock(mutex);
+            asked             = *request;
+            response->success = true;
+            response->message = "saw 2 objects";
+            response->objects.resize(2);
+            response->objects[0].id = "O2";
+            response->objects[1].id = "O7";
+            const auto happened     = [&](const std::string& id, const std::string& kind) {
+                canopy_msgs::msg::ObjectEvent event;
+                event.id   = id;
+                event.kind = kind;
+                response->events.push_back(event);
+            };
+            happened("O7", "appeared");
+            happened("O3", "missing");
+            happened("O3", "removed");
+            happened("O2", "moved");
+        });
+    stubs.start();
+    auto tree = stubs.factory().createTreeFromText(treeOf(R"(
+        <LookNow cameras="head" also="toy robot;tea tin" save="false" timeout_s="12"
+                 object_ids="{saw}" appeared="{new}" moved="{moved}" gone="{gone}"/>)"));
+
+    EXPECT_EQ(run(tree), BT::NodeStatus::SUCCESS);
+    const auto& board = *tree.rootBlackboard();
+    const auto  ids   = [&board](const std::string& key) {
+        return board.get<std::vector<std::string>>(key);
+    };
+    EXPECT_THAT(ids("saw"), ::testing::ElementsAre("O2", "O7"));
+    EXPECT_THAT(ids("new"), ::testing::ElementsAre("O7"));
+    EXPECT_THAT(ids("moved"), ::testing::ElementsAre("O2"));
+    EXPECT_THAT(ids("gone"), ::testing::ElementsAre("O3"));
+    const std::lock_guard<std::mutex> lock(mutex);
+    EXPECT_THAT(asked.cameras, ::testing::ElementsAre("head"));
+    EXPECT_THAT(asked.also, ::testing::ElementsAre("toy robot", "tea tin"));
+    EXPECT_FALSE(asked.save);
+    // canopy's own limit comes first, so the node hears why there was no look.
+    EXPECT_FLOAT_EQ(asked.timeout_s, 10.0F);
+}
+
+TEST_F(CanopyNodes, LookNowLooksThroughEveryCameraAndSavesUnlessToldOtherwise)
+{
+    using LookNowSrv = canopy_msgs::srv::LookNow;
+    Stubs             stubs;
+    std::atomic<bool> as_expected{ false };
+    const auto        look = stubs.server->create_service<LookNowSrv>(
+        "/canopy/look_now",
+        [&](const std::shared_ptr<LookNowSrv::Request>&  request,
+            const std::shared_ptr<LookNowSrv::Response>& response) {
+            as_expected = request->cameras.empty() && request->also.empty() && request->save;
+            response->message = "the robot kept moving";
+        });
+    stubs.start();
+    auto tree =
+        stubs.factory().createTreeFromText(treeOf(R"(<LookNow also="" message="{message}"/>)"));
+
+    EXPECT_EQ(run(tree), BT::NodeStatus::FAILURE);
+    EXPECT_TRUE(as_expected);
+    EXPECT_EQ(tree.rootBlackboard()->get<std::string>("message"), "the robot kept moving");
+}
+
+/// A set_pace stub that keeps what it was asked.
+struct PaceStub
+{
+    std::mutex                                            mutex;
+    std::vector<std::string>                              asked;  // Guarded by mutex.
+    rclcpp::Service<canopy_msgs::srv::SetPace>::SharedPtr service;
+
+    void serveOn(const rclcpp::Node::SharedPtr& node)
+    {
+        using SetPace = canopy_msgs::srv::SetPace;
+        service       = node->create_service<SetPace>(
+            "/canopy/set_pace",
+            [this](
+                const std::shared_ptr<SetPace::Request>&  request,
+                const std::shared_ptr<SetPace::Response>& response) {
+                const std::lock_guard<std::mutex> lock(mutex);
+                asked.push_back(request->pace + (request->for_s > 0.0F ? " for a while" : ""));
+                response->success = true;
+            });
+    }
+
+    /// What was asked, once @p count requests are in or a second has passed.
+    std::vector<std::string> after(std::size_t count)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + 1s;
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            {
+                const std::lock_guard<std::mutex> lock(mutex);
+                if (asked.size() >= count)
+                {
+                    return asked;
+                }
+            }
+            std::this_thread::sleep_for(10ms);
+        }
+        const std::lock_guard<std::mutex> lock(mutex);
+        return asked;
+    }
+};
+
+TEST_F(CanopyNodes, WithPaceHoldsThePaceWhileItsChildRunsAndThenLetsGo)
+{
+    Stubs    stubs;
+    PaceStub stub;
+    stub.serveOn(stubs.server);
+    stubs.start();
+    // hold_s is renewed at half of it: once here, 0.5 s into the child's 0.8 s.
+    auto tree = stubs.factory().createTreeFromText(
+        treeOf(R"(<WithPace pace="explore" hold_s="1.0"><Sleep msec="800"/></WithPace>)"));
+
+    // Discovery of the stub may take a moment, and the child does not wait for it.
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto client = stubs.client->create_client<canopy_msgs::srv::SetPace>("/canopy/set_pace");
+    ASSERT_TRUE(client->wait_for_service(deadline - std::chrono::steady_clock::now()));
+    EXPECT_EQ(run(tree), BT::NodeStatus::SUCCESS);
+    const std::vector<std::string> asked = stub.after(3);
+    ASSERT_GE(asked.size(), 2U);
+    EXPECT_EQ(asked.front(), "explore for a while");
+    EXPECT_EQ(asked.back(), "auto");
+    EXPECT_EQ(std::ranges::count(asked, "auto"), 1);
+}
+
+TEST_F(CanopyNodes, WithPaceLetsGoWhenItIsHalted)
+{
+    Stubs    stubs;
+    PaceStub stub;
+    stub.serveOn(stubs.server);
+    stubs.start();
+    const auto client = stubs.client->create_client<canopy_msgs::srv::SetPace>("/canopy/set_pace");
+    ASSERT_TRUE(client->wait_for_service(5s));
+    auto tree = stubs.factory().createTreeFromText(
+        treeOf(R"(<WithPace pace="routine"><Sleep msec="60000"/></WithPace>)"));
+    EXPECT_EQ(run(tree, 1s), BT::NodeStatus::RUNNING);
+    tree.haltTree();
+    EXPECT_THAT(stub.after(2), ::testing::ElementsAre("routine for a while", "auto"));
+}
+
+TEST_F(CanopyNodes, WithPaceRunsItsChildWhetherCanopyIsThereOrNot)
+{
+    Stubs stubs;
+    stubs.start();
+    auto tree = stubs.factory().createTreeFromText(
+        treeOf(R"(<WithPace pace="explore"><Sleep msec="50"/></WithPace>)"));
+    EXPECT_EQ(run(tree), BT::NodeStatus::SUCCESS);
+    auto wrong = stubs.factory().createTreeFromText(
+        treeOf(R"(<WithPace pace="fast"><AlwaysSuccess/></WithPace>)"));
+    EXPECT_EQ(run(wrong), BT::NodeStatus::FAILURE);
 }
 
 TEST_F(CanopyNodes, LookAroundTurnsByTheDifferenceToEachNextHeading)

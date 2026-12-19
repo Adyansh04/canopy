@@ -45,6 +45,7 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
     // The boxes as shown: the map's outline where it gave one.
     world.objects = objects_.objects();
     world.events.assign(objects_.events().begin(), objects_.events().end());
+    world.words.assign(words_.begin(), words_.end());
     for (MappedObject& object : world.objects)
     {
         const Footprint box = footprintOf(object);
@@ -145,7 +146,7 @@ void WorldModelNode::finishSave(const SaveOutcome& outcome)
     }
     if (!outcome.failure.empty())
     {
-        dirty_ = true;
+        markChanged();
     }
     trace::saveDone(outcome.failure.empty());
 }
@@ -161,6 +162,8 @@ void WorldModelNode::requestSave(const std::function<void(const std::string&)>& 
     }
     // What changes from here on is the next save's.
     dirty_            = false;
+    changed_          = false;
+    last_save_        = now();
     const auto save   = std::make_shared<const SaveJob>(std::move(*job));
     const bool queued = saver_worker_->post([this, save, done] {
         auto outcome = std::make_shared<const SaveOutcome>(writeSave(*save));
@@ -171,7 +174,7 @@ void WorldModelNode::requestSave(const std::function<void(const std::string&)>& 
     });
     if (!queued)
     {
-        dirty_ = true;
+        markChanged();
         done("the saver is busy");
     }
 }

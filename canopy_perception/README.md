@@ -37,7 +37,7 @@ colcon build --symlink-install --packages-select canopy_perception
 | Direction | Name | Type |
 |---|---|---|
 | Sub | `color/image_raw` (detector) | `sensor_msgs/Image`, best effort, depth 1: the newest frame |
-| Sub | `still_image` with `still_frames` (detector) | `sensor_msgs/Image`, reliable, depth 64: keyframes, queued |
+| Sub | `still_request` with `still_frames` (`detector`, `mock_detector`) | `canopy_msgs/DetectRequest`, reliable, depth 64: keyframes, queued, those something waits for first; its words are looked for besides `phrases`, less those that only narrow one ("red mug" of "mug") |
 | Pub | `~/queue` (detector) | `std_msgs/UInt32`, latched: keyframes waiting or being segmented; a tree waits for 0 before it saves the world |
 | Sub | `object_poses`, `depth/image_raw`, `camera_info` (mock) | `vision_msgs/Detection3DArray` in the camera frame, `sensor_msgs/Image`, `sensor_msgs/CameraInfo` |
 | Sub | `color/image_raw` (mock) | `sensor_msgs/Image`, rgb8 or bgr8, best effort, depth 1: the frame its overlay is drawn on |
@@ -65,7 +65,7 @@ colcon build --symlink-install --packages-select canopy_perception
 | `segment_service` | empty | A `sam3_inference_msgs/srv/SegmentObjects` service to segment with instead of the model server, which then only embeds. Its type's package must be in the workspace. |
 | `segment_service_type` | `sam3_inference_msgs/srv/SegmentObjects` | The service's type: any with the same fields, such as a robot's own copy of it. |
 | `detect_rate_hz` | 1.0 | How soon after an answer the next question about a live stream is asked; keyframes go as soon as the last answer is in. |
-| `still_frames` | true | Read `still_image`, the world model's keyframes, rather than `color/image_raw`: the model's time is spent only on frames the world model keeps masks from, one per view. |
+| `still_frames` | true | Read `still_request`, the world model's keyframes, rather than `color/image_raw`: the model's time is spent only on frames the world model keeps masks from, one per view. |
 | `max_queue` | 64 | Keyframes held while the model works; past it the oldest view is dropped, with a warning. |
 | `retry_delay_s` | 5.0 | A keyframe that failed is asked about once more after this long. |
 | `request_timeout_s` | 60.0 | A segmentation service request unanswered this long is given up on and its keyframe retried. |
@@ -81,7 +81,8 @@ The segmenter takes `server_address`, `segment_service` (as the detector's), `ma
 `box_threshold`, `text_threshold`, `zmq_timeout_ms` (also how long it waits on the service) and
 `cameras`, a list of `name=topic` such as `["chest=/chest_camera/color/image_raw"]`.
 
-`config/mock_detector.yaml` sets the mock's latency, rate, box margin and minimum mask size.
+`config/mock_detector.yaml` sets the mock's latency, rate, box margin and minimum mask size, and
+with `still_frames` has it answer keyframes as `detector` does, rather than the camera's stream.
 `config/mock_observation_source.yaml` sets the 3D mock's rate, sensor frame, range, field of
 view, noise, dropout and seed, and how a box is seen in the cloud (`min_points`, `box_margin_m`,
 `floor_clearance_m`). Its `labels` come from the launch that runs it, like the detector's
@@ -98,7 +99,8 @@ segmenter's server address, timeout and limits; canopy's `world_model.launch.py`
   it was cut from rather than the newest one.
 - `DepthView` and `Intrinsics` read a 32FC1 depth image and its pinhole parameters.
 - `slugify` turns a phrase into the id it is published under: "Red Block" is `red_block`;
-  `isInstanceOf` takes a numbered body (`chair_3`) as an instance of its class.
+  `isInstanceOf` takes a numbered body (`chair_3`) as an instance of its class, and `narrows` a
+  phrase that only says more about another ("red mug" of "mug").
 - `countPointsInBox` counts the cloud points in an oriented box, the floor under it left out.
 - `drawMasks` tints instance masks over the image they were cut from and labels them, each label
   in its own colour (`labelColour`).
@@ -112,12 +114,12 @@ their wire protocol. The socket handling lives in `canopy_perception/host_client
 ## Running
 
 Start the server and the world model first (`servers/README.md`, `canopy/README.md`), then one
-detector per camera, on the world model's still frames of it:
+detector per camera, on the world model's keyframes of it:
 
 ```bash
 ros2 run canopy_perception detector --ros-args \
   --params-file $(ros2 pkg prefix canopy_perception)/share/canopy_perception/config/detector.yaml \
-  -r still_image:=/canopy/camera/still_image
+  -r still_request:=/canopy/camera/still_request
 ```
 
 With `still_frames: false`, as in `config/detector_yoloe.yaml`, remap `color/image_raw` to the
@@ -129,7 +131,8 @@ remaps.
 | Test | Covers |
 |---|---|
 | `test_depth_history` | Pairing a late mask with its own frame, refusing one outside the tolerance, and dropping frames past the window or the frame cap. |
-| `test_phrase` | Phrases as ids, and numbered bodies as instances of a class. |
+| `test_phrase` | Phrases as ids, numbered bodies as instances of a class, and phrases that only narrow another. |
+| `test_phrases` | What the detector is asked for: its list, the wording of an entry, and a task's words besides it. |
 | `test_cloud_box` | Cloud points in a box: its margins, the floor under it left out, its orientation. |
 | `test_mask_overlay` | Masks drawn over their image: a colour per label, the mask tinted and the rest of its box left, a mask off the image clipped. |
 | `test_detector` | The detector against a stub server: the request encoding, the mask message, the image's own stamp, and a phrase list that is re-read rather than cached. |

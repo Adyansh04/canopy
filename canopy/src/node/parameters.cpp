@@ -325,6 +325,35 @@ void WorldModelNode::declareParameters()
         declare_parameter<int>("keyframe.max", static_cast<int>(keyframe_max_))));
     declareInto(*this, "keyframe.max_age_s", keyframe_max_age_s_);
 
+    const std::string mode  = declare_parameter<std::string>("pace.mode", "auto");
+    const auto        named = paceModeNamed(mode);
+    if (!named)
+    {
+        throw ConfigError(std::format("pace.mode is auto, explore or routine, not '{}'", mode));
+    }
+    pace_mode_ = *named;
+    declareInto(*this, "pace.idle_s", pace_idle_s_);
+    routine_rule_.min_turn_rad = keyframe_rule_.min_turn_rad;
+    routine_rule_.min_move_m   = keyframe_rule_.min_move_m;
+    declareInto(*this, "pace.routine.frame_gap_s", routine_rule_.min_gap_s);
+    declareInto(*this, "pace.routine.view_period_s", routine_rule_.period_s);
+    declareInto(*this, "pace.routine.max_rechecks", routine_rule_.max_rechecks);
+    declareInto(*this, "pace.routine.source_gap_s", routine_source_gap_s_);
+    declareInto(*this, "pace.routine.autosave_period_s", routine_autosave_period_s_);
+    declareInto(*this, "look.min_frames", look_rule_.min_frames);
+    declareInto(*this, "look.max_frames", look_rule_.max_frames);
+    declareInto(*this, "look.timeout_s", look_timeout_s_);
+    if (look_rule_.min_frames < 1 || look_rule_.max_frames < look_rule_.min_frames)
+    {
+        throw ConfigError(std::format(
+            "look.min_frames must be 1 or more and look.max_frames no fewer, got {} and {}",
+            look_rule_.min_frames,
+            look_rule_.max_frames));
+    }
+    // Frames closer together than an absence's gap would count as one look.
+    routine_rule_.recheck_gap_s = objects_.params().view_absence_gap_s;
+    look_rule_.gap_s            = objects_.params().view_absence_gap_s;
+
     // A site's boundary and keep-out zones as Nav2's keepout filter reads them: exploration and
     // the camera pass then plan only where the robot may go. Empty: off.
     declareInto(*this, "planning.keepout_mask_topic", keepout_topic_);

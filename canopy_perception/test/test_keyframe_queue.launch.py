@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Runs the detector on keyframes against a slow stub segmentation service: a burst of keyframes,
 more than the service answers in the time, comes back as one mask array per keyframe, in order,
-and the queue drains to zero. No model server, simulator or GPU.
+and the queue drains to zero; one something waits for goes before those queued, and is searched for
+its own words too. No model server, simulator or GPU.
 
 Skipped where sam3_inference_msgs is not built, as in a workspace without sam3_inference.
 """
@@ -20,7 +21,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image
 from std_msgs.msg import UInt32
 
-from canopy_msgs.msg import InstanceMaskArray
+from canopy_msgs.msg import DetectRequest, InstanceMaskArray
 
 try:
     from sam3_inference_msgs.msg import Segment
@@ -28,7 +29,7 @@ try:
 except ImportError:
     SegmentObjects = None
 
-KEYFRAME_TOPIC = "/world_model/front/still_image"
+KEYFRAME_TOPIC = "/world_model/front/still_request"
 MASK_TOPIC = "/detector/instance_masks"
 QUEUE_TOPIC = "/detector/queue"
 SERVICE = "/stub/segment_objects"
@@ -48,7 +49,7 @@ def generate_test_description():
                 executable="detector",
                 name="detector",
                 output="screen",
-                remappings=[("still_image", KEYFRAME_TOPIC)],
+                remappings=[("still_request", KEYFRAME_TOPIC)],
                 parameters=[
                     {
                         "segment_service": SERVICE,
@@ -76,9 +77,12 @@ class TestKeyframeQueue(unittest.TestCase):
         cls.node = RclpyNode("keyframe_queue_probe")
         cls.node.create_service(SegmentObjects, SERVICE, cls._answer)
         cls.keyframes = cls.node.create_publisher(
-            Image, KEYFRAME_TOPIC, QoSProfile(depth=64, reliability=ReliabilityPolicy.RELIABLE)
+            DetectRequest,
+            KEYFRAME_TOPIC,
+            QoSProfile(depth=64, reliability=ReliabilityPolicy.RELIABLE),
         )
         cls.received = []
+        cls.prompts = {}
         cls.node.create_subscription(
             InstanceMaskArray, MASK_TOPIC, lambda msg: cls.received.append(msg), 64
         )
@@ -100,6 +104,7 @@ class TestKeyframeQueue(unittest.TestCase):
     @classmethod
     def _answer(cls, request, response):
         time.sleep(ANSWER_S)
+        cls.prompts[cls._stamp(request.image)] = list(request.prompts)
         segment = Segment(label="ladder", score=0.9)
         segment.roi.x_offset, segment.roi.y_offset, segment.roi.width, segment.roi.height = (
             4,
@@ -115,35 +120,55 @@ class TestKeyframeQueue(unittest.TestCase):
         response.segments = [segment]
         return response
 
+    @staticmethod
+    def _stamp(image):
+        return image.header.stamp.sec, image.header.stamp.nanosec
+
+    def _keyframe(self, number, **request):
+        image = Image(height=HEIGHT, width=WIDTH, encoding="rgb8", step=3 * WIDTH)
+        image.header.stamp = self.node.get_clock().now().to_msg()
+        image.header.stamp.nanosec = (image.header.stamp.nanosec // 1000) * 1000 + number
+        image.header.frame_id = "front_color_optical_frame"
+        image.data = bytes(HEIGHT * image.step)
+        self.keyframes.publish(DetectRequest(image=image, **request))
+        return self._stamp(image)
+
     def _spin_until(self, done, timeout_s):
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline and not done():
             rclpy.spin_once(self.node, timeout_sec=0.1)
         return done()
 
-    def test_every_keyframe_of_a_burst_is_segmented_in_order(self):
+    def setUp(self):
+        self.received.clear()
+        self.queue.clear()
         self.assertTrue(
             self._spin_until(lambda: self.keyframes.get_subscription_count() > 0, 30.0),
             "the detector never subscribed to the keyframes",
         )
-        stamps = []
-        for i in range(BURST):
-            image = Image(height=HEIGHT, width=WIDTH, encoding="rgb8", step=3 * WIDTH)
-            image.header.stamp = self.node.get_clock().now().to_msg()
-            image.header.stamp.nanosec = (image.header.stamp.nanosec // 1000) * 1000 + i
-            image.header.frame_id = "front_color_optical_frame"
-            image.data = bytes(HEIGHT * image.step)
-            stamps.append((image.header.stamp.sec, image.header.stamp.nanosec))
-            self.keyframes.publish(image)
 
+    def _answers(self, count):
         self.assertTrue(
-            self._spin_until(lambda: len(self.received) >= BURST, 30.0),
-            f"{len(self.received)} of {BURST} keyframes came back",
+            self._spin_until(lambda: len(self.received) >= count, 30.0),
+            f"{len(self.received)} of {count} keyframes came back",
         )
-        got = [(m.header.stamp.sec, m.header.stamp.nanosec) for m in self.received]
-        self.assertEqual(got, stamps)
+        return [self._stamp(masks) for masks in self.received]
+
+    def test_every_keyframe_of_a_burst_is_segmented_in_order(self):
+        stamps = [self._keyframe(i) for i in range(BURST)]
+        self.assertEqual(self._answers(BURST), stamps)
         self.assertTrue(self._spin_until(lambda: self.queue and self.queue[-1] == 0, 10.0))
         self.assertGreater(max(self.queue), 1, "the burst never queued up")
+
+    def test_an_urgent_keyframe_goes_first_and_is_searched_for_its_own_words(self):
+        stamps = [self._keyframe(i) for i in range(BURST)]
+        urgent = self._keyframe(BURST, also=["toy robot", "red ladder"], urgent=True)
+        answers = self._answers(BURST + 1)
+        # The first of the burst may be with the service already.
+        self.assertLessEqual(answers.index(urgent), 1, answers)
+        self.assertEqual([stamp for stamp in answers if stamp != urgent], stamps)
+        self.assertEqual(self.prompts[urgent], ["ladder", "toy robot"])
+        self.assertEqual(self.prompts[stamps[-1]], ["ladder"])
 
 
 @launch_testing.post_shutdown_test()

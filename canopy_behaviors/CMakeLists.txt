@@ -20,6 +20,7 @@ add_library(canopy_behaviors SHARED
   src/registration.cpp
   src/ros_handle.cpp
   src/service_nodes.cpp
+  src/with_pace.cpp
 )
 canopy_target_defaults(canopy_behaviors)
 target_link_libraries(canopy_behaviors PUBLIC

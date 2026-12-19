@@ -115,7 +115,9 @@ void WorldModelNode::createSources()
                               .id      = source,
                               .robot   = static_cast<RobotId>(*robot),
                               .voxel_m = objects_.params().voxel });
-            sources_.push_back(std::move(adapter));
+            SourceFeed& feed = sources_.emplace_back();
+            feed.adapter     = std::move(adapter);
+            feed.robot       = *robot;
         }
         if (const auto unread = params.unread(); !unread.empty())
         {
@@ -131,6 +133,37 @@ void WorldModelNode::createSources()
     objects_.setReliabilities(std::move(reliabilities));
 }
 
+void WorldModelNode::askCameras(std::span<const int> missed, double stamp)
+{
+    for (CameraFeed& camera : cameras_)
+    {
+        const auto pose = missed.empty() || !camera.intrinsics ?
+                              std::nullopt :
+                              mapFrom(camera.frame, builtin_interfaces::msg::Time());
+        if (!pose)
+        {
+            continue;
+        }
+        const Intrinsics&       k               = *camera.intrinsics;
+        const Eigen::Isometry3d camera_from_map = pose->inverse();
+        const bool              shows           = std::ranges::any_of(missed, [&](int id) {
+            const MappedObject*   object = std::as_const(objects_).find(id);
+            const Eigen::Vector3d at =
+                object != nullptr ? camera_from_map * object->centroid : Eigen::Vector3d::Zero();
+            const double u = (k.fx * at.x() / at.z()) + k.cx;
+            const double v = (k.fy * at.y() / at.z()) + k.cy;
+            return at.z() >= objects_.params().min_depth &&
+                   at.z() <= objects_.params().miss_range && u >= 0.0 && u < k.width && v >= 0.0 &&
+                   v < k.height;
+        });
+        if (shows)
+        {
+            camera.given.doubt(stamp, keyframeRuleOf(camera));
+            camera.streamed.doubt(stamp, keyframeRuleOf(camera));
+        }
+    }
+}
+
 void WorldModelNode::drainSources()
 {
     if (sources_.empty())
@@ -138,16 +171,49 @@ void WorldModelNode::drainSources()
         return;
     }
     batch_.clear();
-    const TfView tf(tf_buffer_, map_frame_);
-    const double horizon = now().seconds() - tf_wait_s_;
-    for (const auto& source : sources_)
+    const TfView             tf(tf_buffer_, map_frame_);
+    const double             horizon = now().seconds() - tf_wait_s_;
+    std::vector<SourceFeed*> read;
+    for (SourceFeed& source : sources_)
     {
-        source->drain(batch_, tf, horizon);
+        // At the routine pace a source is read now and then, its newest message only, and as often
+        // as one look differs from the next while it shows something nobody has settled since.
+        const bool in_doubt = source.glimpsed || std::ranges::any_of(source.missed, [this](int id) {
+                                  const MappedObject* object = std::as_const(objects_).find(id);
+                                  return object != nullptr &&
+                                         object->state != ObjectState::kRemoved &&
+                                         object->existence.missedSinceDetected();
+                              });
+        const double gap_s =
+            in_doubt ? std::min(objects_.params().view_absence_gap_s, routine_source_gap_s_) :
+                       routine_source_gap_s_;
+        if (paceOf(source.robot) == Pace::kRoutine && horizon - source.taken_s < gap_s)
+        {
+            source.adapter->skip(horizon);
+            continue;
+        }
+        const std::size_t before = batch_.observations().size() + batch_.views().size();
+        source.adapter->drain(batch_, tf, horizon);
+        if (batch_.observations().size() + batch_.views().size() > before)
+        {
+            source.taken_s = horizon;
+            read.push_back(&source);
+        }
     }
-    for (const SourceView& view : batch_.views())
+    bool scanned = false;
+    for (SourceView& view : batch_.views())
     {
-        const auto* scan = std::get_if<ScanView>(&view);
-        if (scan != nullptr && structure_enabled_)
+        auto* scan = std::get_if<ScanView>(&view);
+        if (scan == nullptr)
+        {
+            continue;
+        }
+        // Without odometry nobody knows how it moves: its scans count as they come.
+        const std::size_t robot = source_robots_[scan->source];
+        scan->steady            = robots_[robot].motion.empty() || wasStill(robot, scan->stamp) ||
+                       wasSteady(robot, scan->stamp);
+        scanned = scanned || scan->steady;
+        if (structure_enabled_)
         {
             const auto started = std::chrono::steady_clock::now();
             integrateScan(*scan);
@@ -156,10 +222,7 @@ void WorldModelNode::drainSources()
     }
     // Scans alone show only what is gone, which needs no more than one look a gap.
     const bool scans_due =
-        std::ranges::any_of(
-            batch_.views(),
-            [](const SourceView& view) { return std::holds_alternative<ScanView>(view); }) &&
-        horizon - last_scan_fusion_ >= objects_.params().scan_absence_gap_s;
+        scanned && horizon - last_scan_fusion_ >= objects_.params().scan_absence_gap_s;
     if (batch_.observations().empty() && !scans_due)
     {
         return;
@@ -174,6 +237,12 @@ void WorldModelNode::drainSources()
         static_cast<std::uint32_t>(batch_.observations().size()),
         static_cast<std::uint32_t>(fused.changed_ids.size()));
     dirty_ = true;
+    for (SourceFeed* source : read)
+    {
+        source->missed   = fused.missed;
+        source->glimpsed = fused.in_doubt > static_cast<int>(fused.missed.size());
+    }
+    askCameras(fused.missed, horizon);
     publishEvents(fused.events);
     for (const std::string& label : objects_.takeDropped())
     {
@@ -192,7 +261,9 @@ void WorldModelNode::createRobots()
                             .base_frame   = base_frame_,
                             .odom_topic   = "odom",
                             .motion       = {},
-                            .odometry_sub = nullptr });
+                            .odometry_sub = nullptr,
+                            .pace         = PaceKeeper(pace_mode_, pace_idle_s_),
+                            .noted_pace   = std::nullopt });
         return;
     }
     for (const std::string& id : robot_names_)
@@ -207,7 +278,9 @@ void WorldModelNode::createRobots()
               .base_frame   = params.get<std::string>("base_frame", id + "/base_footprint"),
               .odom_topic   = params.get<std::string>("odom_topic", id + "/odom"),
               .motion       = {},
-              .odometry_sub = nullptr });
+              .odometry_sub = nullptr,
+              .pace         = PaceKeeper(pace_mode_, pace_idle_s_),
+              .noted_pace   = std::nullopt });
         if (const auto unread = params.unread(); !unread.empty())
         {
             throw ConfigError(std::format("robot.{} has keys canopy does not read", id));

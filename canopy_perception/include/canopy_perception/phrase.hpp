@@ -25,6 +25,13 @@ namespace canopy_perception
  */
 [[nodiscard]] bool isInstanceOf(std::string_view class_id, std::string_view slug);
 
+/**
+ * @brief Whether @p phrase is @p listed or only says more about it, as "red mug" does of "mug".
+ * @details A detector that looks for a mug already finds the red one, under the name the rest of
+ * the map uses.
+ */
+[[nodiscard]] bool narrows(std::string_view phrase, std::string_view listed);
+
 }  // namespace canopy_perception
 
 #endif  // CANOPY_PERCEPTION__PHRASE_HPP_

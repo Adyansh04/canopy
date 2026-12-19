@@ -5,7 +5,7 @@
  *
  * A keyframe is the one frame of a view that is segmented and lifted into the map, however long
  * the detector takes: a robot that turns, tilts or walks on gives a new view, one that stands
- * gives none until the view is old.
+ * gives none until the view is old, or shows something that another look has to settle.
  */
 
 #ifndef CANOPY__FRAMES__KEYFRAMES_HPP_
@@ -17,6 +17,7 @@
 #include <deque>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace canopy
 {
@@ -37,6 +38,12 @@ struct KeyframeRule
     /// Or the last keyframe is this old: a view looked at again, s. Short enough for a consumer
     /// of the stills that reads only recent ones (a robot standing still keeps being seen).
     double period_s = 5.0;
+    /// And none sooner than this after the last keyframe, whatever the view, s.
+    double min_gap_s = 0.0;
+    /// Further frames of a view whose last one left something in doubt, at most; 0 for none.
+    int max_rechecks = 0;
+    /// How long after that frame the next one is, s: far enough apart to count as two looks.
+    double recheck_gap_s = 1.0;
 };
 
 /**
@@ -79,19 +86,61 @@ struct KeptView
  * @return True when no recent keyframe is within both of the rule's limits of @p view.
  */
 [[nodiscard]] bool isNewView(
-    std::span<const KeptView> recent, const Eigen::Isometry3d& view, double stamp_s,
+    const std::deque<KeptView>& recent, const Eigen::Isometry3d& view, double stamp_s,
     const KeyframeRule& rule);
 
 /**
- * @brief Whether a still frame is a keyframe, a forced one included.
- *
- * @param[in] forced True for the first still frame of a second look: the view it turns in place
- *                   to may be one the rule has already given, and its glimpse is not retried.
- * @return True when @p forced, or isNewView().
+ * @class KeyframeChooser
+ * @brief Picks which of one camera's still frames are keyframes.
+ * @details A frame is one when the rule calls its view new, when something asks for it (a second
+ * look, a task), or when the last keyframe of the same view left something in doubt: an object
+ * seen once, or one whose place it saw through. Such a view is looked at again, up to the rule's
+ * max_rechecks, until nothing in it is in doubt, so that a short stop settles what changed.
  */
-[[nodiscard]] bool isKeyframe(
-    std::span<const KeptView> recent, const Eigen::Isometry3d& view, double stamp_s,
-    const KeyframeRule& rule, bool forced);
+class KeyframeChooser
+{
+public:
+    /**
+     * @brief Whether the still frame seen from @p view is a keyframe.
+     * @param view    The camera's pose in the map.
+     * @param stamp_s The frame's stamp, s.
+     * @param rule    When a view is new, how far apart keyframes are, and how often one is rechecked.
+     * @param forced  Something asks for this frame: it is one whatever the rule says.
+     */
+    [[nodiscard]] bool
+    due(const Eigen::Isometry3d& view, double stamp_s, const KeyframeRule& rule, bool forced) const;
+
+    /// Counts the frame as given: the same view is not new again until the rule's period is over.
+    void take(const Eigen::Isometry3d& view, double stamp_s, const KeyframeRule& rule);
+
+    /**
+     * @brief Takes what the detections of a keyframe left of the view.
+     * @param stamp_s  The keyframe's stamp, s; one older than the newest says nothing any more.
+     * @param in_doubt Whether something in it is in doubt, so that another look should follow.
+     * @param rule     The rule it was taken by.
+     */
+    void judge(double stamp_s, bool in_doubt, const KeyframeRule& rule);
+
+    /**
+     * @brief Another sensor left something in the last keyframe's view in doubt.
+     * @details The view is looked at again, as if the keyframe itself had left it so, once
+     * recheck_gap_s has passed since. A rule without rechecks ignores it.
+     * @param stamp_s When, s.
+     * @param rule    The rule keyframes are taken by.
+     */
+    void doubt(double stamp_s, const KeyframeRule& rule);
+
+private:
+    /// Whether the frame is the recheck the last keyframe of this view asked for.
+    [[nodiscard]] bool
+    recheck(const Eigen::Isometry3d& view, double stamp_s, const KeyframeRule& rule) const;
+
+    static constexpr std::size_t kRecentViews = 16;
+
+    std::deque<KeptView>  recent_;        // The newest keyframes, oldest first.
+    std::optional<double> recheck_at_;    // From when the last view is looked at again, s.
+    int                   rechecks_ = 0;  // Of the last view, taken so far.
+};
 
 /**
  * @brief The stamps at which a camera's pose is read to judge it held: the start, middle and end

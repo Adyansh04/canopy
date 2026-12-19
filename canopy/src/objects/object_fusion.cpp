@@ -238,6 +238,7 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
 {
     ++version_;
     step_events_.clear();
+    missed_.clear();
     const std::span<const Observation> observations = batch.observations();
     if (detections_.size() < observations.size())
     {
@@ -409,6 +410,11 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
     fused.changed_ids.erase(
         std::unique(fused.changed_ids.begin(), fused.changed_ids.end()),
         fused.changed_ids.end());
+    fused.missed   = missed_;
+    fused.in_doubt = static_cast<int>(
+        missed_.size() + std::ranges::count_if(glimpses(), [&](const auto* glimpse) {
+            return std::ranges::binary_search(fused.changed_ids, glimpse->id);
+        }));
     return fused;
 }
 
