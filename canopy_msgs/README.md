@@ -12,6 +12,7 @@ colcon build --symlink-install --packages-select canopy_msgs
 |---|---|---|
 | `InstanceMask` | `label`, `score`, `roi`, `data`, `embedding` | One object. `data` is a 0-or-255 crop of `roi`, not a full frame. `label` is the phrase the detector was asked for, so the object id holds when the model rewords its answer. `embedding` is empty unless the detector embeds. |
 | `InstanceMaskArray` | `header`, `image_width`, `image_height`, `model`, `instances` | `header` is the image's stamp and frame, not the publish time: consumers pair it with depth on it. Nothing reads `model`, which keeps the segmenter swappable. |
+| `DetectRequest` | `image`, `also`, `urgent` | A frame for a detector that works off canopy's keyframes: words to look for besides its own list, and whether something waits for the answer. |
 | `DescribeRequest` | `subject_id`, `task`, `images`, `labels`, `votes` | An object crop or a room's frames, with what the map believes so far. |
 | `Description` | `name`, `caption`, `label_ok`, `room_type`, `confidence`, `model` | The describer's answer. `model` is for logs only. |
 | `Room`, `RoomArray` | id, name, type and its source, outline, doorways, coverage | Ids (`R3`) are stable across re-segmentation and never reused. |
@@ -26,7 +27,9 @@ colcon build --symlink-install --packages-select canopy_msgs
 |---|---|
 | `FindObjects` | A label, name, synonym or free text, optionally in one room, near a point or object, `on`, `in` or `under` another, seen since a time, believed above `min_existence`, best first. With a `query_embedding` from the objects' embedding model, it also ranks by similarity. `found` false with a coverage figure means "not in what the camera has seen", not "absent". |
 | `GetApproachPose` | An object id, room or label in; a reachable pose facing it out, ready for `NavigateToPose`. |
+| `LookNow` | Looks at what the cameras show now: for a task that stands at a table or has just put something down. Answers once what is in view is settled and saved, with what changed and the objects it saw. |
 | `NextViewpoint` | Where to stand and which headings to face next, by a `strategy` canopy is configured with (its default when empty), for a `target` when the strategy searches and for the `robot` asking when canopy serves several. The answer says what the viewpoint is for (`kind`) and which object it is about or a search found (`target_id`), or that canopy is done, cannot plan yet, is stuck, or refuses a request asking again cannot fix. Called in a loop by an exploration tree. |
 | `ObjectHistory` | What happened to the objects a query names since a time, oldest first, as `ObjectEvent`s. |
 | `ReportViewpoint` | Whether a viewpoint was reached, so an unreachable one is not offered again. |
 | `Segment` | A camera and a prompt in; that camera's masks for the prompt out, from canopy's segmenter. |
+| `SetPace` | Holds how often canopy looks, `explore`, `routine` or `auto` to let it pick, for `for_s` unless asked again. |

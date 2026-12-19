@@ -1,0 +1,18 @@
+# Holds how often canopy looks, for a part of a mission that needs another rate than the one canopy
+# picks by itself.
+
+# The robot whose cameras and sensors it is for, when canopy serves several; empty with one.
+string robot
+
+string EXPLORE=explore
+string ROUTINE=routine
+# Lets canopy pick again.
+string AUTO=auto
+string pace
+
+# How long to hold it unless asked again, s, so that a mission that dies does not leave it; 0 holds
+# it until it is changed.
+float32 for_s
+---
+bool success
+string message
