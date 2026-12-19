@@ -220,12 +220,16 @@ std::vector<Eigen::Vector3f> scanOf(const Eigen::Vector3d& origin, const std::ve
 
 /// Fuses one scan from @p origin of @p scene at @p stamp.
 void fuseScan(
-    ObjectMap& map, const Eigen::Vector3d& origin, const std::vector<Box>& scene, double stamp)
+    ObjectMap& map, const Eigen::Vector3d& origin, const std::vector<Box>& scene, double stamp,
+    bool steady = true)
 {
     const std::vector<Eigen::Vector3f> points = scanOf(origin, scene);
     ObservationBatch                   batch(std::size_t{ 1 } << 16, std::size_t{ 1 } << 16);
-    batch.add(SourceView{
-        ScanView{ .source = 0, .stamp = stamp, .points = points, .origin = origin.cast<float>() } });
+    batch.add(SourceView{ ScanView{ .source = 0,
+                                    .stamp  = stamp,
+                                    .points = points,
+                                    .origin = origin.cast<float>(),
+                                    .steady = steady } });
     map.integrate(batch, stamp);
 }
 
@@ -244,6 +248,9 @@ TEST(RayClearing, ALidarShowsAGoneTableGoneOnceAGap)
     const std::size_t     voxels = table->voxels.size();
     const double          before = table->existence.probability(3.0);
     const Eigen::Vector3d lidar(1.6, -1.5, 1.23);
+    // Swept while the robot turned, a scan shows nothing.
+    fuseScan(map, lidar, { kBackWall }, 2.5, false);
+    EXPECT_LT(std::as_const(map).find(id)->existence.lastAbsent(), 2.5);
     fuseScan(map, lidar, { kBackWall }, 3.0);
     table = std::as_const(map).find(id);
     ASSERT_NE(table, nullptr);
@@ -275,6 +282,86 @@ TEST(RayClearing, ALidarThatSeesTheTableLeavesIt)
     ASSERT_NE(table, nullptr);
     EXPECT_DOUBLE_EQ(table->existence.lastAbsent(), last_absent);
     EXPECT_GT(table->existence.probability(3.0), 0.9);
+}
+
+/// What a LiDAR with few rays returns from @p scene, 1.9 degrees apart sideways and 1 degree in
+/// height, its pattern turned by @p phase of a step, from a robot whose pose is @p turn_rad off.
+std::vector<Eigen::Vector3f> sparseScanOf(
+    const Eigen::Vector3d& origin, const std::vector<Box>& scene, double phase, double turn_rad)
+{
+    std::vector<Eigen::Vector3f> points;
+    for (int column = 0; column < 192; ++column)
+    {
+        for (int row = 0; row < 60; ++row)
+        {
+            const double          a = (column + phase) * 2.0 * std::numbers::pi / 192.0;
+            const double          e = (-52.0 + row + phase) * std::numbers::pi / 180.0;
+            const Eigen::Vector3d direction(
+                std::cos(e) * std::cos(a),
+                std::cos(e) * std::sin(a),
+                std::sin(e));
+            const double t = castRay(origin, direction, scene);
+            if (std::isfinite(t) && t < 10.0)
+            {
+                const Eigen::Vector3d seen =
+                    Eigen::AngleAxisd(turn_rad, Eigen::Vector3d::UnitZ()) * (t * direction);
+                points.emplace_back((origin + seen).cast<float>());
+            }
+        }
+    }
+    return points;
+}
+
+TEST(RayClearing, ALidarWithAFewRaysOnASmallObjectDoesNotMissIt)
+{
+    const Box              table{ "table", { -0.6, 1.2, 0.0 }, { 0.6, 3.2, 0.75 } };
+    const Box              bin{ "bin", { 1.8, 2.3, 0.0 }, { 2.07, 2.5, 0.3 } };
+    const std::vector<Box> small{ { "mug", { 0.24, 2.5, 0.75 }, { 0.36, 2.59, 0.88 } },
+                                  { "bowl", { -0.2, 1.67, 0.75 }, { -0.03, 1.84, 0.82 } },
+                                  { "cup", { 0.17, 1.27, 0.75 }, { 0.23, 1.33, 0.83 } } };
+    std::vector<Box>       scene{ table, bin, kBackWall };
+    scene.back().low.y()  = 4.0;
+    scene.back().high.y() = 4.2;
+    scene.insert(scene.end(), small.begin(), small.end());
+    const Camera          camera = longView();
+    const auto            pose   = camera.pose(0.0, 0.0, std::numbers::pi / 2.0);
+    const Eigen::Vector3d lidar(0.0, 0.0, 1.2);
+    const auto            scan = [&](ObjectMap& map, const std::vector<Box>& there, int step) {
+        // A standing robot's pose still sways, a degree to either side.
+        const double     turn   = (step % 3 - 1) * std::numbers::pi / 180.0;
+        const auto       points = sparseScanOf(lidar, there, 0.1 * (step % 10), turn);
+        ObservationBatch batch(std::size_t{ 1 } << 16, std::size_t{ 1 } << 16);
+        batch.add(SourceView{ ScanView{ .source = 0,
+                                                   .stamp  = 3.0 + step,
+                                                   .points = points,
+                                                   .origin = lidar.cast<float>() } });
+        return map.integrate(batch, 3.0 + step);
+    };
+    ObjectMap map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, pose, scene, scene, stamp));
+    }
+    for (int step = 0; step < 30; ++step)
+    {
+        EXPECT_TRUE(scan(map, scene, step).missed.empty()) << step;
+    }
+    for (const char* label : { "mug", "bowl", "cup", "bin", "table" })
+    {
+        const MappedObject* object = byLabel(map, label);
+        ASSERT_NE(object, nullptr) << label;
+        EXPECT_FALSE(object->existence.missedSinceDetected()) << label;
+    }
+    // A bin of 30 cm taken away is noticed from 3 m.
+    std::vector<Box> without = scene;
+    std::erase_if(without, [](const Box& box) { return box.label == "bin"; });
+    const int        taken = byLabel(map, "bin")->id;
+    std::vector<int> missed;
+    for (int step = 30; step < 33; ++step)
+    {
+        missed = scan(map, without, step).missed;
+    }
+    EXPECT_EQ(missed, std::vector<int>{ taken });
 }
 
 TEST(RayClearing, AnObjectShowsItsSilhouetteUnlessSomethingStandsBeforeIt)

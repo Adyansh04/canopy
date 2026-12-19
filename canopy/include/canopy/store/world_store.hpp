@@ -37,6 +37,7 @@ struct SavedWorld
     std::vector<RoomRecord>    rooms;
     std::vector<MappedObject>  objects;
     std::vector<ObjectEvent>   events;  ///< What happened to the objects; empty from old saves.
+    std::vector<std::string>   words;  ///< What tasks had detectors look for; empty from old saves.
     std::vector<std::uint8_t>  quality;
     std::vector<std::uint8_t>  surface_quality;
     std::vector<std::uint8_t>  flags;

@@ -67,6 +67,40 @@
       max: 80
       # Several times the detector's queue at its pace (about 1 s a frame).
       max_age_s: 180.0
+    # How often canopy looks. A robot that explores is watched closely: every new view, and the same
+    # one again after keyframe.period_s. One at work in a building canopy knows is not: little
+    # changes there, and the detector shares the GPU with what the robot works with.
+    pace:
+      # auto: a robot explores from its first next_viewpoint until the strategy is done or idle_s, s,
+      # pass without a call (longer than the longest walk between two viewpoints), and in a world
+      # nobody has explored yet all the time, such as while it is driven by hand. Else routine.
+      # explore and routine hold one pace. ~/set_pace overrides it for a while, as for a part of a
+      # mission.
+      mode: "auto"
+      idle_s: 180.0
+      routine:
+        # A camera's keyframes are at least frame_gap_s apart, s, and a view is given again after
+        # view_period_s. The answers of a detector that reads the camera itself are used as often.
+        frame_gap_s: 10.0
+        view_period_s: 60.0
+        # A frame that shows something new or something gone is followed by others,
+        # objects.view_absence_gap_s apart, until that is settled, this many at most: a short stop
+        # then confirms an object, which takes two sightings, or takes one for gone.
+        max_rechecks: 4
+        # A LiDAR or a 3D detector is read this often, s, and every objects.scan_absence_gap_s while
+        # it shows something new or gone.
+        source_gap_s: 5.0
+        # What changed is saved at the next autosave. Beliefs and coverage, which move on whenever
+        # the robot stands somewhere, wait this long, s: each save writes the whole world.
+        autosave_period_s: 600.0
+    # ~/look_now, a look a task asks for: frames of each camera, objects.view_absence_gap_s apart,
+    # min_frames of them, then more while something in view is new or gone, max_frames at most: an
+    # object seen a moment ago is given up after six or seven looks through its place. It gives up
+    # after timeout_s, s, unless the request says otherwise.
+    look:
+      min_frames: 2
+      max_frames: 7
+      timeout_s: 20.0
     # Depth is integrated this long after its stamp, once AMCL's map -> odom has caught up.
     tf_wait_s: 0.2
     # How old a mask's frame may be when it arrives, for masks of frames that were not keyframes
@@ -326,7 +360,8 @@
       view_absence_gap_s: 1.0
       # A LiDAR shows an object gone at most every scan_absence_gap_s (s): its scans repeat one
       # look, and the belief takes each update as independent. Returns are binned by direction in
-      # scan_bin_rad steps (rad, 1 degree: about a voxel at 3 m).
+      # scan_bin_rad steps (rad, 1 degree: about a voxel at 3 m), and all of those as far around a
+      # voxel as moving_pose_error_rad must lie past it.
       scan_absence_gap_s: 1.0
       scan_bin_rad: 0.0175
       # A table seen from two sides fuses into two parts that share no voxels but touch; tables and

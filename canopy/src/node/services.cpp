@@ -397,7 +397,10 @@ void WorldModelNode::onCleanUp(const std_srvs::srv::Trigger::Response::SharedPtr
     }
     // Their surfaces go with them; they stay in the world, marked, for a person to restore.
     coverage_.setSurfaces(objects_.surfaces());
-    dirty_            = dirty_ || !removed.empty();
+    if (!removed.empty())
+    {
+        markChanged();
+    }
     response->success = true;
     response->message = std::format("removed {} objects", removed.size());
 }
@@ -486,6 +489,15 @@ WorldModelNode::eventMessage(const ObjectEvent& event, const RoomModel& rooms) c
 
 void WorldModelNode::publishEvents(const std::vector<ObjectEvent>& events)
 {
+    if (events.empty())
+    {
+        return;
+    }
+    markChanged();
+    for (ActiveLook& look : looks_)
+    {
+        look.events.insert(look.events.end(), events.begin(), events.end());
+    }
     for (const ObjectEvent& event : events)
     {
         events_pub_->publish(eventMessage(event, rooms_));
