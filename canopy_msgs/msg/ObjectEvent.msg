@@ -8,7 +8,8 @@ string id
 # Its label then.
 string label
 
-# appeared, moved, missing, seen_again, removed or merged.
+# appeared, moved, missing, seen_again, removed, merged, or, as a robot reported it, picked or
+# placed.
 string kind
 
 # Where it stood then: its footprint's centre, map frame. z is unused.
@@ -23,9 +24,10 @@ string other_id
 # removed: why, such as "clean-up: floor".
 string detail
 
-# moved: where it stood before, map frame; z unused.
+# moved and placed: where it stood before, map frame; z unused.
 geometry_msgs/Point from_position
 
-# The source and robot whose observation made it happen; empty when time or housekeeping did.
+# The source and robot whose observation made it happen, or the robot that picked or placed it;
+# empty when time or housekeeping did.
 string source
 string robot

@@ -1,0 +1,26 @@
+# Tells canopy what a robot did to an object, which the robot knows before any camera shows it.
+# While it is held the object is off the map: nothing looks for it where it stood, or takes it for
+# a new one in the hand. Put down, it keeps its id, in whatever room.
+
+string PICKED=picked
+string PLACED=placed
+# The hand no longer holds it, and nobody knows where it went: dropped, or a place that failed.
+string LOST=lost
+string action
+
+# The TF frame of the hand, such as "right_hand_palm_link". A hand holds one object.
+string hand_frame
+
+# picked: which object, by its id ("O12"), or, where canopy has none by that id, by what it is in
+# words ("toy robot"): the best match within reach of the hand. Words that match nothing there
+# bring the object into the world under them.
+string object_id
+string words
+
+# The robot, when canopy serves several; empty with one.
+string robot
+---
+bool success
+# The object's id in the world.
+string object_id
+string message

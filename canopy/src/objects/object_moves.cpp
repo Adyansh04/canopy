@@ -9,6 +9,7 @@
 #include <limits>
 #include <utility>
 
+#include "canopy/objects/detail/object_support.hpp"
 #include "canopy/objects/object_map.hpp"
 
 namespace canopy
@@ -20,21 +21,25 @@ MappedObject* ObjectMap::movedFrom(const MappedObject& fresh)
     double        nearest = std::numeric_limits<double>::infinity();
     for (MappedObject& old : objects_)
     {
+        const double distance = (old.box_centre - fresh.box_centre).norm();
+        // One a robot put down is expected about there, in whatever room, and whether or not
+        // anything has looked at the spot the hand gave.
+        const bool expected = old.placed && distance <= params_.placed_reach_m;
         // Never one an operator or a clean-up removed.
-        const bool missing = takenForGone(old) && old.removed_by.empty();
+        const bool missing = expected || (takenForGone(old) && old.removed_by.empty());
         // Counted from the look that found its place empty, not from its last sighting: a world
         // resumed hours later still links what was moved while the robot was away.
         const double apart = std::abs(fresh.first_seen - old.existence.lastAbsent());
         if (old.id == fresh.id || !missing || !confirmed(old) || fresh.first_seen < old.last_seen ||
-            apart > params_.relink_s)
+            (!expected && apart > params_.relink_s))
         {
             continue;
         }
         const bool kin = old.label() == fresh.label() ||
                          similarity(old.embedding, fresh.embedding) >= params_.kin_similarity;
-        const bool same_room = !room_of_ || room_of_(old.box_centre) == room_of_(fresh.box_centre);
+        const bool same_room =
+            expected || !room_of_ || room_of_(old.box_centre) == room_of_(fresh.box_centre);
         // Of two gone at once, the one that would have moved the least.
-        const double distance = (old.box_centre - fresh.box_centre).norm();
         if (kin && same_room && distance < nearest)
         {
             found   = &old;
@@ -55,23 +60,40 @@ bool ObjectMap::takenForGone(const MappedObject& object) const
 std::vector<std::pair<int, int>> ObjectMap::linkMoves(double now)
 {
     std::vector<std::pair<int, int>> moved;
-    for (auto fresh = objects_.begin(); fresh != objects_.end();)
+    while (true)
     {
-        // One found while the other was out of sight, in either order: seen at its new place
-        // first, it is linked once the old place is seen empty.
-        if (fresh->state != ObjectState::kActive || !confirmed(*fresh) ||
-            fresh->existence.missedSinceDetected())
+        // Of all that could be one moved, the pair that would have moved the least first: two new
+        // mugs may both be the missing one.
+        auto          fresh   = objects_.end();
+        MappedObject* old     = nullptr;
+        double        nearest = std::numeric_limits<double>::infinity();
+        for (auto candidate = objects_.begin(); candidate != objects_.end(); ++candidate)
         {
-            ++fresh;
-            continue;
+            // One found while the other was out of sight, in either order: seen at its new place
+            // first, it is linked once the old place is seen empty.
+            if (candidate->state != ObjectState::kActive || !confirmed(*candidate) ||
+                candidate->existence.missedSinceDetected())
+            {
+                continue;
+            }
+            MappedObject* from = movedFrom(*candidate);
+            const double  distance =
+                from != nullptr ? (from->box_centre - candidate->box_centre).norm() : nearest;
+            if (distance < nearest)
+            {
+                fresh   = candidate;
+                old     = from;
+                nearest = distance;
+            }
         }
-        MappedObject* old = movedFrom(*fresh);
         if (old == nullptr)
         {
-            ++fresh;
-            continue;
+            return moved;
         }
-        const Eigen::Vector2d from = old->box_centre;
+        const Footprint was   = old->box();
+        const bool      stood = detail::footprintsMeet(was, fresh->box(), 0.0);
+        // Where an operator drew its box is where it stood.
+        old->box_pinned = old->box_pinned && stood;
         // The sighting at its new place shows the move, also when a look at the old place in this
         // step is what took the old object for gone.
         const SourceId by = fresh->touched_by != kNoSource ? fresh->touched_by :
@@ -100,15 +122,23 @@ std::vector<std::pair<int, int>> ObjectMap::linkMoves(double now)
         old->touched_by = by;
         old->state      = ObjectState::kActive;
         refreshShape(*old);
-        record({ .stamp  = now,
-                 .id     = old->id,
-                 .kind   = ObjectEvent::Kind::kMoved,
-                 .label  = old->label(),
-                 .at     = old->box_centre,
-                 .other  = 0,
-                 .detail = {},
-                 .from   = from,
-                 .source = by });
+        old->words.clear();
+        // Found where it was put down, or still where it stood, it has not moved.
+        const bool placed  = std::exchange(old->placed, false);
+        const auto noted   = noted_.find(old->id);
+        const bool missing = noted != noted_.end() && noted->second.state != ObjectState::kActive;
+        if (!placed && (!stood || missing))
+        {
+            record({ .stamp  = now,
+                     .id     = old->id,
+                     .kind   = stood ? ObjectEvent::Kind::kSeenAgain : ObjectEvent::Kind::kMoved,
+                     .label  = old->label(),
+                     .at     = old->box_centre,
+                     .other  = 0,
+                     .detail = {},
+                     .from   = stood ? std::nullopt : std::optional(was.centre),
+                     .source = by });
+        }
         noted_[old->id] = Noted{ ObjectState::kActive, old->box() };
         // Already in the history under its own id, that story goes on under the old one.
         if (noted_.erase(fresh->id) > 0)
@@ -124,10 +154,8 @@ std::vector<std::pair<int, int>> ObjectMap::linkMoves(double now)
                      .source = by });
         }
         moved.emplace_back(fresh->id, old->id);
-        // Erasing shifts what follows, the old object perhaps: nothing is held across it.
-        fresh = objects_.erase(fresh);
+        objects_.erase(fresh);
     }
-    return moved;
 }
 
 }  // namespace canopy

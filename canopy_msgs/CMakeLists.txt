@@ -27,6 +27,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/LookNow.srv"
   "srv/NextViewpoint.srv"
   "srv/ObjectHistory.srv"
+  "srv/ReportHandling.srv"
   "srv/ReportViewpoint.srv"
   "srv/Segment.srv"
   "srv/SetPace.srv"

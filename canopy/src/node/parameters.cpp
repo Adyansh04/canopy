@@ -166,6 +166,9 @@ ObjectMapParams objectMapParams(rclcpp_lifecycle::LifecycleNode& node)
     declareInto(node, "objects.min_observations", objects.min_observations);
     declareInto(node, "objects.move_distance", objects.move_distance);
     declareInto(node, "objects.relink_s", objects.relink_s);
+    declareInto(node, "objects.held_reach_m", objects.held_reach_m);
+    declareInto(node, "objects.placed_reach_m", objects.placed_reach_m);
+    declareInto(node, "objects.placed_belief", objects.placed_belief);
     declareInto(node, "objects.relink_misses", objects.relink_misses);
     if (objects.relink_misses < 1)
     {
@@ -374,6 +377,8 @@ void WorldModelNode::declareParameters()
     // Several robots: each under robot.<id>.; createRobots() reads them at configure.
     robot_names_ =
         declare_parameter<std::vector<std::string>>("robots", std::vector<std::string>{});
+    self_frames_ =
+        declare_parameter<std::vector<std::string>>("self_frames", std::vector<std::string>{});
     declareInto(*this, "claim_timeout_s", claim_timeout_s_);
     if (!(claim_timeout_s_ > 0.0))
     {

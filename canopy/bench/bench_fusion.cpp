@@ -199,10 +199,10 @@ void updateABelief(benchmark::State& state)
 BENCHMARK(updateABelief);
 
 /// L2-normalised Gaussian vectors, the shape of SigLIP 2's 1152-wide embeddings.
-std::vector<float> randomEmbedding(std::mt19937& random)
+Embedding randomEmbedding(std::mt19937& random)
 {
     std::normal_distribution<float> gauss;
-    std::vector<float>              embedding(1152);
+    Embedding                       embedding(1152);
     double                          norm = 0.0;
     for (float& value : embedding)
     {

@@ -44,6 +44,10 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
     world.rooms          = rooms_.records();
     // The boxes as shown: the map's outline where it gave one.
     world.objects = objects_.objects();
+    for (const HeldObject& held : objects_.held())
+    {
+        world.objects.push_back(held.object);
+    }
     world.events.assign(objects_.events().begin(), objects_.events().end());
     world.words.assign(words_.begin(), words_.end());
     for (MappedObject& object : world.objects)
@@ -62,9 +66,7 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
     world.surface_seen_at = *coverage_.seenLayers()[1];
 
     // Only objects that still exist: a merged or pruned one's crop would show beside nothing.
-    std::erase_if(crops_, [this](const auto& entry) {
-        return std::as_const(objects_).find(entry.first) == nullptr;
-    });
+    std::erase_if(crops_, [this](const auto& entry) { return !objects_.knows(entry.first); });
     job.crops = crops_;
     // The picture beside the world: rooms, and confirmed objects with their names.
     for (const Room& room : rooms_.rooms())

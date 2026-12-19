@@ -290,11 +290,17 @@ void WorldModelNode::onGetApproachPose(
 
     const auto          matches = matchObjects(*snapshot, request->target, request->room, {});
     const MappedObject* object  = nullptr;
+    const MappedObject* in_hand = nullptr;
     double              nearest = std::numeric_limits<double>::infinity();
     for (const auto& [candidate, score] : matches)
     {
         if (score < matches.front().score - kScoreTie || candidate->state != ObjectState::kActive)
         {
+            continue;
+        }
+        if (!candidate->held_by.empty())
+        {
+            in_hand = candidate;
             continue;
         }
         // Among equally good matches, the one nearest the robot.
@@ -305,6 +311,15 @@ void WorldModelNode::onGetApproachPose(
             nearest = distance;
             object  = candidate;
         }
+    }
+    if (object == nullptr && in_hand != nullptr)
+    {
+        response->message = std::format(
+            "{} {} is in a hand of {}: nowhere to walk to",
+            in_hand->label(),
+            objectId(in_hand->id),
+            in_hand->held_by);
+        return;
     }
     if (object == nullptr)
     {
@@ -484,6 +499,10 @@ WorldModelNode::eventMessage(const ObjectEvent& event, const RoomModel& rooms) c
     }
     out.source = sourceName(event.source);
     out.robot  = robotOfSource(event.source);
+    if (event.kind == ObjectEvent::Kind::kPicked || event.kind == ObjectEvent::Kind::kPlaced)
+    {
+        out.robot = std::exchange(out.detail, {});
+    }
     return out;
 }
 

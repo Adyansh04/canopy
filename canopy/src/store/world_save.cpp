@@ -167,6 +167,15 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
              << object.operator_label;
         yaml << YAML::Key << "operator_named" << YAML::Value << object.operator_named;
         yaml << YAML::Key << "removed_by" << YAML::Value << YAML::DoubleQuoted << object.removed_by;
+        if (!object.held_by.empty())
+        {
+            yaml << YAML::Key << "held_by" << YAML::Value << YAML::DoubleQuoted << object.held_by;
+        }
+        if (object.placed)
+        {
+            yaml << YAML::Key << "placed" << YAML::Value << true;
+            yaml << YAML::Key << "words" << YAML::Value << YAML::DoubleQuoted << object.words;
+        }
         yaml << YAML::Key << "box_pinned" << YAML::Value << object.box_pinned;
         yaml << YAML::Key << "checked" << YAML::Value << object.checked;
         yaml << YAML::EndMap;

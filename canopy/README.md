@@ -73,7 +73,9 @@ Along the way:
   table.
 - **Two sightings confirm an object.** Two cameras catching the same instant count once; until the
   second sighting the object is hidden, and the camera pass goes back to look again.
-- Parts of one object seen from different sides merge when they touch.
+- Parts of one object seen from different sides merge when they touch. Two that a frame shows side
+  by side, each with a mask of its own, stay two however close they stand (a row of cubes), until
+  one mask covers both. Tables and shelves, which one frame shows in pieces, merge all the same.
 - Whether an object is still there is a belief, a persistence filter: detections raise it, a view
   that sees through where it stood lowers it, and time wears it down by its label's mean lifetime
   (`objects.existence.*`). A camera's frames of one stop count as one look
@@ -104,6 +106,23 @@ Along the way:
 - Furniture boxes snap to the outline the map shows under them, so an approach pose is computed
   from where the sofa really is. It stands square to a side, as near its middle as a short walk
   allows, and at a corner only when no side is clear (`approach.*` in `config/canopy.yaml`).
+
+### What robots pick up and put down (`object_map`, `~/report_handling`)
+
+A robot knows that it has moved something before any camera shows it. It says so with three reports,
+each naming the hand by its TF frame:
+
+| Report | What canopy does |
+|---|---|
+| `picked` | Takes the object off the map into the hand: by its id, else the best match for its words within reach of the hand (the nearest, when several match as well), else as a new object under those words. Nothing misses it where it stood, and what a camera sees at the hand is not taken for a new one. It is shown where the hand is, with `held_by`. |
+| `placed` | Stands it under the hand, on the highest support there or the floor, with its id and a belief of `objects.placed_belief` (0.6). The next thing of its kind seen within `objects.placed_reach_m` is it, in whatever room, and gives its exact place and shape; until then the detector is asked for the words it was picked under, and it takes more than one view past that spot to call it gone. |
+| `lost` | For one dropped, or a place that failed: it is stale where the hand was, and found again as any moved object is. |
+
+- The history gets `picked` and `placed` events, so "where is the mug" has its answer at once.
+- A world saved with an object in a hand loads it as stale where it was picked: nobody knows what
+  that hand did since.
+- `self_frames` lists the robot's own elbows, wrists and palms. A camera's detection with one of
+  them in its box is the robot's arm, whatever the detector took it for.
 
 ### Finding things (`query`, `object_search`)
 
@@ -191,9 +210,10 @@ multi-threaded`, or the queries wait for fusion.
 | Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: the same keyframes as plain images, to show a detector's masks on |
 | Srv | `~/next_viewpoint`, `~/report_viewpoint` | the exploration loop |
 | Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given, near a point or object, `on`, `in` or `under` another, seen since a time, believed above `min_existence`; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them; `searched_coverage` counts what the camera saw within `coverage.max_age_s` |
-| Srv | `~/object_history` | `canopy_msgs/ObjectHistory`: what happened to the objects a query names, oldest first: when each appeared, moved, went missing (looked at and not found), was seen again, removed or merged, and the object it may have become after a move |
+| Srv | `~/object_history` | `canopy_msgs/ObjectHistory`: what happened to the objects a query names, oldest first: when each appeared, moved, went missing (looked at and not found), was seen again, removed, merged, picked or placed, and the object it may have become after a move |
 | Srv | `~/look_now` | `canopy_msgs/LookNow`: looks at what the cameras show now and answers once it is in the world, with what changed and the objects it saw |
 | Srv | `~/set_pace` | `canopy_msgs/SetPace`: holds how often canopy looks, for a while |
+| Srv | `~/report_handling` | `canopy_msgs/ReportHandling`: a robot's hand has picked, placed or lost an object, which keeps its id through it |
 | Srv | `~/save` | `std_srvs/Trigger`: writes the world to `world_dir` (it also saves every minute while something changes), unless someone else changed it on disk since |
 | Srv | `~/reload` | `std_srvs/Trigger`: takes the world in `world_dir` as it is on disk now, e.g. after the map editor |
 | Srv | `~/clean_up` | `std_srvs/Trigger`: once exploring is over, marks removed what is surely not an object (the floor, a piece inside something far more seen), with the reason; the map editor can bring any back |
@@ -347,12 +367,12 @@ The algorithms are plain C++ in the `canopy_core` library, one folder per module
 |---|---|
 | `map` | The occupancy grid, the LiDAR's wall layers, camera coverage |
 | `rooms` | Room segmentation and typing, and each room's identity across re-segmentation |
-| `objects` | The object map (lifting, fusion, clean-up, history, footprints) and object search |
+| `objects` | The object map (lifting, fusion, clean-up, history, footprints, what robots hold) and object search |
 | `frames` | Which camera frames are keyframes, at which pace, what a look asked for takes, and when the view is still |
 | `planning` | The viewpoint planner's passes, walking distances, frontiers and pockets, approach poses |
 | `store` | Saving, loading and drawing the world |
 | `describe` | Which room or object the describer is asked about next |
-| `node` | The ROS node, one source file per concern: parameters, camera frames, detections, looks and paces, walls, rooms, viewpoints, services, saving, state and markers |
+| `node` | The ROS node, one source file per concern: parameters, camera frames, detections, looks and paces, what robots report, walls, rooms, viewpoints, services, saving, state and markers |
 
 Headers in a module's `detail/` folder are canopy's own: they are not part of its API.
 
@@ -378,6 +398,8 @@ No simulator. One gtest file per part of `canopy_core`, named after it (`test_fr
 - `test_look_now`: at the routine pace a table nothing changes on is left alone and a mug put on it
   is confirmed in one look; a look asked for adds what a task names, on disk too, or says why not.
   The test is the detector, on frames it renders (`test/camera_scene.py`).
+- `test_handling`: a mug a robot reports it picked leaves the map and goes with the hand, whose
+  picture, like the arm's, is no new object; put down elsewhere it is the same mug, on disk too.
 - `test_sources`: a 3D source fed by canopy_perception's `mock_observation_source` adds objects
   with no camera, at the routine pace too, and a key no source reads fails configure.
 

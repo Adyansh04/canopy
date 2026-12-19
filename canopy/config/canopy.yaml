@@ -146,6 +146,10 @@
     # finishes the room or claim_timeout_s passes without a plan there, s. No robots: one robot on
     # base_frame and odom.
     claim_timeout_s: 120.0
+    # self_frames, unset here, lists TF frames of the robot's arms and hands, such as its elbows,
+    # wrists and palms: a camera's detection whose box holds one is the robot itself, whatever the
+    # detector took it for (a robot's arm passes for a toy robot). With several robots, each has its
+    # own under robot.<id>.self_frames.
     strategy:
       room_by_room:
         entry_look_headings: 4
@@ -347,6 +351,13 @@
       # found elsewhere may be it, moved: one look can see past a small object or an edge. A belief
       # below existence.stale_below takes it for gone sooner.
       relink_misses: 2
+      # What a robot holds (~/report_handling) is off the map. A detection held_reach_m from the hand
+      # or nearer, m, is the held object when its label or embedding agrees, and half as near
+      # whatever it is. Put down, an object is expected within placed_reach_m, m, of where the hand
+      # let go, in any room, and believed there by placed_belief until a camera has seen it.
+      held_reach_m: 0.30
+      placed_reach_m: 0.5
+      placed_belief: 0.6
       max_events: 2000
       # A view taken while moving may be turned this far from its pose (rad): it shows an object gone
       # only where every pixel this far around (about 9 px at 433 px focal length) sees through.
