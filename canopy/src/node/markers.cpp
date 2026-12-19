@@ -144,12 +144,11 @@ void WorldModelNode::publishMarkers(const std::vector<CoverageTally>& tallies)
         }
     }
 
-    // Objects in their room's colour, a shade darker, named above.
-    for (const MappedObject& object : objects_.objects())
-    {
+    // Objects in their room's colour, a shade darker, named above; one in a hand, where the hand is.
+    const auto draw = [&](const MappedObject& object) {
         if (!shown(object))
         {
-            continue;
+            return;
         }
         const Footprint box  = footprintOf(object);
         const int       room = rooms_.labelAt(box.centre.x(), box.centre.y());
@@ -173,8 +172,14 @@ void WorldModelNode::publishMarkers(const std::vector<CoverageTally>& tallies)
         {
             label.text += " (" + object.name + ")";
         }
+        if (!object.held_by.empty())
+        {
+            label.text += ", held";
+        }
         markers.markers.push_back(label);
-    }
+    };
+    std::ranges::for_each(objects_.objects(), draw);
+    std::ranges::for_each(objects_.held(), draw, &HeldObject::object);
 
     // Where the robot is headed and what it will face there.
     if (heading_to_)

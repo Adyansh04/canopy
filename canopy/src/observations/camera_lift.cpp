@@ -223,4 +223,21 @@ std::optional<Observation> liftMask(
     return observation;
 }
 
+bool holdsAny(
+    std::span<const Eigen::Vector3f> points, std::span<const Eigen::Vector3f> places, float margin_m)
+{
+    if (points.empty() || places.empty())
+    {
+        return false;
+    }
+    Eigen::AlignedBox3f box;
+    for (const Eigen::Vector3f& point : points)
+    {
+        box.extend(point);
+    }
+    return std::ranges::any_of(places, [&](const Eigen::Vector3f& place) {
+        return box.squaredExteriorDistance(place) <= margin_m * margin_m;
+    });
+}
+
 }  // namespace canopy

@@ -90,6 +90,10 @@ std::string sceneGraphJson(const WorldSnapshot& world, double now_s, std::string
             { "last_seen", object->last_seen },
             { "relations", std::move(relations) },
         });
+        if (!object->held_by.empty())
+        {
+            objects.back()["held_by"] = object->held_by;
+        }
     }
     Json   room_list  = Json::array();
     double floor_area = 0.0;

@@ -384,6 +384,13 @@ void WorldModelNode::advertise()
             const canopy_msgs::srv::SetPace::Response::SharedPtr& response) {
             serve("set_pace", *response, [&] { onSetPace(request, response); });
         });
+    report_handling_srv_ = create_service<canopy_msgs::srv::ReportHandling>(
+        "~/report_handling",
+        [this](
+            const canopy_msgs::srv::ReportHandling::Request::SharedPtr&  request,
+            const canopy_msgs::srv::ReportHandling::Response::SharedPtr& response) {
+            serve("report_handling", *response, [&] { onReportHandling(request, response); });
+        });
     // Answered later: the world is written on the saver's thread.
     save_srv_ = create_service<TriggerSrv>(
         "~/save",
@@ -524,6 +531,7 @@ void WorldModelNode::release()
     history_srv_.reset();
     look_now_srv_.reset();
     set_pace_srv_.reset();
+    report_handling_srv_.reset();
     save_srv_.reset();
     reload_srv_.reset();
     clean_up_srv_.reset();

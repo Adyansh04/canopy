@@ -235,6 +235,19 @@ TEST(ObjectMap, KeepsAnOperatorsLabelAndBoxOverWhatTheVoxelsSay)
     EXPECT_NEAR(back.z_max, 0.74, 0.03);  // The height still comes from the voxels.
 }
 
+TEST(ObjectMap, TellsAnObjectWhoseEmbeddingMovedFromItsCopy)
+{
+    MappedObject object;
+    object.embedding  = { 0.1F, 0.2F, 0.3F };
+    MappedObject copy = object;
+    EXPECT_TRUE(copy == object);
+    object.embedding.back() = 0.4F;
+    EXPECT_FALSE(copy == object);
+    copy.embedding = { 0.1F, 0.2F };
+    EXPECT_FALSE(copy == object);
+    EXPECT_TRUE(MappedObject{} == MappedObject{});  // No embedding on either side.
+}
+
 TEST(ObjectMap, KeysRoundTrip)
 {
     const ObjectMap       map;
