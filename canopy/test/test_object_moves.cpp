@@ -189,6 +189,62 @@ TEST(ObjectMoves, ATableSeenAtItsNewPlaceFirstKeepsItsIdOnceTheOldIsSeenEmpty)
     EXPECT_THAT(kindsOf(map, id), ::testing::Contains(K::kMoved));
 }
 
+TEST(ObjectMoves, OneFoundMomentsLaterAndLongKnownIsAnother)
+{
+    const Camera camera = longView();
+    const auto   here   = camera.pose(-0.4, -1.5, std::numbers::pi / 2.0);
+    const auto   there  = camera.pose(3.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    // One look around finds both tables, one after the other.
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, here, { kHere }, { kHere }, stamp));
+    }
+    const int first = byLabel(map, "table")->id;
+    for (const double stamp : { 5.0, 6.0 })
+    {
+        fuse(map, render(camera, there, { kThere }, { kThere }, stamp));
+    }
+    ASSERT_EQ(countActive(map), 2);
+    // Ten minutes later the first is gone. Nobody had carried it over in those three seconds.
+    for (const double stamp : { 600.0, 602.0, 604.0, 606.0 })
+    {
+        fuse(map, render(camera, here, { kThere }, {}, stamp));
+    }
+    ASSERT_EQ(countActive(map), 1);
+    const auto second =
+        std::ranges::find(map.objects(), ObjectState::kActive, &MappedObject::state);
+    EXPECT_NEAR(second->box_centre.x(), 2.6, 0.15);
+    EXPECT_NE(second->id, first);
+}
+
+TEST(ObjectMoves, OneMovedBetweenTwoLooksKeepsItsIdWhenItsPlaceIsFoundEmptyMuchLater)
+{
+    const Camera camera = longView();
+    const auto   here   = camera.pose(-0.4, -1.5, std::numbers::pi / 2.0);
+    const auto   there  = camera.pose(3.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, here, { kHere }, { kHere }, stamp));
+    }
+    const int id = byLabel(map, "table")->id;
+    // Somebody moves it while the robot works elsewhere; a patrol finds it a minute later, and
+    // passes its old place ten minutes after that.
+    for (const double stamp : { 60.0, 61.0 })
+    {
+        fuse(map, render(camera, there, { kThere }, { kThere }, stamp));
+    }
+    for (const double stamp : { 600.0, 602.0, 604.0, 606.0 })
+    {
+        fuse(map, render(camera, here, { kThere }, {}, stamp));
+    }
+    ASSERT_EQ(countActive(map), 1);
+    const MappedObject* table = std::as_const(map).find(id);
+    ASSERT_NE(table, nullptr);
+    EXPECT_NEAR(table->box_centre.x(), 2.6, 0.15);
+}
+
 TEST(ObjectMoves, OneLookThroughItsPlaceLinksNothingButASecondDoes)
 {
     const Camera camera = longView();

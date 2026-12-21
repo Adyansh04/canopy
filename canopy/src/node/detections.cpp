@@ -24,8 +24,8 @@ using detail::seconds;
 namespace
 {
 
-/// How far outside a detection's box a frame of the robot's body still makes it the robot's, m.
-constexpr float kOwnBodyMargin = 0.03F;
+/// A detection with this share of its mask under the robot's own is a part of the robot.
+constexpr double kOwnPart = 0.8;
 
 /// @p area of an rgb8 or bgr8 image as BGR, or empty for any other encoding.
 cv::Mat bgrArea(const sensor_msgs::msg::Image& image, cv::Rect area)
@@ -215,6 +215,7 @@ void WorldModelNode::integrateMasks(
         objects_.setHandInFrame(frame_name, at);
     }
     std::vector<Eigen::Vector3f> own;
+    const auto own_margin_m = static_cast<float>(robots_[camera.robot].self_margin_m);
     for (const std::string& name : robots_[camera.robot].self_frames)
     {
         if (const auto at = body.find(name); at != body.end())
@@ -252,13 +253,29 @@ void WorldModelNode::integrateMasks(
     // One batch per frame: each mask lifted through the frame's depth, and the frame itself,
     // which shows what is gone.
     batch_.clear();
-    const LiftParams         lift = objects_.liftParams();
+    const LiftParams                        lift = objects_.liftParams();
+    std::vector<std::optional<Observation>> lifted(inputs.size());
+    std::vector<std::size_t>                own_masks;
+    for (std::size_t slot = 0; slot < inputs.size(); ++slot)
+    {
+        lifted[slot] = liftMask(inputs[slot], frame, lift, batch_);
+        // Around its own arm or hand, it is the robot, whatever a detector takes it for, but for
+        // the table the hand is at.
+        if (lifted[slot] && !objects_.isSupport(inputs[slot].label) &&
+            holdsAny(lifted[slot]->points, own, own_margin_m))
+        {
+            lifted[slot].reset();
+            own_masks.push_back(slot);
+        }
+    }
     std::vector<std::size_t> lifted_from;  // The mask behind each observation.
     for (std::size_t slot = 0; slot < inputs.size(); ++slot)
     {
-        std::optional<Observation> observation = liftMask(inputs[slot], frame, lift, batch_);
-        // Around its own arm or hand, it is the robot, whatever a detector takes it for.
-        if (!observation || holdsAny(observation->points, own, kOwnBodyMargin))
+        std::optional<Observation>& observation = lifted[slot];
+        // A detector gives a hand one mask, and each of its fingers another.
+        if (!observation || std::ranges::any_of(own_masks, [&](std::size_t whole) {
+                return coveredShare(inputs[slot], inputs[whole]) >= kOwnPart;
+            }))
         {
             continue;
         }

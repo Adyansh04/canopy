@@ -290,12 +290,15 @@ ObjectMap::match(std::span<const Observation> observations, const std::vector<bo
             const bool kin = label_share > 0.0 || cosine >= params_.kin_similarity;
             if (object.placed)
             {
-                // Expected about where the hand let go, so what is of its kind there and no object
-                // whose place is known is it.
+                // Expected about where the hand let go: what is of its kind there is it, unless it
+                // lies on an object whose place is known (a strong match, above 1). One that is
+                // only near, and that this frame does not show, has no better claim to it. What
+                // is no known object's and right there is it too, whatever it is taken for: the
+                // map may have it under nothing but a task's words for it.
                 const double off = (detection.centroid.head<2>() - object.box_centre).norm();
-                if (kin && off <= params_.placed_reach_m)
+                if (off <= (kin ? params_.placed_reach_m : 0.5 * params_.placed_reach_m))
                 {
-                    pairs.push_back({ -off, false, m, o });
+                    pairs.push_back({ (kin ? 1.0 : 0.5) - (1e-3 * off), false, m, o });
                 }
                 continue;
             }

@@ -246,6 +246,53 @@ TEST_F(Handling, AnObjectNobodyMappedJoinsTheWorldWhereItIsPutDown)
     EXPECT_NEAR(seen->box_centre.x(), 2.5, 0.05);
 }
 
+TEST_F(Handling, FingersLevelWithALowObjectStandItOnTheTable)
+{
+    pick(3.0, mug_);
+    // 5 mm above the table, whose top is mapped a little higher.
+    const MappedObject* table = byLabel(map_, "table");
+    ASSERT_NE(table, nullptr);
+    ASSERT_GT(table->top, 0.755);
+    map_.carry(kHand, { 2.6, 1.3, 0.755 });
+    map_.putDown(kHand, 4.0);
+    const MappedObject* placed = std::as_const(map_).find(mug_);
+    ASSERT_NE(placed, nullptr);
+    EXPECT_NEAR(placed->z_min, 0.75, 0.06);
+    EXPECT_NE(placed->support, 0);
+    // And under a table it still goes to the floor.
+    pick(5.0, mug_);
+    map_.carry(kHand, { 2.6, 1.3, 0.4 });
+    map_.putDown(kHand, 6.0);
+    EXPECT_NEAR(std::as_const(map_).find(mug_)->z_min, 0.0, 0.06);
+}
+
+TEST_F(Handling, APalmBesideTheEdgeStandsItOnTheTable)
+{
+    // The table's front edge is at y = 1.0: the palm is behind the mug it stands on it.
+    pick(3.0, mug_);
+    map_.carry(kHand, { 2.6, 0.9, 0.85 });
+    map_.putDown(kHand, 4.0);
+    const MappedObject* placed = std::as_const(map_).find(mug_);
+    ASSERT_NE(placed, nullptr);
+    EXPECT_NEAR(placed->z_min, 0.75, 0.06);
+    EXPECT_NE(placed->support, 0);
+    EXPECT_GT(placed->box_centre.y(), 0.95);
+}
+
+TEST_F(Handling, OnSomethingNobodyMappedItStaysAtTheHandsHeight)
+{
+    const double half = 0.5 * std::as_const(map_).find(mug_)->height();
+    pick(3.0, mug_);
+    map_.carry(kHand, { 1.6, 0.0, 1.1 });
+    map_.putDown(kHand, 4.0);
+    EXPECT_NEAR(std::as_const(map_).find(mug_)->z_min, 1.1 - half, 0.04);  // A voxel, m.
+    // Lost there, it fell.
+    pick(5.0, mug_);
+    map_.carry(kHand, { 1.6, 0.0, 1.1 });
+    map_.lose(kHand, 6.0);
+    EXPECT_NEAR(std::as_const(map_).find(mug_)->z_min, 0.0, 0.06);
+}
+
 TEST_F(Handling, APlaceTheCameraFindsEmptyIsLookedIntoLikeAnyOther)
 {
     pick(3.0, mug_);
@@ -337,6 +384,27 @@ TEST_F(Handling, ALostObjectIsStaleUntilItIsFound)
     EXPECT_EQ(found->state, ObjectState::kActive);
 }
 
+TEST_F(Handling, WhatWasInAHandIsNotTakenForAnotherThatWentMissing)
+{
+    // Somebody takes the mug away. Then a robot brings one that no camera has shown yet.
+    for (int stamp = 3; stamp < 13; ++stamp)
+    {
+        view_.show(map_, { kHere, kThere }, stamp);
+    }
+    ASSERT_NE(std::as_const(map_).find(mug_)->state, ObjectState::kActive);
+    const int brought = pick(30.0, 0, "mug");
+    map_.carry(kHand, { 0.8, 1.2, 0.9 });
+    map_.putDown(kHand, 40.0);
+    for (const double stamp : { 45.0, 50.0, 55.0 })
+    {
+        view_.show(map_, { kHere, kThere, mugAt(0.8, 1.2) }, stamp);
+    }
+    const MappedObject* there = std::as_const(map_).find(brought);
+    ASSERT_NE(there, nullptr);
+    EXPECT_NEAR(there->box_centre.x(), 0.8, 0.05);  // m
+    EXPECT_NE(std::as_const(map_).find(mug_)->state, ObjectState::kActive);
+}
+
 TEST_F(Handling, AHandHoldsOneObjectAndHandsItOverWhole)
 {
     pick(3.0, mug_);
@@ -411,6 +479,103 @@ TEST_F(Handling, AnotherOfItsKindWhereItIsPutDownStaysAnother)
     EXPECT_NEAR(carried->box_centre.x(), 2.4, 0.06);
 }
 
+TEST_F(Handling, ANeighbourTheLookMissesTakesNothingFromTheOnePutDown)
+{
+    const Box neighbour = mugAt(2.67, 1.2);
+    for (const double stamp : { 2.2, 2.4 })
+    {
+        view_.show(map_, { kHere, kThere, mugAt(0.6, 1.2), neighbour }, stamp);
+    }
+    ASSERT_EQ(countOf(map_, "mug"), 2);
+    pick(3.0, mug_);
+    map_.carry(kHand, { 2.45, 1.2, 0.95 });
+    map_.putDown(kHand, 4.0);
+    // Both stand there; the detector finds the one that has just been put down.
+    const Box              stands = mugAt(2.4, 1.2);
+    const std::vector<Box> scene{ kHere, kThere, stands, neighbour, kWall };
+    for (const double stamp : { 5.0, 6.0 })
+    {
+        fuse(
+            map_,
+            render(view_.camera, view_.pose, scene, { kHere, kThere, stands }, stamp),
+            FrameMotion::kStill);
+    }
+    EXPECT_EQ(countOf(map_, "mug"), 2);
+    const MappedObject* carried = std::as_const(map_).find(mug_);
+    ASSERT_NE(carried, nullptr);
+    EXPECT_FALSE(carried->placed);
+    EXPECT_NEAR(carried->box_centre.x(), 2.4, 0.05);
+}
+
+TEST_F(Handling, OnePutDownRightBesideAnotherThatTheLookMissesStaysAnother)
+{
+    // 4 cm between the two: nearer than two sides of one object may be.
+    const Box neighbour = mugAt(2.54, 1.2);
+    for (const double stamp : { 2.2, 2.4 })
+    {
+        view_.show(map_, { kHere, kThere, mugAt(0.6, 1.2), neighbour }, stamp);
+    }
+    ASSERT_EQ(countOf(map_, "mug"), 2);
+    pick(3.0, mug_);
+    map_.carry(kHand, { 2.42, 1.2, 0.95 });
+    map_.putDown(kHand, 4.0);
+    const Box              stands = mugAt(2.4, 1.2);
+    const std::vector<Box> scene{ kHere, kThere, stands, neighbour, kWall };
+    for (const double stamp : { 5.0, 6.0 })
+    {
+        fuse(
+            map_,
+            render(view_.camera, view_.pose, scene, { kHere, kThere, stands }, stamp),
+            FrameMotion::kStill);
+        map_.mergeDuplicates();
+    }
+    EXPECT_EQ(countOf(map_, "mug"), 2);
+    EXPECT_NEAR(std::as_const(map_).find(mug_)->box_centre.x(), 2.4, 0.06);
+}
+
+TEST_F(Handling, WhatStandsWhereItWasPutDownIsItWhateverItIsCalled)
+{
+    // The map has the thing under a task's words alone, and no detector knows those.
+    const int gadget = pick(3.0, 0, "gadget");
+    map_.carry(kHand, { 2.5, 1.25, 0.95 });
+    map_.putDown(kHand, 4.0);
+    for (const double stamp : { 5.0, 6.0 })
+    {
+        view_.show(map_, { kHere, kThere, mugAt(2.45, 1.2, 0.75, "stapler") }, stamp);
+    }
+    const MappedObject* seen = std::as_const(map_).find(gadget);
+    ASSERT_NE(seen, nullptr);
+    EXPECT_FALSE(seen->placed);
+    EXPECT_NEAR(seen->box_centre.x(), 2.45, 0.05);
+    EXPECT_EQ(
+        std::ranges::count_if(
+            map_.objects(),
+            [](const MappedObject& object) { return object.votes.contains("stapler"); }),
+        1);
+}
+
+TEST_F(Handling, AGuessedPlaceOverANeighbourMakesThemNotOne)
+{
+    // Another kind by its label, yet so alike that a shared place would make them one.
+    const std::vector<float> look{ 1.0F, 0.0F };
+    for (const double stamp : { 2.2, 2.4 })
+    {
+        view_.show(map_, { kHere, kThere, mugAt(0.6, 1.2), mugAt(2.6, 1.2, 0.75, "cup") }, stamp);
+    }
+    const int cup = byLabel(map_, "cup")->id;
+    for (const int id : { mug_, cup })
+    {
+        map_.find(id)->embedding.assign(look.begin(), look.end());
+    }
+    pick(3.0, mug_);
+    // The hand is 8 cm off where it lets go, over the neighbour.
+    map_.carry(kHand, { 2.57, 1.2, 0.95 });
+    map_.putDown(kHand, 4.0);
+    map_.mergeDuplicates();
+    EXPECT_NE(std::as_const(map_).find(mug_), nullptr);
+    EXPECT_NE(std::as_const(map_).find(cup), nullptr);
+}
+
 /// Cubes of 6 cm, 3 cm apart in a row: nearer each other than two sides of one object may be.
 std::vector<Box> cubeRow()
 {
@@ -462,6 +627,62 @@ TEST(Neighbours, ARowOfCubesStaysARow)
     loaded.restore(map.objects(), map.nextId());
     loaded.mergeDuplicates();
     EXPECT_EQ(countOf(loaded, "cube"), 3);
+}
+
+TEST(Neighbours, ANewOneBesideAKnownOneIsLookedAtAgain)
+{
+    Camera camera;
+    camera.pitch                = 0.6;
+    const auto             pose = camera.pose(0.6, 0.0, std::numbers::pi / 2.0);
+    const std::vector<Box> row  = cubeRow();
+    const std::vector<Box> known(row.begin(), row.begin() + 2);
+    ObjectMap              map;
+    for (const double stamp : { 1.0, 3.0, 5.0 })
+    {
+        fuse(map, render(camera, pose, known, known, stamp));
+    }
+    ASSERT_EQ(countOf(map, "cube"), 1);
+    EXPECT_EQ(fuse(map, render(camera, pose, known, known, 7.0)).in_doubt, 0);
+    // The other two stand beside it now, the nearest 3 cm away: no pieces of it, as one frame shows
+    // them side by side, but glimpses that one more frame can settle.
+    EXPECT_EQ(fuse(map, render(camera, pose, row, row, 9.0)).in_doubt, 2);
+    EXPECT_EQ(fuse(map, render(camera, pose, row, row, 11.0)).in_doubt, 0);
+    EXPECT_EQ(countOf(map, "cube"), 3);
+}
+
+TEST(Neighbours, OneMovedIntoARowStaysApartFromIt)
+{
+    Camera camera;
+    camera.pitch                 = 0.6;
+    const auto             here  = camera.pose(0.6, 0.0, std::numbers::pi / 2.0);
+    const auto             there = camera.pose(2.6, 0.0, std::numbers::pi / 2.0);
+    const std::vector<Box> row   = cubeRow();
+    const std::vector<Box> known(row.begin(), row.begin() + 2);
+    const Box              elsewhere{ "cube", { 2.55, 1.1, 0.75 }, { 2.61, 1.16, 0.81 } };
+    ObjectMap              map;
+    double                 stamp = 1.0;
+    const auto             show  = [&](const auto& pose, const std::vector<Box>& scene) {
+        fuse(map, render(camera, pose, scene, scene, stamp));
+        stamp += 1.5;
+    };
+    for (int look = 0; look < 3; ++look)
+    {
+        show(here, known);
+        show(there, { kThere, elsewhere });
+    }
+    ASSERT_EQ(countOf(map, "cube"), 2);
+    // It leaves its table for the row, with another nobody has seen before.
+    for (int look = 0; look < 4; ++look)
+    {
+        show(there, { kThere });
+    }
+    for (int look = 0; look < 2; ++look)
+    {
+        show(here, row);
+    }
+    // The robot turns away: no more frames, but the passes that merge duplicates go on.
+    map.mergeDuplicates();
+    EXPECT_EQ(countOf(map, "cube"), 3);
 }
 
 TEST(Neighbours, TwoPiecesOneMaskCoversAreOneObject)

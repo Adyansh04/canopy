@@ -225,9 +225,15 @@ std::vector<const MappedObject*> ObjectMap::glimpses() const
             continue;
         }
         const bool piece = std::ranges::any_of(objects_, [&](const MappedObject& other) {
+            // Beside it in one frame and about as large, it is another of its kind, as in a row of
+            // cubes; much smaller, as a leg beside its bed, it stays a piece.
+            const auto another = [&] {
+                return seenApart(object, other) &&
+                       object.box_size.maxCoeff() > 0.4 * other.box_size.maxCoeff();
+            };
             return other.state != ObjectState::kRemoved && confirmed(other) &&
                    other.label() == object.label() &&
-                   touching(object, other, params_.position_tolerance);
+                   touching(object, other, params_.position_tolerance) && !another();
         });
         if (!piece)
         {
@@ -371,7 +377,7 @@ void ObjectMap::restore(std::vector<MappedObject> objects, int next_id)
             const MappedObject& b = objects_[j];
             if (confirmed(a) && confirmed(b) && a.label() == b.label() &&
                 a.operator_label.empty() && b.operator_label.empty() &&
-                detail::touching(a, b, params_.merge_gap))
+                detail::touching(a, b, neighbourGap()))
             {
                 apart_[{ std::min(a.id, b.id), std::max(a.id, b.id) }] = 1;
             }

@@ -240,4 +240,28 @@ bool holdsAny(
     });
 }
 
+double coveredShare(const MaskInput& part, const MaskInput& whole)
+{
+    const auto inside = [](const MaskInput& mask, int x, int y) {
+        return x >= 0 && y >= 0 && x < mask.width && y < mask.height &&
+               mask.mask
+                       [(static_cast<std::size_t>(y) * static_cast<std::size_t>(mask.width)) +
+                        static_cast<std::size_t>(x)] != 0;
+    };
+    int pixels  = 0;
+    int covered = 0;
+    for (int y = 0; y < part.height; ++y)
+    {
+        for (int x = 0; x < part.width; ++x)
+        {
+            if (inside(part, x, y))
+            {
+                ++pixels;
+                covered += inside(whole, part.x + x - whole.x, part.y + y - whole.y) ? 1 : 0;
+            }
+        }
+    }
+    return pixels > 0 ? static_cast<double>(covered) / pixels : 0.0;
+}
+
 }  // namespace canopy

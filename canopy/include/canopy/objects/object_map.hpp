@@ -19,6 +19,7 @@
  */
 
 #include <Eigen/Geometry>
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -115,9 +116,11 @@ struct ObjectMapParams
     int relink_misses = 2;
     int max_events    = 2000;  ///< History kept; the oldest go first.
     /// What is seen this near a hand that holds an object is that object, if its label or
-    /// embedding agrees, m; half as near, whatever it is taken for.
+    /// embedding agrees, m; half as near, whatever it is taken for. So is what a hand has picked,
+    /// and a top half as near beside it is what it puts an object down on.
     double held_reach_m = 0.30;
-    /// An object put down is looked for this far around where the hand let go, m.
+    /// An object put down is looked for this far around where the hand let go, m; what is taken
+    /// for something else, half as far.
     double placed_reach_m = 0.5;
     /// The belief in an object where a robot put it down, until a camera has seen it there.
     double placed_belief = 0.6;
@@ -461,14 +464,16 @@ public:
 
     /**
      * @brief Puts what @p hand holds down under it, on the highest top there or the floor.
-     * @details It keeps its id, and its next sighting within placed_reach_m gives its exact place
-     * and shape.
+     * @details Held high above the floor where the map has no top, it stands on something nobody
+     * has mapped, and stays at that height. It keeps its id, and its next sighting within
+     * placed_reach_m gives its exact place and shape; so does whatever is seen half as near that is
+     * no other object's.
      * @return Its id; 0 when the hand holds nothing.
      */
     int putDown(std::string_view hand, double stamp);
 
-    /// As putDown(), for an object nobody knows the whereabouts of: it stays where the hand was,
-    /// stale, and is found again as any moved object is.
+    /// As putDown(), for an object nobody knows the whereabouts of: it lies under the hand, on the
+    /// highest top there or the floor, stale, and is found again as any moved object is.
     int lose(std::string_view hand, double stamp);
 
     /// What the robots hold.
@@ -561,6 +566,10 @@ private:
     /// The object each observation joins, by index, each object once; the largest index for none.
     [[nodiscard]] std::vector<std::size_t>
     match(std::span<const Observation> observations, const std::vector<bool>& usable) const;
+    /// How far behind @p object a view must see to see through it, m. Small objects need a small
+    /// margin to be missed: a mug gone from a table leaves the table top only a few centimetres
+    /// behind where the mug was. So does a long, low one, such as a wrench: its height counts.
+    [[nodiscard]] double missMargin(const MappedObject& object) const;
     /// Takes in what every source measures: where it is, what it is called, when it was seen.
     void absorb(MappedObject& object, const Detection& detection, const Observation& observation);
     /// Takes in what only an image shows: whether this view is the object's best.
@@ -571,6 +580,8 @@ private:
     /// once a look has seen through its place since it was last detected. Time alone only lowers
     /// the belief.
     void settle(MappedObject& object, double now) const;
+    /// What frames showed beside object @p from stands beside @p to, which goes on in its place.
+    void inheritNeighbours(int from, int to);
     /// Newly confirmed objects that are a missing one moved: each hands its geometry to that
     /// object's id and is dropped. Returns each dropped id with the id it moved to.
     std::vector<std::pair<int, int>> linkMoves(double now);
@@ -581,6 +592,8 @@ private:
     /// Whether @p object is taken for gone from its place: relink_misses looks through it since it
     /// was last detected, or a belief stale or removed.
     [[nodiscard]] bool takenForGone(const MappedObject& object) const;
+    /// Whether the history tells that a robot had @p id in its hand: it is no missing one, moved.
+    [[nodiscard]] bool handled(int id) const;
     /// The object in a hand that @p detection shows, or nullptr: at the hand, or, in a frame from
     /// before it was picked, where it stood.
     [[nodiscard]] HeldObject* heldIn(const Detection& detection, const Observation& observation);
@@ -588,8 +601,13 @@ private:
     /// hand: the frame is from before that.
     [[nodiscard]] bool
     beforePlacing(const Detection& detection, const Observation& observation) const;
-    /// Takes what @p hand holds out of it and stands it under the hand; nullopt for an empty hand.
-    std::optional<MappedObject> release(std::string_view hand, Eigen::Vector2d& from);
+    /// The highest top about level with a hand at @p hand or below it, within half of
+    /// held_reach_m: the point of it nearest to the hand; nullopt where the map has none.
+    [[nodiscard]] std::optional<Eigen::Vector3d> topUnder(const Eigen::Vector3d& hand) const;
+    /// Takes what @p hand holds out of it and stands it under the hand, on the floor where nothing
+    /// known is under it, or as high as it was held when it was @p placed there; nullopt for an
+    /// empty hand.
+    std::optional<MappedObject> release(std::string_view hand, bool placed, Eigen::Vector2d& from);
     /// Notes, from one step's detections, which objects of one label a frame showed side by side,
     /// and which of those one mask covers.
     void noteNeighbours(std::span<const Observation> observations, const FusionOutcome& fused);
@@ -609,11 +627,19 @@ private:
     /// The id of a confirmed object of @p object's label taken for gone from its place, found
     /// missing within relink_s of its appearing, the nearest; 0 if none.
     [[nodiscard]] int missingKin(const MappedObject& object) const;
+    /// How far apart two objects of one label may stand and still pass for one, m: for parts of
+    /// one object (merge_gap), or one for a glimpse of the other (position_tolerance).
+    [[nodiscard]] double neighbourGap() const
+    {
+        return std::max(params_.merge_gap, params_.position_tolerance);
+    }
 
     ObjectMapParams           params_;
     std::vector<MappedObject> objects_;
     std::vector<HeldObject>   held_;
     std::vector<std::string>  dropped_;
+    /// A few frames settle whether two objects are one, however many said the other.
+    static constexpr int kMostFrames = 3;
     /// By the two ids, the lower first: above 0 while frames show two objects there, not one.
     std::map<std::pair<int, int>, int> apart_;
     std::map<int, Noted>               noted_;

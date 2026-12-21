@@ -147,9 +147,13 @@
     # base_frame and odom.
     claim_timeout_s: 120.0
     # self_frames, unset here, lists TF frames of the robot's arms and hands, such as its elbows,
-    # wrists and palms: a camera's detection whose box holds one is the robot itself, whatever the
-    # detector took it for (a robot's arm passes for a toy robot). With several robots, each has its
-    # own under robot.<id>.self_frames.
+    # wrists and palms: a camera's detection whose box holds one, or has it within self_margin_m,
+    # m, is the robot itself, whatever the detector took it for (a robot's arm passes for a toy
+    # robot), and so are the masks inside its mask, such as its fingers. A frame counts where its
+    # origin lies: for a gripper whose finger frames start at its base, list the frame between the
+    # fingertips, with half the open gripper as the margin. With several robots, each has its own
+    # under robot.<id>.self_frames and robot.<id>.self_margin_m.
+    self_margin_m: 0.03
     strategy:
       room_by_room:
         entry_look_headings: 4
@@ -353,8 +357,11 @@
       relink_misses: 2
       # What a robot holds (~/report_handling) is off the map. A detection held_reach_m from the hand
       # or nearer, m, is the held object when its label or embedding agrees, and half as near
-      # whatever it is. Put down, an object is expected within placed_reach_m, m, of where the hand
-      # let go, in any room, and believed there by placed_belief until a camera has seen it.
+      # whatever it is. What a hand picks is the object nearest to it that near, whatever the task
+      # calls it. Put down, an object is expected within placed_reach_m, m, of where the hand let
+      # go, in any room, and believed there by placed_belief until a camera has seen it. Both suit a
+      # hand frame about 0.1 m from what it holds, such as a palm: for a wrist or a flange farther
+      # away, add the difference.
       held_reach_m: 0.30
       placed_reach_m: 0.5
       placed_belief: 0.6

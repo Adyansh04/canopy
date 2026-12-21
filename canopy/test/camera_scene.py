@@ -55,11 +55,13 @@ _ORIGIN = np.array([ROBOT[0], ROBOT[1], CAMERA_HEIGHT])
 
 @dataclass(frozen=True)
 class Box:
-    """An axis-aligned box of the scene: what it is, its centre and its size, m."""
+    """An axis-aligned box of the scene: what it is, its centre and its size, m, and the labels of
+    its parts side by side, which a detector gives masks of their own, as a hand's fingers."""
 
     label: str
     centre: tuple[float, float, float]
     size: tuple[float, float, float]
+    parts: tuple[str, ...] = ()
 
 
 TABLE = Box("table", (2.6, 3.0, 0.375), (0.8, 1.4, 0.75))
@@ -132,9 +134,15 @@ def masks_of(
     """What a detector asked for ``words`` answers for the frame ``image``."""
     answer = InstanceMaskArray(image_width=WIDTH, image_height=HEIGHT, model="scene")
     answer.header = image.header
+    masks = []
     for place, box in enumerate(boxes):
         mask = shown == place
-        if box.label not in words or mask.sum() < 20:
+        masks.append((box.label, mask))
+        sides = np.array_split(np.where(mask.any(axis=0))[0], len(box.parts) or 1)
+        for label, columns in zip(box.parts, sides, strict=False):
+            masks.append((label, mask & np.isin(np.arange(WIDTH), columns)))
+    for label, mask in masks:
+        if label not in words or mask.sum() < 20:
             continue
         rows, columns = np.where(mask)
         top, left = int(rows.min()), int(columns.min())
@@ -142,7 +150,7 @@ def masks_of(
         crop = mask[top : top + height, left : left + width]
         answer.instances.append(
             InstanceMask(
-                label=box.label,
+                label=label,
                 score=0.9,
                 roi=Roi(x_offset=left, y_offset=top, width=width, height=height),
                 data=(crop * 255).astype(np.uint8).tobytes(),

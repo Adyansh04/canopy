@@ -84,6 +84,9 @@ struct LiftParams
     std::span<const Eigen::Vector3f> points, std::span<const Eigen::Vector3f> places,
     float margin_m);
 
+/// The share of @p part's pixels that @p whole covers, 0 to 1; 0 for an empty mask.
+[[nodiscard]] double coveredShare(const MaskInput& part, const MaskInput& whole);
+
 }  // namespace canopy
 
 #endif  // CANOPY__OBSERVATIONS__CAMERA_LIFT_HPP_

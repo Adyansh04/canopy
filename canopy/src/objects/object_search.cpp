@@ -7,11 +7,16 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "canopy/observations/voxel_keys.hpp"
 
 namespace canopy
 {
@@ -162,6 +167,68 @@ std::vector<SearchMatch> searchObjects(
         return a.score != b.score ? a.score > b.score : a.object->id < b.object->id;
     });
     return matches;
+}
+
+const MappedObject* graspedObject(
+    std::span<const MappedObject* const> near, std::span<const SearchMatch> named,
+    const Eigen::Vector3d& at, const GraspReach& reach)
+{
+    const auto from_middle = [&at](const MappedObject& object) {
+        return (object.centroid - at).norm();
+    };
+    // To the object itself: a hand in the empty corner of an L-shaped drill's box is not at it.
+    const VoxelGrid grid(reach.voxel);
+    const auto      from_object = [&at, &grid](const MappedObject& object) {
+        double nearest = std::numeric_limits<double>::infinity();
+        for (const std::uint64_t key : object.voxels)
+        {
+            nearest = std::min(nearest, (grid.centre(key) - at).norm());
+        }
+        return nearest - (0.5 * grid.size());
+    };
+    // Its middle no farther than a hand reaches, and half of it not much more: what is larger is
+    // what the object lay in, such as a crate.
+    const auto at_hand = [&](const MappedObject& object) {
+        const double half = 0.5 * std::hypot(object.box_size.norm(), object.height());
+        return half <= 1.5 * reach.hand && from_object(object) <= 0.5 * reach.hand;
+    };
+    const auto is_named = [&named](const MappedObject* object) {
+        return std::ranges::find(named, object, &SearchMatch::object) != named.end();
+    };
+    const MappedObject* nearest = nullptr;
+    const MappedObject* meant   = nullptr;
+    for (const MappedObject* object : near)
+    {
+        if (!at_hand(*object))
+        {
+            continue;
+        }
+        if (nearest == nullptr || from_middle(*object) < from_middle(*nearest))
+        {
+            nearest = object;
+        }
+        if (is_named(object) && (meant == nullptr || from_middle(*object) < from_middle(*meant)))
+        {
+            meant = object;
+        }
+    }
+    if (nearest != nullptr)
+    {
+        return meant != nullptr && from_middle(*meant) <= from_middle(*nearest) + reach.voxel ?
+                   meant :
+                   nearest;
+    }
+    // Of those the words fit as well as the best, the nearest.
+    for (const SearchMatch& match : named)
+    {
+        if (match.score >= named.front().score - kScoreTie &&
+            from_middle(*match.object) <= reach.hand + reach.drift &&
+            (meant == nullptr || from_middle(*match.object) < from_middle(*meant)))
+        {
+            meant = match.object;
+        }
+    }
+    return meant;
 }
 
 }  // namespace canopy

@@ -379,6 +379,11 @@ void WorldModelNode::declareParameters()
         declare_parameter<std::vector<std::string>>("robots", std::vector<std::string>{});
     self_frames_ =
         declare_parameter<std::vector<std::string>>("self_frames", std::vector<std::string>{});
+    declareInto(*this, "self_margin_m", self_margin_m_);
+    if (!(self_margin_m_ >= 0.0))
+    {
+        throw ConfigError("self_margin_m must be 0 or above");
+    }
     declareInto(*this, "claim_timeout_s", claim_timeout_s_);
     if (!(claim_timeout_s_ > 0.0))
     {
