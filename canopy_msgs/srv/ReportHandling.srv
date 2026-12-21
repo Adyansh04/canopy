@@ -11,9 +11,9 @@ string action
 # The TF frame of the hand, such as "right_hand_palm_link". A hand holds one object.
 string hand_frame
 
-# picked: which object, by its id ("O12"), or, where canopy has none by that id, by what it is in
-# words ("toy robot"): the best match within reach of the hand. Words that match nothing there
-# bring the object into the world under them.
+# picked: which object, by its id ("O12"), or, where canopy has none by that id, the one nearest to
+# the hand. What it is in words ("toy robot") decides between two about as near, and names it when
+# none is at the hand. Words that match nothing then bring the object into the world under them.
 string object_id
 string words
 
