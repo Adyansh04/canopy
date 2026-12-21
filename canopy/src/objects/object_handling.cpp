@@ -148,7 +148,30 @@ void ObjectMap::setHandInFrame(std::string_view hand, const Eigen::Vector3d& at)
     }
 }
 
-std::optional<MappedObject> ObjectMap::release(std::string_view hand, Eigen::Vector2d& from)
+std::optional<Eigen::Vector3d> ObjectMap::topUnder(const Eigen::Vector3d& hand) const
+{
+    // Fingers around a low object are level with it, and a top may be mapped a voxel or two high:
+    // not above the hand all the same. A palm behind an object is beside the table it stands on.
+    const double                   highest = hand.z() + (2.0 * params_.voxel);
+    std::optional<Eigen::Vector3d> top;
+    for (const MappedObject& under : objects_)
+    {
+        if (under.state == ObjectState::kRemoved || !isSupport(under.label()) ||
+            under.top > highest || (top && under.top <= top->z()))
+        {
+            continue;
+        }
+        const Eigen::Vector2d on = detail::nearestWithin(under.box(), hand.head<2>());
+        if ((on - hand.head<2>()).norm() <= 0.5 * params_.held_reach_m)
+        {
+            top = Eigen::Vector3d(on.x(), on.y(), under.top);
+        }
+    }
+    return top;
+}
+
+std::optional<MappedObject>
+ObjectMap::release(std::string_view hand, bool placed, Eigen::Vector2d& from)
 {
     const auto held = std::ranges::find(held_, hand, &HeldObject::hand);
     if (held == held_.end())
@@ -160,23 +183,18 @@ std::optional<MappedObject> ObjectMap::release(std::string_view hand, Eigen::Vec
     const Eigen::Vector3d at     = held->at;
     from                         = held->from;
     held_.erase(held);
-    // Under the hand, which has let go and may have drawn back a little.
-    double base = 0.0;
-    for (const MappedObject& under : objects_)
-    {
-        if (under.state != ObjectState::kRemoved && isSupport(under.label()) &&
-            under.top <= at.z() && detail::within(under.box(), at.head<2>()))
-        {
-            base = std::max(base, under.top);
-        }
-    }
+    // Its bottom's middle. Put down high above the floor where the map has no top, it stands on
+    // something nobody has mapped, such as the far half of a table seen from low in front of it.
+    const double    reach  = params_.held_reach_m + object.height();
+    const double    ground = placed && at.z() > reach ? at.z() - (0.5 * object.height()) : 0.0;
+    Eigen::Vector3d place  = topUnder(at).value_or(Eigen::Vector3d(at.x(), at.y(), ground));
     // Its voxels are still where it was picked, as is a box an operator drew there.
     object.box_pinned = false;
     refreshShape(object);
     const Eigen::Vector3d shift(
-        at.x() - object.box_centre.x(),
-        at.y() - object.box_centre.y(),
-        base - object.z_min);
+        place.x() - object.box_centre.x(),
+        place.y() - object.box_centre.y(),
+        place.z() - object.z_min);
     for (std::uint64_t& key : object.voxels)
     {
         key = keyOf(centreOf(key) + shift);
@@ -192,7 +210,7 @@ std::optional<MappedObject> ObjectMap::release(std::string_view hand, Eigen::Vec
 int ObjectMap::putDown(std::string_view hand, double stamp)
 {
     Eigen::Vector2d from   = Eigen::Vector2d::Zero();
-    auto            object = release(hand, from);
+    auto            object = release(hand, true, from);
     if (!object)
     {
         return 0;
@@ -218,6 +236,16 @@ int ObjectMap::putDown(std::string_view hand, double stamp)
              .source = kNoSource });
     noted_[object->id] = Noted{ object->state, object->box() };
     const int id       = object->id;
+    // What already stands there is another, however close: this one has only now been brought.
+    const double there = params_.placed_reach_m + neighbourGap();
+    for (const MappedObject& other : objects_)
+    {
+        if (other.state != ObjectState::kRemoved &&
+            detail::footprintsMeet(object->box(), other.box(), there))
+        {
+            apart_[{ std::min(id, other.id), std::max(id, other.id) }] = kMostFrames;
+        }
+    }
     objects_.push_back(std::move(*object));
     relateSupports();
     return id;
@@ -226,7 +254,7 @@ int ObjectMap::putDown(std::string_view hand, double stamp)
 int ObjectMap::lose(std::string_view hand, double stamp)
 {
     Eigen::Vector2d from   = Eigen::Vector2d::Zero();
-    auto            object = release(hand, from);
+    auto            object = release(hand, false, from);
     if (!object)
     {
         return 0;

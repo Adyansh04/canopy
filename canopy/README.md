@@ -114,15 +114,17 @@ each naming the hand by its TF frame:
 
 | Report | What canopy does |
 |---|---|
-| `picked` | Takes the object off the map into the hand: by its id, else the best match for its words within reach of the hand (the nearest, when several match as well), else as a new object under those words. Nothing misses it where it stood, and what a camera sees at the hand is not taken for a new one. It is shown where the hand is, with `held_by`. |
+| `picked` | Takes the object off the map into the hand: by its id, else the one nearest to the hand, whatever it is called. The words decide between two about as near, and name the one it took when nothing on the map is at the hand; where they match nothing either, it is a new object under them. Nothing misses it where it stood, and what a camera sees at the hand is not taken for a new one. It is shown where the hand is, with `held_by`. |
 | `placed` | Stands it under the hand, on the highest support there or the floor, with its id and a belief of `objects.placed_belief` (0.6). The next thing of its kind seen within `objects.placed_reach_m` is it, in whatever room, and gives its exact place and shape; until then the detector is asked for the words it was picked under, and it takes more than one view past that spot to call it gone. |
-| `lost` | For one dropped, or a place that failed: it is stale where the hand was, and found again as any moved object is. |
+| `lost` | For one dropped, or a place that failed: it is stale under where the hand was, and found again as any moved object is. |
 
 - The history gets `picked` and `placed` events, so "where is the mug" has its answer at once.
 - A world saved with an object in a hand loads it as stale where it was picked: nobody knows what
   that hand did since.
-- `self_frames` lists the robot's own elbows, wrists and palms. A camera's detection with one of
-  them in its box is the robot's arm, whatever the detector took it for.
+- `self_frames` lists the robot's own elbows, wrists, palms and fingertips. A camera's detection
+  with one of them in its box, or within `self_margin_m` of it (3 cm), is the robot's arm, whatever
+  the detector took it for, and so are the parts of that mask that have masks of their own, such as
+  fingers. For a gripper whose frame lies between its fingers, the margin is half its opening.
 
 ### Finding things (`query`, `object_search`)
 

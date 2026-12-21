@@ -14,6 +14,19 @@
 
 namespace canopy
 {
+namespace
+{
+
+/// The least time in which an object can have been carried to its new place, between its last
+/// sighting at the old one and the first at the new, as a share of the time the new one was known
+/// before the old was found gone. Less likely: that it went later, and this is another.
+constexpr double kCarriedShare = 0.2;
+
+/// Two like things one look round shows, this many seconds apart or less, may be two: past that,
+/// one may as well have been carried over while the robot looked elsewhere, s.
+constexpr double kOneLookS = 20.0;
+
+}  // namespace
 
 MappedObject* ObjectMap::movedFrom(const MappedObject& fresh)
 {
@@ -35,6 +48,14 @@ MappedObject* ObjectMap::movedFrom(const MappedObject& fresh)
         {
             continue;
         }
+        // Found moments after the old one was last seen, and long before that was found gone, it is
+        // another of its kind: one carried over would have gone in just those moments.
+        if (!expected &&
+            fresh.first_seen - old.last_seen <
+                std::min(kOneLookS, kCarriedShare * (old.existence.lastAbsent() - fresh.first_seen)))
+        {
+            continue;
+        }
         const bool kin = old.label() == fresh.label() ||
                          similarity(old.embedding, fresh.embedding) >= params_.kin_similarity;
         const bool same_room =
@@ -49,12 +70,39 @@ MappedObject* ObjectMap::movedFrom(const MappedObject& fresh)
     return found;
 }
 
+bool ObjectMap::handled(int id) const
+{
+    return std::ranges::any_of(events_, [id](const ObjectEvent& event) {
+        return event.id == id && event.kind == ObjectEvent::Kind::kPicked;
+    });
+}
+
 bool ObjectMap::takenForGone(const MappedObject& object) const
 {
     // One look can see past what is there, a small object's top or an edge a pose error away;
     // a belief already low needs no second look.
     return object.state != ObjectState::kActive ||
            object.existence.missesSinceDetected() >= params_.relink_misses;
+}
+
+void ObjectMap::inheritNeighbours(int from, int to)
+{
+    for (auto entry = apart_.begin(); entry != apart_.end();)
+    {
+        const auto [pair, frames] = *entry;
+        if (pair.first != from && pair.second != from)
+        {
+            ++entry;
+            continue;
+        }
+        entry           = apart_.erase(entry);
+        const int other = pair.first == from ? pair.second : pair.first;
+        if (other != to)
+        {
+            int& known = apart_[{ std::min(to, other), std::max(to, other) }];
+            known      = std::max(known, frames);
+        }
+    }
 }
 
 std::vector<std::pair<int, int>> ObjectMap::linkMoves(double now)
@@ -76,8 +124,13 @@ std::vector<std::pair<int, int>> ObjectMap::linkMoves(double now)
             {
                 continue;
             }
+            // What a robot has had in its hand keeps the id its task knows it by.
             MappedObject* from = movedFrom(*candidate);
-            const double  distance =
+            if (from != nullptr && handled(candidate->id))
+            {
+                continue;
+            }
+            const double distance =
                 from != nullptr ? (from->box_centre - candidate->box_centre).norm() : nearest;
             if (distance < nearest)
             {
@@ -154,6 +207,7 @@ std::vector<std::pair<int, int>> ObjectMap::linkMoves(double now)
                      .source = by });
         }
         moved.emplace_back(fresh->id, old->id);
+        inheritNeighbours(fresh->id, old->id);
         objects_.erase(fresh);
     }
 }

@@ -88,6 +88,20 @@ TEST(CameraLift, LiftsTheSceneAsRecorded)
     }
 }
 
+TEST(CoveredShare, CountsThePixelsOfOneMaskUnderAnother)
+{
+    // Four of six pixels in a row, the last one past the end of the other mask.
+    const std::vector<std::uint8_t> row{ 255, 255, 0, 255, 255, 0 };
+    const std::vector<std::uint8_t> wide(12, 255);
+    const MaskInput part{ .x = 10, .y = 5, .width = 6, .height = 1, .mask = row.data() };
+    MaskInput       whole{ .x = 8, .y = 4, .width = 6, .height = 2, .mask = wide.data() };
+    EXPECT_DOUBLE_EQ(coveredShare(part, whole), 0.75);
+    EXPECT_DOUBLE_EQ(coveredShare(part, part), 1.0);
+    whole.y = 6;
+    EXPECT_DOUBLE_EQ(coveredShare(part, whole), 0.0);
+    EXPECT_DOUBLE_EQ(coveredShare(MaskInput{}, whole), 0.0);
+}
+
 TEST(CameraLift, DropsAMaskWithTooLittleInRange)
 {
     // A camera at the mug's height looks at it from 5.5 m, past the 4.5 m depth range.

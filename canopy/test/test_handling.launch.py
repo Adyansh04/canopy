@@ -90,13 +90,15 @@ class TestHandling(unittest.TestCase):
     def test_2_neither_the_hand_nor_the_arm_in_view_is_an_object(self) -> None:
         self.move_hand((2.3, 3.0, 1.0))
         in_hand = scene.Box("mug", (2.3, 3.0, 1.0), MUG_SIZE)
-        arm = scene.Box("toy robot", (2.1, 3.0, 1.0), (0.2, 0.08, 0.08))
+        # The wrist is in the arm's mask, and 15 cm off those of its outer parts.
+        arm = scene.Box("toy robot", (2.16, 3.0, 1.0), (0.04, 0.6, 0.08), ("stick",) * 4)
         self.stage.show(in_hand, arm)
-        answer = self.stage.call(self.look, LookNow.Request(also=["toy robot"]))
+        answer = self.stage.call(self.look, LookNow.Request(also=["toy robot", "stick"]))
         self.assertTrue(answer.success, answer.message)
         self.assertEqual([thing.label for thing in answer.objects], ["table"])
         self.assertEqual(len(self.found("mug")), 1)
-        self.assertEqual([t for t in self.found("toy robot") if t.label == "toy robot"], [])
+        for label in ("toy robot", "stick"):
+            self.assertEqual([t for t in self.found(label) if t.label == label], [])
         self.stage.take_away(in_hand, arm)
 
     def test_3_put_down_it_is_the_same_mug_at_its_new_place(self) -> None:
@@ -191,6 +193,24 @@ class TestHandling(unittest.TestCase):
         self.assertNotIn(self.cup_id, asked)
         (cup,) = [thing for thing in self.found("cup") if thing.id == self.cup_id]
         self.assertEqual((cup.label, cup.held_by), ("cup", ""))
+
+    def test_8_what_is_right_at_the_hand_is_in_it_whatever_it_is_called(self) -> None:
+        stage = self.stage
+        pot = scene.on_table("pot", 2.7, 2.45, MUG_SIZE)
+        blue_pot = scene.on_table("blue pot", 2.85, 2.85, MUG_SIZE)
+        stage.show(pot, blue_pot)
+        stage.call(self.look, LookNow.Request(also=["pot", "blue pot"]))
+        pots = {thing.label: thing.id for thing in self.found("pot") if "pot" in thing.label}
+        self.assertEqual(set(pots), {"pot", "blue pot"})
+        stage.take_away(pot)
+        self.move_hand((2.7, 2.45, 0.85))
+        # The words fit the one beside it better, then nothing at all.
+        for words in ("blue pot", "stoneware jar"):
+            request = ReportHandling.Request(action="picked", hand_frame=HAND, words=words)
+            answer = stage.call(self.report, request)
+            self.assertTrue(answer.success, answer.message)
+            self.assertEqual(answer.object_id, pots["pot"], words)
+            stage.call(self.report, ReportHandling.Request(action="placed", hand_frame=HAND))
 
 
 @launch_testing.post_shutdown_test()

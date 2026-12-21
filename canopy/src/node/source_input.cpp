@@ -257,14 +257,15 @@ void WorldModelNode::createRobots()
     claims_.reset();
     if (robot_names_.empty())
     {
-        robots_.push_back({ .id           = {},
-                            .base_frame   = base_frame_,
-                            .odom_topic   = "odom",
-                            .motion       = {},
-                            .odometry_sub = nullptr,
-                            .pace         = PaceKeeper(pace_mode_, pace_idle_s_),
-                            .noted_pace   = std::nullopt,
-                            .self_frames  = self_frames_ });
+        robots_.push_back({ .id            = {},
+                            .base_frame    = base_frame_,
+                            .odom_topic    = "odom",
+                            .motion        = {},
+                            .odometry_sub  = nullptr,
+                            .pace          = PaceKeeper(pace_mode_, pace_idle_s_),
+                            .noted_pace    = std::nullopt,
+                            .self_frames   = self_frames_,
+                            .self_margin_m = self_margin_m_ });
         return;
     }
     for (const std::string& id : robot_names_)
@@ -275,17 +276,22 @@ void WorldModelNode::createRobots()
         }
         const Params params = scopedParams("robot." + id);
         robots_.push_back(
-            { .id           = id,
-              .base_frame   = params.get<std::string>("base_frame", id + "/base_footprint"),
-              .odom_topic   = params.get<std::string>("odom_topic", id + "/odom"),
-              .motion       = {},
-              .odometry_sub = nullptr,
-              .pace         = PaceKeeper(pace_mode_, pace_idle_s_),
-              .noted_pace   = std::nullopt,
-              .self_frames  = params.get("self_frames", std::vector<std::string>{}) });
+            { .id            = id,
+              .base_frame    = params.get<std::string>("base_frame", id + "/base_footprint"),
+              .odom_topic    = params.get<std::string>("odom_topic", id + "/odom"),
+              .motion        = {},
+              .odometry_sub  = nullptr,
+              .pace          = PaceKeeper(pace_mode_, pace_idle_s_),
+              .noted_pace    = std::nullopt,
+              .self_frames   = params.get("self_frames", std::vector<std::string>{}),
+              .self_margin_m = params.get("self_margin_m", self_margin_m_) });
         if (const auto unread = params.unread(); !unread.empty())
         {
             throw ConfigError(std::format("robot.{} has keys canopy does not read", id));
+        }
+        if (!(robots_.back().self_margin_m >= 0.0))
+        {
+            throw ConfigError(std::format("robot.{}.self_margin_m must be 0 or above", id));
         }
     }
     claims_ = std::make_unique<RoomClaims>(claim_timeout_s_);

@@ -68,6 +68,15 @@ inline bool within(const Footprint& box, const Eigen::Vector2d& point, double gr
            std::abs((c * offset.y()) - (s * offset.x())) <= (0.5 * box.size.y()) + grow;
 }
 
+/// The point of a footprint nearest to @p point: @p point itself inside it.
+inline Eigen::Vector2d nearestWithin(const Footprint& box, const Eigen::Vector2d& point)
+{
+    const Eigen::Rotation2Dd turned(box.yaw);
+    const Eigen::Vector2d    offset = turned.inverse() * (point - box.centre);
+    const Eigen::Vector2d    half   = 0.5 * box.size;
+    return box.centre + (turned * Eigen::Vector2d(offset.cwiseMax(-half).cwiseMin(half)));
+}
+
 /// Whether two footprints, grown by @p gap between them, overlap.
 inline bool footprintsMeet(const Footprint& a, const Footprint& b, double gap)
 {

@@ -120,6 +120,16 @@ ObjectMap mapWith(const Box& thing, const ObjectMapParams& params)
     return map;
 }
 
+/// A view as rough as a depth camera's: each pixel up to 1 cm off, another than its neighbours.
+Frame rough(Frame frame)
+{
+    for (std::size_t i = 0; i < frame.depth.size(); ++i)
+    {
+        frame.depth[i] += 0.005F * (static_cast<float>((i * 7919U) % 5U) - 2.0F);
+    }
+    return frame;
+}
+
 TEST(RayClearing, ASmallObjectOutlastsFarViewsWhosePosesAreALittleOff)
 {
     const Camera    camera = armCamera();
@@ -156,6 +166,171 @@ TEST(RayClearing, ASmallObjectTakenAwayIsNoticed)
         fuse(map, render(camera, far, { kTable, kWall }, {}, stamp));
     }
     EXPECT_EQ(std::as_const(map).find(id)->state, ObjectState::kRemoved);
+}
+
+TEST(RayClearing, ASmallObjectTakenAwayIsNoticedHoweverTheVoxelsLie)
+{
+    // What shows where it stood is the table's top, which is as near as the edge of anything there.
+    const Camera    camera = armCamera();
+    const auto      close  = camera.pose(2.5, -0.2, std::numbers::pi / 2.0);
+    ObjectMapParams params;
+    params.voxel                = 0.025;
+    params.still_pose_error_rad = 0.002;
+    int noticed                 = 0;
+    for (const double raised : { 0.0, 0.005, 0.01, 0.015, 0.02 })  // The table, m.
+    {
+        const Eigen::Vector3d up(0.0, 0.0, raised);
+        const Box             table{ "table", kTable.low, kTable.high + up };
+        const Box             cube{ "cube", kCube.low + up, kCube.high + up };
+        ObjectMap             map(params);
+        for (const double stamp : { 1.0, 2.0, 3.0 })
+        {
+            fuse(map, render(camera, close, { table, cube, kWall }, { cube }, stamp));
+        }
+        const int id = byLabel(map, "cube")->id;
+        for (int stamp = 4; stamp < 12; ++stamp)
+        {
+            fuse(map, rough(render(camera, close, { table, kWall }, {}, stamp)));
+        }
+        const MappedObject* left = std::as_const(map).find(id);
+        noticed += left == nullptr || left->state != ObjectState::kActive ? 1 : 0;
+    }
+    EXPECT_EQ(noticed, 5);
+}
+
+TEST(RayClearing, AFlatObjectIsNotTakenForTheTopItLiesOn)
+{
+    const Box       card{ "card", { 2.40, 1.30, 0.75 }, { 2.60, 1.40, 0.765 } };
+    const Camera    camera = armCamera();
+    const auto      close  = camera.pose(2.5, -0.2, std::numbers::pi / 2.0);
+    ObjectMapParams params;
+    params.voxel  = 0.025;
+    ObjectMap map = mapWith(card, params);
+    const int id  = byLabel(map, "card")->id;
+    for (const double stamp : { 4.0, 5.0, 6.0, 7.0 })
+    {
+        fuse(map, rough(render(camera, close, { kTable, card, kWall }, {}, stamp)));
+    }
+    EXPECT_GT(std::as_const(map).find(id)->existence.probability(7.0), 0.9);
+}
+
+TEST(RayClearing, TheRimOfAnObjectInThePicturesCornerTellsNothing)
+{
+    // A camera close above its neighbour has the end of a clamp in view, past which it sees, as the
+    // map has it a little too long there.
+    const Box       clamp{ "clamp", { 2.30, 1.30, 0.75 }, { 2.50, 1.44, 0.79 } };
+    const Camera    camera = armCamera();
+    ObjectMapParams params;
+    params.voxel = 0.025;
+    ObjectMap map =
+        mapWith({ "clamp", clamp.low, clamp.high + Eigen::Vector3d(0.06, 0, 0) }, params);
+    const int id      = byLabel(map, "clamp")->id;
+    Camera    hand    = camera;
+    hand.height       = 1.05;
+    hand.pitch        = 1.4;
+    const auto beside = hand.pose(2.72, 1.32, std::numbers::pi / 2.0);
+    for (const double stamp : { 4.0, 5.0, 6.0, 7.0 })
+    {
+        fuse(map, render(hand, beside, { kTable, clamp, kWall }, {}, stamp));
+    }
+    EXPECT_GT(std::as_const(map).find(id)->existence.probability(7.0), 0.9);
+}
+
+TEST(RayClearing, ALongLowObjectTakenAwayIsNoticed)
+{
+    // The table top shows 5 cm behind where it lay, however long it was.
+    const Box       wrench{ "wrench", { 2.35, 1.32, 0.75 }, { 2.75, 1.37, 0.80 } };
+    const Camera    camera = armCamera();
+    const auto      near   = camera.pose(2.5, 0.2, std::numbers::pi / 2.0);
+    ObjectMapParams params;
+    params.voxel  = 0.025;
+    ObjectMap map = mapWith(wrench, params);
+    const int id  = byLabel(map, "wrench")->id;
+    for (const double stamp : { 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0 })
+    {
+        fuse(map, render(camera, near, { kTable, kWall }, {}, stamp));
+    }
+    EXPECT_EQ(std::as_const(map).find(id)->state, ObjectState::kRemoved);
+}
+
+TEST(RayClearing, ACubeInARowThatTheDetectorMissesStays)
+{
+    // Close above the row, the neighbours stand where the view measures the table's height.
+    const std::vector<Box> row{ { "cube", { 2.42, 1.30, 0.75 }, { 2.47, 1.35, 0.80 } },
+                                { "cube", { 2.50, 1.30, 0.75 }, { 2.55, 1.35, 0.80 } },
+                                { "cube", { 2.58, 1.30, 0.75 }, { 2.63, 1.35, 0.80 } } };
+    const Camera           camera = armCamera();
+    ObjectMapParams        params;
+    params.voxel                = 0.025;
+    params.still_pose_error_rad = 0.002;
+    ObjectMap        map(params);
+    std::vector<Box> scene{ kTable, kWall };
+    scene.insert(scene.end(), row.begin(), row.end());
+    const auto mapping = camera.pose(2.5, 0.6, std::numbers::pi / 2.0);
+    for (const double stamp : { 1.0, 2.0, 2.5 })
+    {
+        fuse(map, render(camera, mapping, scene, row, stamp));
+    }
+    ASSERT_EQ(countActive(map), 3);
+    const auto close = camera.pose(2.525, 0.5, std::numbers::pi / 2.0);
+    for (int stamp = 4; stamp < 16; ++stamp)
+    {
+        fuse(map, render(camera, close, scene, { row[0], row[2] }, stamp));
+    }
+    EXPECT_EQ(countActive(map), 3);
+}
+
+TEST(RayClearing, ALowBoardSeenEndOnFromAfarStays)
+{
+    // Along its length, a view far and low sees its own top behind each of its top voxels.
+    const Box       board{ "cutting board", { 2.30, 1.25, 0.75 }, { 2.70, 1.50, 0.78 } };
+    const Camera    arm = armCamera();
+    ObjectMapParams params;
+    params.voxel = 0.025;
+    ObjectMap  map(params);
+    const auto close = arm.pose(2.5, 0.6, std::numbers::pi / 2.0);
+    for (const double stamp : { 1.0, 2.0, 2.5 })
+    {
+        fuse(map, render(arm, close, { kTable, board, kWall }, { board }, stamp));
+    }
+    const int id = byLabel(map, "cutting board")->id;
+    Camera    head;
+    head.pitch                   = 0.5;
+    const auto             along = head.pose(0.5, 1.345, 0.0);
+    const std::vector<Box> scene{ kTable, board, kWall };
+    for (int stamp = 4; stamp < 16; ++stamp)
+    {
+        fuse(map, render(head, along, scene, {}, stamp));
+    }
+    EXPECT_EQ(std::as_const(map).find(id)->state, ObjectState::kActive);
+}
+
+TEST(RayClearing, AHandBesideACubeTheDetectorMissesTakesNothingFromIt)
+{
+    // A gripper nobody maps hovers just above the table beside the cube, about as high as it.
+    const Box       hand{ "hand", { 2.56, 1.28, 0.76 }, { 2.66, 1.37, 0.84 } };
+    const Camera    arm = armCamera();
+    const Camera    head;
+    ObjectMapParams params;
+    params.voxel                = 0.025;
+    params.still_pose_error_rad = 0.002;
+    const std::vector<std::pair<Camera, Eigen::Isometry3d>> views{
+        { arm, arm.pose(2.5, -0.2, std::numbers::pi / 2.0) },
+        { arm, arm.pose(2.525, 0.5, std::numbers::pi / 2.0) },
+        { head, head.pose(2.525, 0.55, std::numbers::pi / 2.0) },
+        { head, head.pose(1.9, 0.7, std::numbers::pi / 4.0) }
+    };
+    for (const auto& [camera, pose] : views)
+    {
+        ObjectMap map = mapWith(kCube, params);
+        const int id  = byLabel(map, "cube")->id;
+        for (int stamp = 4; stamp < 16; ++stamp)
+        {
+            fuse(map, render(camera, pose, { kTable, kCube, hand, kWall }, {}, stamp));
+        }
+        EXPECT_EQ(std::as_const(map).find(id)->state, ObjectState::kActive)
+            << pose.translation().transpose();
+    }
 }
 
 TEST(RayClearing, FarViewsLeaveASmallObjectItsTop)
@@ -362,6 +537,25 @@ TEST(RayClearing, ALidarWithAFewRaysOnASmallObjectDoesNotMissIt)
         missed = scan(map, without, step).missed;
     }
     EXPECT_EQ(missed, std::vector<int>{ taken });
+}
+
+TEST(RayClearing, ALidarLeavesALowBoardThatStays)
+{
+    const Box       board{ "cutting board", { 2.30, 1.25, 0.75 }, { 2.70, 1.50, 0.78 } };
+    ObjectMapParams params;
+    params.voxel = 0.025;
+    for (const Eigen::Vector3d& origin : { Eigen::Vector3d(2.9, 0.0, 1.2),
+                                           Eigen::Vector3d(3.2, -0.6, 1.0),
+                                           Eigen::Vector3d(2.9, 0.6, 1.23) })
+    {
+        ObjectMap map = mapWith(board, params);
+        const int id  = byLabel(map, "cutting board")->id;
+        for (int stamp = 4; stamp < 16; ++stamp)
+        {
+            fuseScan(map, origin, { kTable, board, kWall }, stamp);
+        }
+        EXPECT_EQ(std::as_const(map).find(id)->state, ObjectState::kActive) << origin.transpose();
+    }
 }
 
 TEST(RayClearing, AnObjectShowsItsSilhouetteUnlessSomethingStandsBeforeIt)

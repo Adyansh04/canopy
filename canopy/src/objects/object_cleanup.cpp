@@ -113,8 +113,6 @@ void ObjectMap::mergeInto(MappedObject& keep, MappedObject& drop) const
 
 void ObjectMap::noteNeighbours(std::span<const Observation> observations, const FusionOutcome& fused)
 {
-    // A few frames settle it either way, however many said the other.
-    constexpr int kMostFrames = 3;
     // A mask over this share of an object is over all of it: within the voxel of slack overlap()
     // allows, one over a small neighbour reaches two thirds.
     constexpr double kCovered = 0.8;
@@ -159,11 +157,11 @@ void ObjectMap::noteNeighbours(std::span<const Observation> observations, const 
             {
                 continue;
             }
-            // Only what stands this close could merge.
+            // Only what stands this close could merge, or pass for a piece of the other (glimpses).
             const MappedObject* one   = std::as_const(*this).find(a);
             const MappedObject* other = std::as_const(*this).find(b);
             if (one != nullptr && other != nullptr &&
-                detail::footprintsMeet(one->box(), other->box(), params_.merge_gap) &&
+                detail::footprintsMeet(one->box(), other->box(), neighbourGap()) &&
                 !covers(m, detections_[n].voxels) && !covers(n, detections_[m].voxels))
             {
                 int& frames = apart_[pair];
@@ -208,7 +206,7 @@ int ObjectMap::mergeDuplicates()
             {
                 continue;
             }
-            if (same && seenApart(a, b))
+            if (seenApart(a, b))
             {
                 continue;
             }

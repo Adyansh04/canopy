@@ -6,6 +6,7 @@
  * @brief Finding mapped objects by what a person calls them, or by an embedding of the words.
  */
 
+#include <Eigen/Core>
 #include <span>
 #include <string>
 #include <string_view>
@@ -72,6 +73,32 @@ struct SearchMatch
     std::span<const MappedObject* const> candidates, std::string_view query,
     const std::vector<float>& query_embedding, const RoomTypeTable& types,
     const SearchParams& params);
+
+/// How far from a hand the object it has just closed on may be mapped, m.
+struct GraspReach
+{
+    double hand  = 0.30;  ///< From the hand to the middle of what it holds (objects.held_reach_m).
+    double drift = 0.35;  ///< The map off by the localiser's drift (objects.position_tolerance).
+    double voxel = 0.04;  ///< The map's voxel edge. Two objects this equally near are told apart by
+                          ///< the words.
+};
+
+/**
+ * @brief The object a hand at @p at has just closed on.
+ * @details The one nearest to the hand, whatever it is called: a task and a detector seldom have
+ * the same words for a thing, and a describer calls one of two red cubes pink. The words decide
+ * between objects about equally near. Where nothing is at the hand, they name the one it took off
+ * a map that has drifted.
+ *
+ * @param near    The objects that may be in it: on the map, in no hand, no table or shelf.
+ * @param named   Those of them the task's words can mean, best first.
+ * @param at      The hand, map frame, m.
+ * @param reach   How far from it the object may be.
+ * @return The object, or nullptr when the hand has something the map does not know.
+ */
+[[nodiscard]] const MappedObject* graspedObject(
+    std::span<const MappedObject* const> near, std::span<const SearchMatch> named,
+    const Eigen::Vector3d& at, const GraspReach& reach);
 
 }  // namespace canopy
 

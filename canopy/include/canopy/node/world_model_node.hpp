@@ -714,10 +714,13 @@ private:
         std::optional<Pace>                                      noted_pace;  // Last logged.
         /// TF frames of its arms and hands: a detection around one is the robot itself.
         std::vector<std::string> self_frames;
+        /// How far outside a detection's box one of them still makes it the robot's, m.
+        double self_margin_m = 0.03;
     };
     std::vector<RobotFeed>      robots_;  // At least one; the first answers requests naming none.
     std::vector<std::string>    robot_names_;  // The robots parameter; empty for a single robot.
     std::vector<std::string>    self_frames_;  // The single robot's.
+    double                      self_margin_m_   = 0.03;  // The single robot's, m.
     double                      claim_timeout_s_ = 120.0;
     std::unique_ptr<RoomClaims> claims_;  // Rooms the robots work in; with several robots only.
     Crops                       crops_;

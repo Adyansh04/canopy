@@ -123,7 +123,9 @@ jobs:
           rosdep update --rosdistro lyrical
           rosdep install --from-paths src --ignore-src --rosdistro lyrical -y
 
-      # Tracing on, so the tracepoint provider is compiled somewhere in CI.
+      # Tracing on, so the tracepoint provider is compiled somewhere in CI. Every function starts on a
+      # cache line: code that grew elsewhere then shifts no unchanged loop across one, which costs a
+      # few microseconds on some CPUs and would read as a change in that code.
       - name: Build the base and the pull request
         run: |
           source /opt/ros/lyrical/setup.bash
@@ -133,7 +135,7 @@ jobs:
             colcon build --base-paths "$side" --build-base "build-$side" \
               --install-base "install-$side" --packages-up-to canopy --cmake-args \
               -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCANOPY_BENCHMARKS=ON \
-              -DCANOPY_TRACING=ON
+              -DCANOPY_TRACING=ON -DCMAKE_CXX_FLAGS=-falign-functions=64
           done
 
       - name: Compare with the base

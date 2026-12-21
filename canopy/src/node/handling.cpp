@@ -3,9 +3,7 @@
  * @brief What robots report they did to objects, and where their hands and arms are.
  */
 
-#include <algorithm>
 #include <format>
-#include <limits>
 #include <string>
 #include <tf2_eigen/tf2_eigen.hpp>
 #include <utility>
@@ -15,15 +13,6 @@
 
 namespace canopy
 {
-
-namespace
-{
-
-/// How far from the hand an object a pick names in words may stand, m: the hand has lifted it, and
-/// the map may be off by the localiser's drift.
-constexpr double kPickReach = 0.6;
-
-}  // namespace
 
 WorldModelNode::BodyPoints
 WorldModelNode::bodyAt(std::size_t robot, const builtin_interfaces::msg::Time& stamp) const
@@ -74,30 +63,30 @@ int WorldModelNode::pickedObject(
             return object->id;
         }
     }
-    if (request.words.empty())
+    std::vector<const MappedObject*> near;
+    for (const auto& object : snapshot->objects)
     {
-        return 0;
+        if (snapshot->shown(*object) && object->held_by.empty() &&
+            !objects_.isSupport(object->label()))
+        {
+            near.push_back(object.get());
+        }
     }
-    ObjectQuery query;
-    query.text          = request.words;
-    query.now_s         = now().seconds();
-    query.near          = at.head<2>();
-    query.near_radius_m = kPickReach;
-    const auto matches  = runQuery(*snapshot, query, room_types_, search_);
-    const auto unheld   = [](const SearchMatch& match) { return match.object->held_by.empty(); };
-    const auto best     = std::ranges::find_if(matches, unheld);
-    if (best == matches.end() || best->score < search_.found_score)
+    std::vector<SearchMatch> named;
+    if (!request.words.empty())
     {
-        return 0;
-    }
-    // Of those the words fit as well as the best, the hand has the nearest.
-    const auto taken =
-        std::ranges::min_element(best, matches.end(), {}, [&](const SearchMatch& match) {
-            return unheld(match) && match.score >= best->score - kScoreTie ?
-                       (match.object->box_centre - at.head<2>()).squaredNorm() :
-                       std::numeric_limits<double>::infinity();
+        named = searchObjects(near, request.words, {}, room_types_, search_);
+        std::erase_if(named, [this](const SearchMatch& match) {
+            return match.score < search_.found_score;
         });
-    return taken->object->id;
+    }
+    const ObjectMapParams& params = objects_.params();
+    const MappedObject*    taken  = graspedObject(
+        near,
+        named,
+        at,
+        { .hand = params.held_reach_m, .drift = params.position_tolerance, .voxel = params.voxel });
+    return taken != nullptr ? taken->id : 0;
 }
 
 void WorldModelNode::onReportHandling(

@@ -4,11 +4,15 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <utility>
+#include <vector>
 
 #include "canopy/objects/detail/object_support.hpp"
 #include "canopy/objects/object_map.hpp"
@@ -22,10 +26,121 @@ namespace
 /// it: as likely as not, so that it takes more than one such view to call it gone.
 constexpr double kMissedBeside = 0.5;
 
+/// What shows above the top an object stands on by less than this is that top, m: depth is that
+/// rough a few metres away, and hardly anything worth mapping is thinner.
+constexpr double kTopRoughness = 0.01;
+
+/// A depth view with the heights of what it shows, map frame, m.
+class HeightView
+{
+public:
+    explicit HeightView(const DepthView& view)
+      : k_(view.intrinsics)
+      , map_from_camera_(view.map_from_camera)
+      , up_(view.map_from_camera.linear().row(2).transpose())
+      , height_(view.map_from_camera.translation().z())
+    {}
+
+    /// The height of the point that pixel (u, v) shows @p depth_m away.
+    [[nodiscard]] double at(int u, int v, double depth_m) const
+    {
+        return height_ + (depth_m * up_.dot(ray(u, v)));
+    }
+
+    /// The point that pixel (u, v) shows @p depth_m away, map frame.
+    [[nodiscard]] Eigen::Vector3d point(int u, int v, double depth_m) const
+    {
+        return map_from_camera_ * (depth_m * ray(u, v));
+    }
+
+private:
+    [[nodiscard]] Eigen::Vector3d ray(int u, int v) const
+    {
+        return { (u - k_.cx) / k_.fx, (v - k_.cy) / k_.fy, 1.0 };
+    }
+
+    Intrinsics        k_;
+    Eigen::Isometry3d map_from_camera_;
+    Eigen::Vector3d   up_;
+    double            height_;
+};
+
+/**
+ * @brief The height of the top @p object stands on, as @p view shows it right around the object.
+ * @details Measured in this one view, it is free of the view's own pose error and of the voxels'
+ * coarseness: the map may have the same top a voxel higher or lower. What the view shows on
+ * @p object itself or on one of @p others, the footprints of what stands on tops, is no top.
+ * @return Its height in the map, m; nullopt where too little of it shows, as from below it.
+ */
+std::optional<double> topAround(
+    const DepthView& view, const HeightView& heights, const Eigen::Isometry3d& camera_from_map,
+    const MappedObject& object, std::span<const Footprint> others, double voxel)
+{
+    constexpr int            kPerSide = 6;
+    constexpr std::size_t    kLeast   = 6;
+    const Intrinsics&        k        = view.intrinsics;
+    const Eigen::Vector2d    half     = (0.5 * object.box_size).array() + (1.5 * voxel);
+    const Eigen::Rotation2Dd turned(object.box_yaw);
+    std::array<double, std::size_t{ 4 } * kPerSide> shown{};
+    std::size_t                                     count = 0;
+    for (int n = 0; n < 4 * kPerSide; ++n)
+    {
+        // Along the four sides of its box, a little outside: one place on each, then the next.
+        const int             step  = n / 4;
+        const double          along = (2.0 * (step + 0.5) / kPerSide) - 1.0;
+        const double          side  = n % 4 < 2 ? 1.0 : -1.0;
+        const Eigen::Vector2d rim   = n % 2 == 0 ?
+                                          Eigen::Vector2d(along * half.x(), side * half.y()) :
+                                          Eigen::Vector2d(side * half.x(), along * half.y());
+        Eigen::Vector3d       place;
+        place << object.box_centre + (turned * rim), object.z_min + (0.5 * voxel);
+        const Eigen::Vector3d point = camera_from_map * place;
+        if (point.z() <= 0.0)
+        {
+            continue;
+        }
+        const int u = static_cast<int>(std::lround((k.fx * point.x() / point.z()) + k.cx));
+        const int v = static_cast<int>(std::lround((k.fy * point.y() / point.z()) + k.cy));
+        if (u < 0 || v < 0 || u >= k.width || v >= k.height)
+        {
+            continue;
+        }
+        const float depth = view.depth.at(u, v);
+        if (!std::isfinite(depth) || depth <= 0.0F)
+        {
+            continue;
+        }
+        // Not the object itself or a neighbour in front of that place, which a low view shows
+        // there, nor the floor past the top's edge.
+        const Eigen::Vector3d shown_at = heights.point(u, v, depth);
+        const auto            on       = [&](const Footprint& box) {
+            return detail::within(box, shown_at.head<2>(), 0.5 * voxel);
+        };
+        if (std::abs(shown_at.z() - place.z()) <= 1.5 * voxel && !on(object.box()) &&
+            std::ranges::none_of(others, on))
+        {
+            shown[count++] = shown_at.z();
+        }
+    }
+    if (count < kLeast)
+    {
+        return std::nullopt;
+    }
+    const std::span<double> heights_shown = std::span(shown).first(count);
+    std::ranges::nth_element(
+        heights_shown,
+        heights_shown.begin() + static_cast<std::ptrdiff_t>(count / 2));
+    return heights_shown[count / 2];
+}
+
 /// The nearest depth among the pixels within @p radius of (u, v), once every one that has depth
-/// sees farther than @p beyond_m, as a pose that far off would have; nullopt at the first that
-/// does not. Infinity where no pixel there has depth.
-std::optional<float> nearestPast(const DepthImage& depth, int u, int v, int radius, double beyond_m)
+/// sees farther than @p beyond_m, as a pose that far off would have, or something no higher than
+/// @p ground(), m in the map; nullopt at the first that does neither. Infinity where no pixel there
+/// has depth.
+template <typename Ground>
+std::optional<float> nearestPast(
+    const DepthImage& depth, const HeightView& heights, int u, int v, int radius, double beyond_m,
+    const Ground& ground)
 {
     const int step    = std::max(1, radius / 2);
     float     nearest = std::numeric_limits<float>::infinity();
@@ -33,23 +148,30 @@ std::optional<float> nearestPast(const DepthImage& depth, int u, int v, int radi
     {
         for (int du = -radius; du <= radius; du += step)
         {
-            const float measured = depth.at(
-                std::clamp(u + du, 0, depth.width - 1),
-                std::clamp(v + dv, 0, depth.height - 1));
-            if (std::isfinite(measured) && measured > 0.0F)
+            const int   x        = std::clamp(u + du, 0, depth.width - 1);
+            const int   y        = std::clamp(v + dv, 0, depth.height - 1);
+            const float measured = depth.at(x, y);
+            if (!std::isfinite(measured) || measured <= 0.0F)
             {
-                if (measured <= beyond_m)
-                {
-                    return std::nullopt;
-                }
-                nearest = std::min(nearest, measured);
+                continue;
             }
+            if (measured <= beyond_m && heights.at(x, y, measured) > ground())
+            {
+                return std::nullopt;
+            }
+            nearest = std::min(nearest, measured);
         }
     }
     return nearest;
 }
 
 }  // namespace
+
+double ObjectMap::missMargin(const MappedObject& object) const
+{
+    const double extent = std::min(object.box_size.maxCoeff(), object.height());
+    return std::clamp(0.25 * extent, 0.75 * params_.voxel, params_.miss_margin);
+}
 
 void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
 {
@@ -68,6 +190,18 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
     // How far the view's pose may be off; only what it saw through all around counts as gone.
     const double pose_error =
         can_clear ? params_.still_pose_error_rad : params_.moving_pose_error_rad;
+    const HeightView heights(view);
+    // What stands on the tops, which a view may show where it measures a top's height.
+    std::vector<Footprint> standing;
+    for (const MappedObject& object : objects_)
+    {
+        if (object.state != ObjectState::kRemoved && !isSupport(object.label()) &&
+            (object.centroid - view.map_from_camera.translation()).norm() <=
+                params_.miss_range + params_.miss_margin)
+        {
+            standing.push_back(object.box());
+        }
+    }
     std::vector<std::uint64_t> kept;
     for (MappedObject& object : objects_)
     {
@@ -87,11 +221,7 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
         {
             continue;
         }
-        // Small objects need a small margin to be missed: a mug gone from a table leaves the
-        // table top only a few centimetres behind where the mug was.
-        const double extent =
-            std::max({ object.box_size.x(), object.box_size.y(), object.height() });
-        const double margin = std::clamp(0.25 * extent, 0.75 * params_.voxel, params_.miss_margin);
+        const double margin = missMargin(object);
         // Its bottom layer is where it touched what it stood on, which is still there; with
         // nothing above it, the base itself is all the evidence there is.
         const double bottom = object.z_min + params_.voxel;
@@ -99,6 +229,22 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
             static_cast<int>(std::ranges::count_if(object.voxels, [&](std::uint64_t key) {
                 return centreOf(key).z() > bottom;
             }));
+        // What shows where it stood once it is gone is the top it stood on, as near as the edge of
+        // anything there: no sign of it. A camera below that top sees its front, not it. Measured
+        // only for an object that something shows just behind.
+        std::optional<double> measured_ground;
+        const auto            ground = [&] {
+            if (!measured_ground)
+            {
+                const auto top =
+                    topAround(view, heights, camera_from_map, object, standing, params_.voxel);
+                const bool from_above =
+                    top && view.map_from_camera.translation().z() > *top + (2.0 * params_.voxel);
+                measured_ground =
+                    from_above ? *top + kTopRoughness : -std::numeric_limits<double>::infinity();
+            }
+            return *measured_ground;
+        };
         int through = 0;
         int present = 0;
         kept.clear();
@@ -123,11 +269,19 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
                         // as the view's pose may be off.
                         const int radius = static_cast<int>(
                             std::ceil((pose_error + (0.5 * params_.voxel / point.z())) * k.fx));
-                        const std::optional<float> past =
-                            measured > point.z() + margin ?
-                                nearestPast(view.depth, u, v, radius, point.z() + margin) :
-                                std::nullopt;
-                        const bool seen_through = past.has_value();
+                        const bool beyond =
+                            measured > point.z() + margin ||
+                            (measured > point.z() && heights.at(u, v, measured) <= ground());
+                        const std::optional<float> past         = beyond ? nearestPast(
+                                                                       view.depth,
+                                                                       heights,
+                                                                       u,
+                                                                       v,
+                                                                       radius,
+                                                                       point.z() + margin,
+                                                                       ground) :
+                                                                           std::nullopt;
+                        const bool                 seen_through = past.has_value();
                         // Free space needs the full margin: a voxel at an object's silhouette
                         // sees what stands just behind it.
                         free = can_clear && seen_through && *past > point.z() + params_.miss_margin;
@@ -143,7 +297,9 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
         }
         const int evidence = through + present;
         const int counted  = above > 0 ? above : static_cast<int>(object.voxels.size());
-        const int needed   = std::min(6, std::max(3, std::min(counted, 24) / 2));
+        // Half of a small object, and of a large one as much: the rim of one in a corner of the
+        // picture, which is all that a camera close above its neighbour has of it, tells nothing.
+        const int needed = std::max(3, std::min(counted, 24) / 2);
         // Mostly seen through, it is gone from here, or what the view shows of it is: its voxels
         // stay, or what remained would read as present. Seen well enough, that is an absence.
         if (!detected && through > 0 && through >= (7 * evidence) / 10)
@@ -248,9 +404,7 @@ void ObjectMap::clearScan(const ScanView& scan)
             (params_.moving_pose_error_rad +
              (0.5 * params_.voxel / std::max(away, params_.min_depth))) /
             bin));
-        const double extent =
-            std::max({ object.box_size.x(), object.box_size.y(), object.height() });
-        const double margin = std::clamp(0.25 * extent, 0.75 * params_.voxel, params_.miss_margin);
+        const double margin = missMargin(object);
         const double bottom = object.z_min + params_.voxel;
         const auto   above =
             static_cast<int>(std::ranges::count_if(object.voxels, [&](std::uint64_t key) {

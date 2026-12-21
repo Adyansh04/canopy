@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "canopy/objects/object_search.hpp"
+#include "canopy/observations/voxel_keys.hpp"
 
 namespace canopy
 {
@@ -123,6 +124,138 @@ TEST(ObjectSearch, ListsEverythingForAQueryThatNamesNothing)
     params.everything_words = { "everything" };
     EXPECT_EQ(searchObjects(pointers(objects), "everything", {}, {}, params).size(), 2U);
     EXPECT_EQ(searchObjects(pointers(objects), "", {}, {}, params).size(), 2U);
+}
+
+/// The voxels of the box from @p low to @p high, as GraspReach's default has them.
+void fill(MappedObject& thing, const Eigen::Vector3d& low, const Eigen::Vector3d& high)
+{
+    const double          voxel = GraspReach{}.voxel;
+    const VoxelGrid       grid(voxel);
+    const Eigen::Vector3i count = ((high - low) / voxel).array().round().cast<int>();
+    for (int cell = 0; cell < count.prod(); ++cell)
+    {
+        const Eigen::Vector3i at(
+            cell % count.x(),
+            (cell / count.x()) % count.y(),
+            cell / (count.x() * count.y()));
+        thing.voxels.push_back(
+            grid.key(low + (voxel * (at.cast<double>() + Eigen::Vector3d::Constant(0.5)))));
+    }
+}
+
+/// An object of @p size whose bottom's middle is at (@p x, 0) on a table 0.7 m high, m.
+MappedObject standing(int id, const std::string& label, double x, const Eigen::Vector3d& size)
+{
+    MappedObject thing = object(id, label);
+    thing.box_centre   = { x, 0.0 };
+    thing.box_size     = size.head<2>();
+    thing.z_min        = 0.7;
+    thing.z_max        = 0.7 + size.z();
+    thing.centroid     = { x, 0.0, 0.7 + (0.5 * size.z()) };
+    fill(
+        thing,
+        { x - (0.5 * size.x()), -0.5 * size.y(), thing.z_min },
+        { x + (0.5 * size.x()), 0.5 * size.y(), thing.z_max });
+    return thing;
+}
+
+TEST(GraspedObject, IsTheOneAtTheHandWhateverItIsCalled)
+{
+    const Eigen::Vector3d           cube(0.1, 0.1, 0.1);
+    const std::vector<MappedObject> things{ standing(1, "red cube", 0.12, cube),
+                                            standing(2, "cube", 0.0, cube),
+                                            standing(3, "cube", -0.12, cube) };
+    const auto                      near = pointers(things);
+    const Eigen::Vector3d           hand(0.0, 0.0, 0.76);
+    // The words fit the one beside it best, all three alike, none at all.
+    for (const std::string words : { "red cube", "cube", "eraser" })
+    {
+        const auto          named = searchObjects(near, words, {}, {}, {});
+        const MappedObject* taken = graspedObject(near, named, hand, {});
+        ASSERT_NE(taken, nullptr) << words;
+        EXPECT_EQ(taken->id, 2) << words;
+    }
+}
+
+TEST(GraspedObject, WordsDecideBetweenTwoAboutAsNear)
+{
+    const Eigen::Vector3d           can(0.07, 0.07, 0.12);
+    const std::vector<MappedObject> things{ standing(1, "can", 0.05, can),
+                                            standing(2, "bottle", -0.04, can) };
+    const auto                      near = pointers(things);
+    const Eigen::Vector3d           hand(0.0, 0.0, 0.8);
+    const auto                      named = searchObjects(near, "can", {}, {}, {});
+    EXPECT_EQ(graspedObject(near, named, hand, {})->id, 1);
+    EXPECT_EQ(graspedObject(near, {}, hand, {})->id, 2);
+}
+
+TEST(GraspedObject, IsNotTheOneWithAnEmptyCornerThere)
+{
+    // A drill lies on its side, its handle along y: nothing of it is in the corner of its box.
+    MappedObject drill = standing(1, "power drill", 0.0, { 0.28, 0.28, 0.08 });
+    drill.voxels.clear();
+    fill(drill, { -0.14, -0.14, 0.7 }, { 0.14, -0.06, 0.78 });
+    fill(drill, { -0.14, -0.06, 0.7 }, { -0.06, 0.14, 0.78 });
+    const std::vector<MappedObject> things{ drill };
+    const auto                      near = pointers(things);
+    const GraspReach                fingers{ .hand = 0.15, .drift = 0.0 };
+    EXPECT_EQ(graspedObject(near, {}, { 0.1, 0.1, 0.74 }, fingers), nullptr);
+    EXPECT_NE(graspedObject(near, {}, { -0.1, 0.1, 0.74 }, fingers), nullptr);
+}
+
+TEST(GraspedObject, IsNeverWhatItLayIn)
+{
+    const std::vector<MappedObject> things{ standing(1, "crate", 0.0, { 1.2, 0.8, 0.6 }) };
+    const auto                      near = pointers(things);
+    EXPECT_EQ(graspedObject(near, {}, { 0.0, 0.0, 1.0 }, {}), nullptr);
+}
+
+TEST(GraspedObject, IsNamedByTheWordsOnAMapThatHasDrifted)
+{
+    const Eigen::Vector3d           cup(0.08, 0.08, 0.1);
+    const std::vector<MappedObject> things{ standing(1, "mug", 0.4, cup),
+                                            standing(2, "mug", -0.5, cup),
+                                            standing(3, "can", 0.3, cup) };
+    const auto                      near  = pointers(things);
+    const auto                      named = searchObjects(near, "mug", {}, {}, {});
+    const Eigen::Vector3d           hand(0.0, 0.0, 0.8);
+    ASSERT_NE(graspedObject(near, named, hand, {}), nullptr);
+    EXPECT_EQ(graspedObject(near, named, hand, {})->id, 1);
+    // Without words that fit it is new, and on a map that drifts less so is anything that far off.
+    EXPECT_EQ(graspedObject(near, {}, hand, {}), nullptr);
+    EXPECT_EQ(graspedObject(near, named, hand, { .hand = 0.15, .drift = 0.2 }), nullptr);
+}
+
+TEST(GraspedObject, IsTheCupInABowlNotTheBowl)
+{
+    // A bowl 24 cm wide and 8 cm high, its walls and bottom a voxel thick, a cup standing in it.
+    MappedObject bowl = standing(1, "bowl", 0.0, { 0.24, 0.24, 0.08 });
+    bowl.voxels.clear();
+    fill(bowl, { -0.12, -0.12, 0.70 }, { 0.12, 0.12, 0.74 });
+    fill(bowl, { -0.12, -0.12, 0.74 }, { -0.08, 0.12, 0.78 });
+    fill(bowl, { 0.08, -0.12, 0.74 }, { 0.12, 0.12, 0.78 });
+    fill(bowl, { -0.08, -0.12, 0.74 }, { 0.08, -0.08, 0.78 });
+    fill(bowl, { -0.08, 0.08, 0.74 }, { 0.08, 0.12, 0.78 });
+    MappedObject cup = standing(2, "cup", 0.0, { 0.08, 0.08, 0.12 });
+    cup.voxels.clear();
+    cup.z_min    = 0.74;
+    cup.z_max    = 0.86;
+    cup.centroid = { 0.0, 0.0, 0.80 };
+    fill(cup, { -0.04, -0.04, 0.74 }, { 0.04, 0.04, 0.86 });
+    const std::vector<MappedObject> things{ bowl, cup };
+    const auto                      near = pointers(things);
+    // A gripper's point between the fingers at the cup's middle, a palm 9 cm beside and above it.
+    for (const Eigen::Vector3d& hand :
+         { Eigen::Vector3d(0.0, 0.0, 0.80), Eigen::Vector3d(-0.09, 0.0, 0.84) })
+    {
+        for (const std::string words : { "cup", "" })
+        {
+            const auto          named = searchObjects(near, words, {}, {}, {});
+            const MappedObject* taken = graspedObject(near, named, hand, {});
+            ASSERT_NE(taken, nullptr) << words;
+            EXPECT_EQ(taken->id, 2) << hand.transpose() << " '" << words << "'";
+        }
+    }
 }
 
 TEST(ObjectSearch, AnEmbeddingScoresByCosineAndAStaleObjectByHalf)
