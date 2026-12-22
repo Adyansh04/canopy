@@ -26,9 +26,10 @@ ros2 service call /canopy/reload std_srvs/srv/Trigger  # if canopy is still runn
 - `--host 0.0.0.0` lets a tablet on the same network edit. The editor then prints an address with
   a token. Open it once, with this machine's address in place of 0.0.0.0, and the page keeps the
   token as a cookie. Anyone else on the network is refused.
-- Best edit a world canopy is done with. If it is still running, it may save while you edit, every
-  minute by default. Save then offers to **rebase**: it reads canopy's newer world and makes your
-  edits again on it. Call `~/reload` after saving.
+- Best edit a world canopy is done with. If it is still running, it saves every minute by default.
+  The editor reads each new save until you make an edit. If canopy saves after that, Save offers to
+  **rebase**: it reads canopy's newer world and makes your edits again on it. Call `~/reload` after
+  saving.
 - `semantic_map.png` is drawn by canopy, so it shows the edits only once canopy has saved again.
 
 ## What it does
@@ -58,7 +59,7 @@ The page is one client of a JSON API; anything else can drive the same edits.
 
 | Call | Does |
 |---|---|
-| `GET /api/world` | The map (resolution, origin, size), rooms with outlines, objects with votes, boxes, heights and crops, the review list, and undo state. |
+| `GET /api/world` | The map (resolution, origin, size), rooms with outlines, objects with votes, boxes, heights and crops, the review list, and undo state. It is the world as saved last, or with `unsaved` edits the one they were made on; `newer_saved` says that canopy saved another since. |
 | `GET /api/map.png`, `GET /api/crops/O12.jpg` | The floor plan, and what the camera saw of an object. |
 | `POST /api/edit` | One edit, e.g. `{"op": "label", "id": 12, "label": "dining table"}`. Answers the new world, or 400 and why. |
 | `POST /api/undo`, `/api/redo`, `/api/save`, `/api/reload` | Save answers 409 if canopy wrote the world since. |

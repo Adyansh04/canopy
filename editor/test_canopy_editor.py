@@ -290,6 +290,39 @@ class EditorTest(unittest.TestCase):
         with self.assertRaises(edits.Conflict):
             self.world.save()
 
+    def test_reads_what_canopy_saves_until_an_edit_waits(self):
+        canopy = edits.World(self.directory)
+        lamp = {"op": "add", "label": "lamp", "centre": [1, 1], "size": [0.3, 0.3]}
+        first = canopy.apply(lamp)[0]
+        canopy.save()
+        shown = self.world.view()
+        self.assertIn(first, {o["id"] for o in shown["objects"]})
+        self.assertFalse(shown["newer_saved"])
+        second = canopy.apply(lamp)[0]
+        canopy.save()
+        self.world.apply({"op": "name", "id": second, "name": "by the door"})
+        third = canopy.apply(lamp)[0]
+        canopy.save()
+        shown = self.world.view()
+        self.assertNotIn(third, {o["id"] for o in shown["objects"]}, "the edit was made without it")
+        self.assertEqual((shown["unsaved"], shown["newer_saved"]), (1, True))
+        self.world.rebase()
+        shown = self.world.view()
+        self.assertIn(third, {o["id"] for o in shown["objects"]})
+        self.assertFalse(shown["newer_saved"])
+
+    def test_keeps_the_world_open_while_none_is_saved(self):
+        (self.directory / "world.yaml").unlink()
+        self.assertTrue(self.world.view()["objects"])
+
+    def test_a_new_floor_plan_has_another_crc(self):
+        crc = self.world.view()["map"]["crc"]
+        plan = bytearray((self.directory / "map.pgm").read_bytes())
+        plan[-1] ^= 0xFF
+        (self.directory / "map.pgm").write_bytes(bytes(plan))
+        edits.World(self.directory).save()
+        self.assertNotEqual(self.world.view()["map"]["crc"], crc)
+
     def test_makes_its_edits_again_on_a_world_canopy_saved_since(self):
         sofa = self.an_object("sofa")["id"]
         self.world.apply({"op": "label", "id": sofa, "label": "couch"})

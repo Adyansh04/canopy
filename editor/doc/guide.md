@@ -113,8 +113,9 @@ If canopy is still running on the world, have it take the edits:
 ros2 service call /canopy/reload std_srvs/srv/Trigger
 ```
 
-If canopy saved while you were editing, **Save** refuses and offers to rebase: it reads canopy's
-world and makes your edits again on it. Save again after that. `semantic_map.png` is canopy's
+The editor reads what canopy saves until your first edit: load the page again to see it. If canopy
+saved after that edit, **Save** refuses and offers to rebase: it reads canopy's world and makes your
+edits again on it. Save again after that. `semantic_map.png` is canopy's
 drawing, so it shows your edits after canopy's next save.
 
 ## Keys

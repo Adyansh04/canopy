@@ -182,6 +182,21 @@ class World:
         self.load()
         return "read the world from disk again"
 
+    def _catch_up(self) -> bool:
+        """Reads the world canopy saved since, unless edits wait to be saved on this one.
+
+        Returns:
+            Whether a newer world is left unread.
+        """
+        try:
+            newer = stamp_of(self.directory / "world.yaml") != self.stamp
+        except FileNotFoundError:
+            return False  # No world is saved there any more: the one that was read stays open.
+        if newer and not self.edits:
+            self.load()
+            return False
+        return newer
+
     def save(self) -> str:
         with self.lock, world_lock(self.directory, exclusive=True):
             if stamp_of(self.directory / "world.yaml") != self.stamp:
@@ -251,6 +266,7 @@ class World:
             handler = getattr(self, f"_op_{name}", None) if isinstance(name, str) else None
             if handler is None:
                 raise EditError(f"unknown op {name!r}")
+            self._catch_up()
             objects, rooms = self._touched(op)
             before = self._image(objects, rooms)
             known = set(self.objects)
@@ -549,7 +565,9 @@ class World:
         self.rooms[self._room(op["room"])]["checked"] = bool(op.get("checked", True))
 
     def view(self) -> dict[str, Any]:
+        """The world as it is saved, or the one read before the edits that wait, with them made."""
         with self.lock:
+            newer = self._catch_up()
             objects = [self._object_view(r) for r in self.objects.values()]
             rooms = [{**room, "outline": room.get("outline") or []} for room in self.rooms.values()]
             return {
@@ -564,6 +582,7 @@ class World:
                 "can_undo": bool(self.history),
                 "can_redo": bool(self.future),
                 "unsaved": len(self.edits),
+                "newer_saved": newer,
             }
 
     def _object_view(self, record: Record) -> dict[str, Any]:
