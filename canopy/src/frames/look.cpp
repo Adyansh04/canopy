@@ -31,16 +31,23 @@ bool Look::enough(const View& view) const
     return view.fused >= rule_.min_frames && (!view.in_doubt || view.fused >= rule_.max_frames);
 }
 
-bool Look::wants(std::size_t camera, double stamp_s) const
+bool Look::needs(std::size_t camera, double stamp_s) const
 {
     const View* view = viewOf(camera);
-    if (view == nullptr || stamp_s < asked_s_ || enough(*view) ||
-        stamp_s - std::max(view->sent_s, view->fused_s) < rule_.gap_s)
+    return view != nullptr && stamp_s >= asked_s_ && !enough(*view) &&
+           stamp_s - view->fused_s >= rule_.gap_s;
+}
+
+bool Look::wants(std::size_t camera, double stamp_s) const
+{
+    if (!needs(camera, stamp_s))
     {
         return false;
     }
+    const View& view = *viewOf(camera);
     // Past the first frames, whether another is needed shows only once the last is fused.
-    return view->sent < rule_.min_frames || view->sent <= view->fused;
+    return stamp_s - view.sent_s >= rule_.gap_s &&
+           (view.sent < rule_.min_frames || view.sent <= view.fused);
 }
 
 void Look::sent(std::size_t camera, double stamp_s)
@@ -92,6 +99,12 @@ int Look::frames() const
         frames += view.fused;
     }
     return frames;
+}
+
+int Look::frames(std::size_t camera) const
+{
+    const View* view = viewOf(camera);
+    return view != nullptr ? view->fused : 0;
 }
 
 }  // namespace canopy

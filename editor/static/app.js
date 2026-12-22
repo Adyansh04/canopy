@@ -577,7 +577,18 @@ function goTo(item) {
 }
 
 function show(next) {
+  const corner = world && toWorld(0, 0);
+  if (next.map.crc !== world?.map.crc) {
+    mapImage.src = `/api/map.png?${next.map.crc}`;
+  }
   world = next;
+  if (corner) {
+    // A map that grew counts its pixels from elsewhere: the view stays where it was in metres.
+    const [px, py] = toPixel(...corner);
+    [view.x, view.y] = [-px * view.scale, -py * view.scale];
+  } else {
+    fit();
+  }
   document.getElementById("path").textContent = world.directory;
   document.getElementById("undo").disabled = !world.can_undo;
   document.getElementById("redo").disabled = !world.can_redo;
@@ -828,11 +839,7 @@ window.addEventListener("beforeunload", (event) => {
 (async () => {
   try {
     const answer = await call("/api/world");
-    mapImage.onload = () => {
-      fit();
-      redraw();
-    };
-    mapImage.src = "/api/map.png";
+    mapImage.onload = redraw;
     show(answer);
     const shown = answer.objects.filter((o) => o.shown).length;
     say(`${shown} objects in ${answer.rooms.length} rooms; ${answer.suggestions.length} to review`);

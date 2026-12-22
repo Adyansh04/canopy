@@ -398,8 +398,9 @@ No simulator. One gtest file per part of `canopy_core`, named after it (`test_fr
 - `test_deferred_plan`: while a plan runs on the planner's thread, the fusing thread and the
   queries keep answering.
 - `test_look_now`: at the routine pace a table nothing changes on is left alone and a mug put on it
-  is confirmed in one look; a look asked for adds what a task names, on disk too, or says why not.
-  The test is the detector, on frames it renders (`test/camera_scene.py`).
+  is confirmed in one look; a look asked for adds what a task names, on disk too, or says why not,
+  with a detector of keyframes and with one that reads the camera itself. The test is the
+  detector, on frames it renders (`test/camera_scene.py`).
 - `test_handling`: a mug a robot reports it picked leaves the map and goes with the hand, whose
   picture, like the arm's, is no new object; put down elsewhere it is the same mug, on disk too.
 - `test_sources`: a 3D source fed by canopy_perception's `mock_observation_source` adds objects

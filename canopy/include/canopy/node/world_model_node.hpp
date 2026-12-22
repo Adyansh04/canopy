@@ -377,7 +377,7 @@ private:
     [[nodiscard]] const KeyframeRule& keyframeRuleOf(const CameraFeed& camera) const;
     /// Logs each robot's pace when it changes.
     void notePaces();
-    /// Whether a look asked for needs @p camera's still frame of @p stamp.
+    /// Whether @p camera's still frame of @p stamp should go to the detector for a look asked for.
     [[nodiscard]] bool lookWants(const CameraFeed& camera, double stamp) const;
     /// Whether the answer of a detector that reads the camera itself is used: at the routine pace,
     /// only those a detector of keyframes would have been asked for.

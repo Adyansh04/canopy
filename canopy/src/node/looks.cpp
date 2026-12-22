@@ -92,7 +92,11 @@ bool WorldModelNode::takesStreamed(
         return stamp - camera.fused_s >= rule.min_gap_s;
     }
     const auto view = mapFrom(frame, rclcpp::Time(static_cast<std::int64_t>(stamp * 1e9)));
-    if (!view || !camera.streamed.due(*view, stamp, rule, lookWants(camera, stamp)))
+    // Its keyframes go out all the same, which such a detector never answers.
+    const bool asked = std::ranges::any_of(looks_, [&](const ActiveLook& look) {
+        return look.look.needs(camera.place, stamp);
+    });
+    if (!view || !camera.streamed.due(*view, stamp, rule, asked))
     {
         return false;
     }
@@ -250,21 +254,23 @@ void WorldModelNode::stepLooks()
 void WorldModelNode::finishLook(const ActiveLook& look)
 {
     const auto  response = std::make_shared<canopy_msgs::srv::LookNow::Response>();
-    const auto  blind    = look.look.waitingFor();
     std::string unseen;
-    for (const std::size_t place : blind)
+    std::string unsettled;
+    for (const std::size_t place : look.look.waitingFor())
     {
-        unseen += (unseen.empty() ? "" : ", ") + cameras_[place].name;
+        std::string& names = look.look.frames(place) == 0 ? unseen : unsettled;
+        names += (names.empty() ? "" : ", ") + cameras_[place].name;
     }
-    response->success = std::ranges::any_of(cameras_, [&](const CameraFeed& camera) {
-        return look.look.through(camera.place) &&
-               std::ranges::find(blind, camera.place) == blind.end();
-    });
+    response->success = look.look.frames() > 0;
     response->message = std::format(
         "saw {} objects in {} frames, {} changes",
         look.seen.size(),
         look.look.frames(),
         look.events.size());
+    if (!unsettled.empty())
+    {
+        response->message += "; time ran out before what " + unsettled + " shows was settled";
+    }
     if (!unseen.empty())
     {
         response->message = std::format(

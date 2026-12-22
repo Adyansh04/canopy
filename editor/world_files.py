@@ -91,7 +91,7 @@ def read_config(config: Path) -> tuple[set[str], dict[str, str], list[str], floa
 
 
 def read_map(directory: Path) -> dict[str, Any]:
-    """map.yaml and map.pgm: resolution, origin, size and the PNG the page draws."""
+    """map.yaml and map.pgm: resolution, origin, size, and the PNG the page draws with its CRC."""
     with open(directory / "map.yaml") as stream:
         meta = yaml.safe_load(stream)
     data = (directory / meta.get("image", "map.pgm")).read_bytes()
@@ -112,13 +112,14 @@ def read_map(directory: Path) -> dict[str, Any]:
     if fields[0] != b"P5":
         raise ValueError("map image is not a binary PGM")
     width, height = int(fields[1]), int(fields[2])
-    pixels = data[at + 1 : at + 1 + width * height]
+    image = png(width, height, data[at + 1 : at + 1 + width * height])
     return {
         "resolution": float(meta["resolution"]),
         "origin": [float(v) for v in meta["origin"][:2]],
         "width": width,
         "height": height,
-        "image": png(width, height, pixels),
+        "crc": zlib.crc32(image),
+        "image": image,
     }
 
 
