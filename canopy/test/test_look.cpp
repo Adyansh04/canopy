@@ -75,6 +75,24 @@ TEST(Look, CountsADetectorThatReadsTheCameraItself)
     EXPECT_TRUE(look.done());
 }
 
+TEST(Look, NeedsDetectionsAtHandWhileFramesItSentStayUnanswered)
+{
+    Look look(10.0, kHead, LookRule{});
+    look.sent(0, 10.0);
+    look.sent(0, 11.0);
+    EXPECT_FALSE(look.wants(0, 12.0));
+    EXPECT_FALSE(look.needs(0, 9.9));  // Taken before it was asked for.
+    ASSERT_TRUE(look.needs(0, 10.2));
+    look.fused(0, 10.2, false);
+    EXPECT_FALSE(look.needs(0, 10.7));
+    ASSERT_TRUE(look.needs(0, 11.2));
+    look.fused(0, 11.2, false);
+    EXPECT_TRUE(look.done());
+    EXPECT_FALSE(look.needs(0, 12.2));
+    EXPECT_EQ(look.frames(0), 2);
+    EXPECT_EQ(look.frames(1), 0);
+}
+
 TEST(Look, WaitsForEveryCameraItLooksThrough)
 {
     Look look(10.0, kBoth, LookRule{});

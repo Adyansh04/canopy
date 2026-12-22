@@ -146,6 +146,15 @@ class TestLookNow(unittest.TestCase):
         # Nobody has explored this world: until someone has, it is watched closely.
         self.assertIn("explore", answer.message)
 
+    def test_8_a_detector_that_reads_the_camera_itself_answers_a_look_as_soon(self) -> None:
+        self.assertTrue(self.stage.call(self.pace, SetPace.Request(pace="routine")).success)
+        self.stage.streams = True
+        self.stage.play(1.5)  # The view is taken once, and not due again for a while.
+        answer = self.stage.call(self.look, LookNow.Request(save=False, timeout_s=3.0))
+        self.assertTrue(answer.success, answer.message)
+        self.assertNotIn("time ran out", answer.message)
+        self.assertIn("table", [thing.label for thing in answer.objects])
+
 
 @launch_testing.post_shutdown_test()
 class TestShutdown(unittest.TestCase):

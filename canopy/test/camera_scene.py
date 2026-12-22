@@ -212,6 +212,9 @@ class Stage:
         self.boxes = boxes
         self.listed = listed  # What the detector looks for without being told.
         self.speed = 0.0  # The base's, m/s.
+        # The detector reads the camera itself, twice a second, and answers no request.
+        self.streams = False
+        self._frame_count = 0
         self.body: dict[str, tuple[float, float, float]] = {}  # Frames of the robot, in the map.
         self.requests: list[DetectRequest] = []
         self.events: list[ObjectEvent] = []
@@ -251,9 +254,15 @@ class Stage:
         self._info.publish(camera_info(stamp))
         self._depth.publish(depth_image(depth, stamp))
         self._colour.publish(colour_image(stamp))
+        self._frame_count += 1
+        if self.streams and self._frame_count % 5 == 0:
+            image = depth_image(depth, stamp)
+            self._masks.publish(masks_of(self.boxes, shown, self.listed, image))
 
     def _detect(self, request: DetectRequest) -> None:
         self.requests.append(request)
+        if self.streams:
+            return
         words = [*self.listed, *request.also]
         for stamp, boxes, shown in self._streamed:
             if stamp == request.image.header.stamp:

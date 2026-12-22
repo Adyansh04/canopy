@@ -46,7 +46,11 @@ public:
     /// Whether it looks through @p camera.
     [[nodiscard]] bool through(std::size_t camera) const { return viewOf(camera) != nullptr; }
 
-    /// Whether the still frame @p camera took at @p stamp_s is one the look needs.
+    /// Whether the look needs what the still frame @p camera took at @p stamp_s shows.
+    [[nodiscard]] bool needs(std::size_t camera, double stamp_s) const;
+
+    /// Whether that frame should go to the detector for it: needed, and none sent before it is
+    /// still to be answered.
     [[nodiscard]] bool wants(std::size_t camera, double stamp_s) const;
 
     /// The frame went to the detector.
@@ -64,6 +68,9 @@ public:
 
     /// Frames fused so far, over all cameras.
     [[nodiscard]] int frames() const;
+
+    /// Of those, the ones @p camera took.
+    [[nodiscard]] int frames(std::size_t camera) const;
 
 private:
     struct View
