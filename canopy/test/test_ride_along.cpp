@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <numbers>
 #include <utility>
 #include <vector>
@@ -42,7 +43,7 @@ Box shifted(Box box, const Eigen::Vector3d& by)
 class RideAlong : public ::testing::Test
 {
 protected:
-    RideAlong()
+    void SetUp() override
     {
         map_.setRoomLookup([](const Eigen::Vector2d& at) {
             return at.x() < 6.0 ? RoomAt{ "R1", 1 } : RoomAt{ "R2", 2 };
@@ -194,6 +195,39 @@ TEST_F(RideAlong, AMugSeenThereLaterIsTheOneThatRodeAlong)
     EXPECT_DOUBLE_EQ(object(left_id_).last_seen, 100.0);
 }
 
+TEST_F(RideAlong, OneSightingBeforeTheTableIsKnownAgainIsEnough)
+{
+    const Box table = shifted(table_, moved_);
+    const Box left  = shifted(left_, moved_);
+    see(there_, { table, left }, { table, left }, 60.0);
+    // Never again: other things hide it from every other stand.
+    see(there_, { table, left }, { table }, 61.0);
+    findOldPlaceEmpty({ table, left }, 70.0);
+    EXPECT_EQ(idAt(table), table_id_);
+    EXPECT_EQ(idAt(left), left_id_);
+    EXPECT_EQ(object(left_id_).guess(), nullptr);
+    EXPECT_DOUBLE_EQ(object(left_id_).last_seen, 60.0);
+}
+
+TEST_F(RideAlong, FollowsATableThatWasSeenOnlyInPartAtFirst)
+{
+    const Box table = shifted(table_, moved_);
+    const Box left  = shifted(left_, moved_);
+    Box       part  = table;
+    part.high.x()   = 0.5 * (table.low.x() + table.high.x());
+    for (const double stamp : { 60.0, 61.0 })
+    {
+        see(there_, { table, left }, { part }, stamp);
+    }
+    findOldPlaceEmpty({ table, left }, 70.0);
+    ASSERT_NE(object(left_id_).guess(), nullptr);
+    EXPECT_GT(std::abs(object(left_id_).box_centre.x() - 3.75), 0.2);
+    see(there_, { table, left }, { table }, 80.0);
+    ASSERT_NE(object(left_id_).guess(), nullptr);
+    EXPECT_NEAR(object(left_id_).box_centre.x(), 3.75, 0.1);
+    EXPECT_NEAR(object(left_id_).guess()->box.centre.x(), 3.75, 0.1);
+}
+
 TEST_F(RideAlong, WhatWasTakenOffBeforeTheMoveIsNotInvented)
 {
     // Somebody takes the left mug while the table still stands there.
@@ -243,8 +277,11 @@ TEST_F(RideAlong, AWrongGuessGoesAwayAfterLooks)
     }
     findOldPlaceEmpty({ table }, 70.0);
     ASSERT_NE(object(left_id_).guess(), nullptr);
-    // The table is bare.
-    for (const double stamp : { 80.0, 81.1 })
+    // The table is bare. The frames of one stop are one look at a guess.
+    see(there_, { table }, { table }, 80.0);
+    see(there_, { table }, { table }, 81.1);
+    EXPECT_EQ(object(left_id_).state, ObjectState::kActive);
+    for (const double stamp : { 85.1, 90.2 })
     {
         see(there_, { table }, { table }, stamp);
     }

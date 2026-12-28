@@ -73,12 +73,14 @@ TEST(ObjectMoves, ATableMoved2mKeepsItsIdAndTakesItsNewPlace)
 
 TEST(ObjectMoves, OfTwoNewOnesTheNearerIsTheOneThatMoved)
 {
-    const Camera camera = longView();
-    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
-    const Box    near{ "crate", { 1.5, 1.0, 0.0 }, { 2.0, 1.6, 0.75 } };
-    const Box    far{ "crate", { 2.8, 1.0, 0.0 }, { 3.3, 1.6, 0.75 } };
-    const Box    start{ "crate", { 0.0, 1.0, 0.0 }, { 0.5, 1.6, 0.75 } };
-    ObjectMap    map;
+    const Camera    camera = longView();
+    const auto      pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    const Box       near{ "crate", { 1.5, 1.0, 0.0 }, { 2.0, 1.6, 0.75 } };
+    const Box       far{ "crate", { 2.8, 1.0, 0.0 }, { 3.3, 1.6, 0.75 } };
+    const Box       start{ "crate", { 0.0, 1.0, 0.0 }, { 0.5, 1.6, 0.75 } };
+    ObjectMapParams params;
+    params.move_margin_m = 1.0;
+    ObjectMap map(params);
     for (const double stamp : { 1.0, 2.0 })
     {
         fuse(map, render(camera, pose, { start }, { start }, stamp));
@@ -277,8 +279,10 @@ TEST(ObjectMoves, OfTwoTablesGoneTheNearerTakesTheNewOne)
     const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
     const auto   right  = camera.pose(5.4, -1.5, std::numbers::pi / 2.0);
     // Past support_merge_gap from the second table's box, which fusion would otherwise merge it into.
-    const Box beyond{ "table", { 4.2, 1.0, 0.0 }, { 5.0, 1.6, 0.75 } };
-    ObjectMap map;
+    const Box       beyond{ "table", { 4.2, 1.0, 0.0 }, { 5.0, 1.6, 0.75 } };
+    ObjectMapParams params;
+    params.move_margin_m = 1.0;
+    ObjectMap map(params);
     for (const double stamp : { 1.0, 2.0 })
     {
         fuse(map, render(camera, pose, { kHere, kThere }, { kHere, kThere }, stamp));
@@ -314,7 +318,7 @@ TEST(ObjectMoves, OfTwoTablesGoneTheNearerTakesTheNewOne)
 class Twins : public ::testing::Test
 {
 protected:
-    Twins()
+    void SetUp() override
     {
         for (const double stamp : { 1.0, 2.0 })
         {

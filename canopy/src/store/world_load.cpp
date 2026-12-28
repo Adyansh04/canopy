@@ -87,6 +87,10 @@ std::optional<ExpectedPlace> placeFrom(const YAML::Node& node)
         place.z_min    = node["z"][0].as<double>();
         place.z_max    = node["z"][1].as<double>();
         place.support  = node["support"].as<int>(0);
+        if (const YAML::Node at = node["support_at"])
+        {
+            place.support_at.emplace(at[0].as<double>(), at[1].as<double>());
+        }
     }
     place.since      = node["since"].as<double>(0.0);
     place.times      = node["times"].as<int>(1);
@@ -133,11 +137,7 @@ bool worldFits(
     }
     const cv::Mat now        = surfacesOnly(cells);
     const auto    agree_with = [&](const std::vector<std::uint8_t>& classes) {
-        const cv::Mat then(
-            geometry.height,
-            geometry.width,
-            CV_8UC1,
-            const_cast<std::uint8_t*>(classes.data()));  // Read only, as cv::Mat cannot say.
+        const cv::Mat then = cv::Mat(classes).reshape(1, geometry.height);
         return cv::countNonZero(surfacesOnly(then) == now) >=
                min_agreement * static_cast<double>(classes.size());
     };
@@ -185,6 +185,11 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
             world.words.push_back(word.as<std::string>(""));
         }
         world.voxel = yaml["voxel"].as<double>(0.0);
+        for (const YAML::Node& cut : yaml["room_cuts"])
+        {
+            world.room_cuts.push_back({ .at     = { cut[0].as<double>(), cut[1].as<double>() },
+                                        .across = { cut[2].as<double>(), cut[3].as<double>() } });
+        }
         for (const YAML::Node& room : yaml["rooms"])
         {
             RoomRecord record;
@@ -210,8 +215,10 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
             {
                 object.votes[vote.first.as<std::string>()] = vote.second.as<float>();
             }
-            object.name         = node["name"].as<std::string>("");
-            object.caption      = node["caption"].as<std::string>("");
+            object.name    = node["name"].as<std::string>("");
+            object.caption = node["caption"].as<std::string>("");
+            object.other_names =
+                node["other_names"].as<std::vector<std::string>>(std::vector<std::string>{});
             object.observations = node["observations"].as<int>(0);
             object.first_seen   = node["first_seen"].as<double>(0.0);
             object.last_seen    = node["last_seen"].as<double>(0.0);
@@ -489,7 +496,9 @@ Crops loadCrops(const std::string& directory, const std::vector<int>& ids)
             std::ios::binary);
         if (in)
         {
-            crops[id].assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            crops[id] = std::make_shared<const std::vector<std::uint8_t>>(
+                std::istreambuf_iterator<char>(in),
+                std::istreambuf_iterator<char>());
         }
     }
     return crops;

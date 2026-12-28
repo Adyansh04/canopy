@@ -27,6 +27,9 @@ namespace
 /// misses it beside that spot: as likely as not, so that it takes more than one to call it gone.
 constexpr double kMissedBeside = 0.5;
 
+/// And the frames of one stop all miss it the same way: they count once in this long, s.
+constexpr double kGuessLookS = 5.0;
+
 /// Whether a view that sees past @p past of the @p shown parts of a place it shows finds it empty.
 bool mostlyPast(int past, int shown) { return past >= (7 * shown) / 10; }
 
@@ -63,7 +66,7 @@ class ViewedDepth
 {
 public:
     ViewedDepth(const DepthView& view, SightLimits limits)
-      : view_(view)
+      : view_(&view)
       , limits_(limits)
       , camera_from_map_(view.map_from_camera.inverse())
       , up_(view.map_from_camera.linear().row(2).transpose())
@@ -72,7 +75,7 @@ public:
       , border_v_(view.intrinsics.height / 20)
     {}
 
-    [[nodiscard]] const DepthView& view() const { return view_; }
+    [[nodiscard]] const DepthView& view() const { return *view_; }
 
     /// Where the camera stands, m above the map's floor.
     [[nodiscard]] double height() const { return height_; }
@@ -92,13 +95,13 @@ public:
     /// The point that pixel (u, v) shows @p depth_m away, map frame.
     [[nodiscard]] Eigen::Vector3d pointAt(int u, int v, double depth_m) const
     {
-        return view_.map_from_camera * (depth_m * ray(u, v));
+        return view_->map_from_camera * (depth_m * ray(u, v));
     }
 
     /// What the view shows where @p point, in the camera's frame, would be, map frame.
     [[nodiscard]] std::optional<Eigen::Vector3d> shownAt(const Eigen::Vector3d& point) const
     {
-        const Intrinsics& k = view_.intrinsics;
+        const Intrinsics& k = view_->intrinsics;
         if (point.z() < limits_.min_depth)
         {
             return std::nullopt;
@@ -109,7 +112,7 @@ public:
         {
             return std::nullopt;
         }
-        const float measured = view_.depth.at(u, v);
+        const float measured = view_->depth.at(u, v);
         return std::isfinite(measured) && measured > 0.0F ? std::optional(pointAt(u, v, measured)) :
                                                             std::nullopt;
     }
@@ -126,7 +129,7 @@ public:
     [[nodiscard]] Sight
     at(const Eigen::Vector3d& point, double margin, const Ground& ground, float& past) const
     {
-        const Intrinsics& k = view_.intrinsics;
+        const Intrinsics& k = view_->intrinsics;
         if (point.z() < limits_.min_depth)
         {
             return Sight::kUnseen;
@@ -138,7 +141,7 @@ public:
         {
             return Sight::kUnseen;
         }
-        const float measured = view_.depth.at(u, v);
+        const float measured = view_->depth.at(u, v);
         if (!std::isfinite(measured) || measured <= 0.0F)
         {
             return Sight::kUnseen;
@@ -159,7 +162,7 @@ public:
 private:
     [[nodiscard]] Eigen::Vector3d ray(int u, int v) const
     {
-        const Intrinsics& k = view_.intrinsics;
+        const Intrinsics& k = view_->intrinsics;
         return { (u - k.cx) / k.fx, (v - k.cy) / k.fy, 1.0 };
     }
 
@@ -170,7 +173,7 @@ private:
     [[nodiscard]] bool
     allPast(int u, int v, int radius, double beyond_m, const Ground& ground, float& nearest) const
     {
-        const DepthImage& depth = view_.depth;
+        const DepthImage& depth = view_->depth;
         const int         step  = std::max(1, radius / 2);
         nearest                 = std::numeric_limits<float>::infinity();
         for (int dv = -radius; dv <= radius; dv += step)
@@ -194,7 +197,7 @@ private:
         return true;
     }
 
-    const DepthView&  view_;
+    const DepthView*  view_;
     SightLimits       limits_;
     Eigen::Isometry3d camera_from_map_;
     Eigen::Vector3d   up_;
@@ -292,11 +295,11 @@ bool showsEmpty(const ViewedDepth& seen, const ExpectedPlace& place, const Objec
     int                      there     = 0;
     for (int n = 0; n < along * across * up; ++n)
     {
-        const Eigen::Array2d share(
-            ((n % along) + 0.5) / along,
-            (((n / along) % across) + 0.5) / across);
+        const int             layer = n / (along * across);
+        const int             row   = (n / along) % across;
+        const Eigen::Array2d  share(((n % along) + 0.5) / along, (row + 0.5) / across);
         const Eigen::Vector2d offset = (share - 0.5) * place.box.size.array();
-        const double          level  = ((n / (along * across)) + 0.5) / up;
+        const double          level  = (layer + 0.5) / up;
         Eigen::Vector3d       point;
         point << place.box.centre + (turned * offset), bottom + (level * (place.z_max - bottom));
         float       beyond = 0.0F;
@@ -513,8 +516,11 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
                 return replaces(*other, object);
             })))
         {
-            if (evidence >= needed &&
-                view.stamp - object.existence.lastAbsent() >= params_.view_absence_gap_s)
+            const double gap = object.guess() != nullptr ?
+                                   std::max(params_.view_absence_gap_s, kGuessLookS) :
+                                   params_.view_absence_gap_s;
+            if (evidence >= needed && (!object.existence.missedSinceDetected() ||
+                                       view.stamp - object.existence.lastAbsent() >= gap))
             {
                 SensorReliability reliability = reliabilityOf(view.source);
                 if (object.guess() != nullptr)

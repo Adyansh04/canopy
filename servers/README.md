@@ -41,7 +41,7 @@ socket.
 | `ping` | | backend and device |
 | `segment` | RGB image, phrases, thresholds, `embed` | instances: label, score, roi, mask crop, optional embedding |
 | `embed_text`, `embed_image` | texts or images | unit vectors from the same model |
-| `describe` | `task` (object or room), up to 8 images, what the map believes | name, caption, `label_ok`, `room_type`, confidence |
+| `describe` | `task` (object or room), up to 8 images, what the map believes | name, up to three `other_names`, caption, `label_ok`, `room_type`, confidence |
 
 `describe` has a port and thread of its own (5562): a call that waits seconds on Gemini holds up
 no segment request. Everything else is answered on 5561, one request at a time. Requests carrying

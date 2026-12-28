@@ -65,11 +65,12 @@ canopy_msgs::msg::WorldObject
 WorldModelNode::toMessage(const WorldSnapshot& world, const MappedObject& object, double now_s) const
 {
     canopy_msgs::msg::WorldObject out;
-    out.id         = objectId(object.id);
-    out.label      = object.label();
-    out.name       = object.name;
-    out.caption    = object.caption;
-    out.confidence = object.confidence();
+    out.id          = objectId(object.id);
+    out.label       = object.label();
+    out.name        = object.name;
+    out.caption     = object.caption;
+    out.other_names = object.other_names;
+    out.confidence  = object.confidence();
     if (const Room* room = world.roomAt(object.box_centre.x(), object.box_centre.y()))
     {
         out.room_id = room->id;
@@ -125,7 +126,7 @@ WorldModelNode::toMessage(const WorldSnapshot& world, const MappedObject& object
 }
 
 canopy_msgs::msg::ExpectedPlace
-WorldModelNode::toMessage(const WorldSnapshot& world, const ExpectedPlace& place, double share) const
+WorldModelNode::toMessage(const WorldSnapshot& world, const ExpectedPlace& place, double share)
 {
     canopy_msgs::msg::ExpectedPlace out;
     out.why  = std::string(whyName(place.why));

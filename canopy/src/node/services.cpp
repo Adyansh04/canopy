@@ -426,8 +426,11 @@ void WorldModelNode::onCleanUp(const std_srvs::srv::Trigger::Response::SharedPtr
     {
         markChanged();
     }
+    // With the building known, what stands in an open room says whether it is two.
+    const bool parted = partRooms();
     response->success = true;
-    response->message = std::format("removed {} objects", removed.size());
+    response->message =
+        std::format("removed {} objects{}", removed.size(), parted ? ", parted rooms by use" : "");
 }
 
 void WorldModelNode::onSave(const std::shared_ptr<rmw_request_id_t>& header)

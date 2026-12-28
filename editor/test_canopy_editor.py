@@ -315,6 +315,14 @@ class EditorTest(unittest.TestCase):
         (self.directory / "world.yaml").unlink()
         self.assertTrue(self.world.view()["objects"])
 
+    def test_keeps_what_canopy_saves_after_the_objects(self):
+        path = self.directory / "objects.bin"
+        path.write_bytes(path.read_bytes() + b"other sides")
+        world = edits.World(self.directory)
+        world.apply({"op": "name", "id": self.an_object()["id"], "name": "the tall one"})
+        world.save()
+        self.assertTrue(path.read_bytes().endswith(b"other sides"))
+
     def test_reads_the_plan_of_a_world_from_before_floor_plan_yaml(self):
         size = self.world.view()["map"]["width"]
         for suffix in ("pgm", "yaml"):

@@ -26,7 +26,9 @@
  * @see Hydra, MIT SPARK: https://github.com/MIT-SPARK/Hydra
  */
 
+#include <Eigen/Core>
 #include <opencv2/core.hpp>
+#include <span>
 #include <vector>
 
 #include "canopy/map/grid.hpp"
@@ -73,6 +75,15 @@ struct Region
     std::vector<RegionContact> contacts;
 };
 
+/// A straight line that parts the room it runs through, where no wall does.
+struct RoomCut
+{
+    Eigen::Vector2d at     = Eigen::Vector2d::Zero();  ///< A point of it in the room, map frame, m.
+    Eigen::Vector2d across = Eigen::Vector2d::UnitX();  ///< A unit vector square to it.
+
+    friend bool operator==(const RoomCut&, const RoomCut&) = default;
+};
+
 struct Segmentation
 {
     cv::Mat             labels;   ///< CV_32S; 0 outside every room, else the region's label.
@@ -97,10 +108,17 @@ struct Segmentation
  * @param cells    CV_8U Cell image, from classifyOccupancy().
  * @param geometry Placement of @p cells.
  * @param params   Thresholds.
+ * @param cuts     Lines that part rooms no wall parts, each the room it lies in.
  * @return Regions labelled 1..n; unknown and occupied cells stay 0.
  */
 Segmentation segmentRooms(
-    const cv::Mat& cells, const GridGeometry& geometry, const RoomSegmentationParams& params);
+    const cv::Mat& cells, const GridGeometry& geometry, const RoomSegmentationParams& params,
+    std::span<const RoomCut> cuts = {});
+
+/// The label at @p at, map frame, or the nearest one within @p reach_m of it: furniture and walls
+/// stand outside every room. 0 for none.
+[[nodiscard]] int labelNear(
+    const cv::Mat& labels, const GridGeometry& geometry, const Eigen::Vector2d& at, double reach_m);
 
 /**
  * @brief Pairs each current region with the previous region it continues.

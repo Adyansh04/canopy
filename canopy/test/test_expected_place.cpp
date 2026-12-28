@@ -68,7 +68,7 @@ TEST(ExpectedPlaces, TheUsualPlaceComesFirstAndAWordBeforeOneStay)
     ASSERT_EQ(likely.size(), 3U);
     EXPECT_EQ(likely[0].place, &places[2]);
     EXPECT_EQ(likely[1].place, &places[1]);
-    EXPECT_EQ(likely[2].place, &places[0]);
+    EXPECT_EQ(likely[2].place, places.data());
     // 6 stays, a word worth 3, 1 stay, and the rest of the building as 1.
     EXPECT_NEAR(likely[0].share, 6.0 / 11.0, 1e-9);
     double all = 0.0;

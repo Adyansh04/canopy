@@ -11,6 +11,11 @@ unlisted: 0.08
 # make it a room.
 hallway: { max_width: 2.2, aspect: 3.0, most_objects: 2, corridor_aspect: 5.0, probability: 0.8 }
 
+# Types that often share one open room and are rooms to people all the same: where what stands on the
+# two sides of a line fits two of these far better than all of it fits any one, the room is two
+# (canopy.yaml's rooms.uses). A desk in a bedroom makes no office.
+open_plan: ["kitchen", "living room", "dining room"]
+
 room_types:
   kitchen:
     prior: 0.15
@@ -37,6 +42,19 @@ room_types:
   storage room:
     prior: 0.1
     objects: { box: 0.8, shelf: 0.7, cabinet: 0.4, bucket: 0.4 }
+  warehouse:
+    prior: 0.02
+    objects: { "pallet rack": 0.9, pallet: 0.9, forklift: 0.8, "pallet jack": 0.7, box: 0.8,
+               shelf: 0.6, cart: 0.5, "roller door": 0.6, "fire extinguisher": 0.6,
+               "trash can": 0.3, barrel: 0.3 }
+  workshop:
+    prior: 0.03
+    objects: { workbench: 0.9, toolbox: 0.8, drill: 0.6, vise: 0.5, "fire extinguisher": 0.4,
+               shelf: 0.5, box: 0.4, chair: 0.3, "trash can": 0.4 }
+  reception:
+    prior: 0.05
+    objects: { "reception counter": 0.9, "desktop computer": 0.6, monitor: 0.6, chair: 0.6,
+               sofa: 0.4, "potted plant": 0.5, clock: 0.4 }
 
 synonyms:
   refrigerator: [fridge]

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -37,6 +38,7 @@ struct SavedWorld
     int                           next_object = 1;    ///< Ids are never reused, nor their crops.
     double                        voxel       = 0.0;  ///< Objects' voxel edge, m; 0 from old saves.
     std::vector<RoomRecord>       rooms;
+    std::vector<RoomCut>          room_cuts;  ///< Lines that part rooms by their use.
     std::vector<MappedObject>     objects;
     std::vector<ObjectEvent>      events;  ///< What happened to the objects; empty from old saves.
     std::vector<ToldThing>        told;  ///< Where people said things are that are not on the map.
@@ -141,8 +143,11 @@ private:
     int fd_ = -1;
 };
 
-/// Each object's best crop as JPEG bytes, by object id.
-using Crops = std::map<int, std::vector<std::uint8_t>>;
+/// An encoded picture, shared with the threads that write and send it.
+using Jpeg = std::shared_ptr<const std::vector<std::uint8_t>>;
+
+/// Each object's best crop, by object id.
+using Crops = std::map<int, Jpeg>;
 
 /**
  * @brief Writes @p crops as crops/O<id>.jpg under @p directory, and removes the crop files of

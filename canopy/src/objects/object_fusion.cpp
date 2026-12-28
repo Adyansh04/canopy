@@ -299,6 +299,7 @@ void ObjectMap::absorbView(
                          crop.y + crop.height >= crop.image_height - 1;
     const double view_score = static_cast<double>(crop.width) * crop.height * centrality *
                               (clipped ? params_.clipped_view : 1.0) * observation.score;
+    outcome.view_score = view_score;
     if (view_score > object.best_view_score)
     {
         object.best_view_score = view_score;
@@ -307,7 +308,7 @@ void ObjectMap::absorbView(
     }
 }
 
-bool ObjectMap::contradicts(const Observation& seen, const MappedObject& object) const
+bool ObjectMap::contradicts(const Observation& seen, const MappedObject& object)
 {
     if (object.observations < kEstablished || object.touchedByOperator() ||
         object.guess() != nullptr || detail::labelShare(object, std::string(seen.label)) > 0.0)
@@ -654,6 +655,7 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
         }
         last_housekeeping_ = now;
     }
+    followSupports();
     // An object found again elsewhere keeps its id: what the batch saw of it is the old object's.
     for (const auto& [dropped, kept] : linkMoves(now))
     {

@@ -42,6 +42,7 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
     world.band_clear     = walls ? walls_.clear() : std::vector<std::uint16_t>(world.cells.size());
     world.next_room      = rooms_.nextRoom();
     world.rooms          = rooms_.records();
+    world.room_cuts      = rooms_.cuts();
     // The boxes as shown: the map's outline where it gave one.
     world.objects = objects_.objects();
     for (const HeldObject& held : objects_.held())
@@ -68,8 +69,8 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
     world.surface_seen_at = *coverage_.seenLayers()[1];
 
     // Only objects that still exist: a merged or pruned one's crop would show beside nothing.
-    std::erase_if(crops_, [this](const auto& entry) { return !objects_.knows(entry.first); });
-    job.crops = crops_;
+    crops_.prune([this](int id) { return objects_.knows(id); });
+    job.crops = crops_.best();
     // The picture beside the world: rooms, and confirmed objects with their names.
     for (const Room& room : rooms_.rooms())
     {
@@ -121,13 +122,8 @@ WorldModelNode::SaveOutcome WorldModelNode::writeSave(const SaveJob& job) const
     const GridGeometry& geometry = job.world.geometry;
     if (outcome.failure.empty())
     {
-        const cv::Mat cells(
-            geometry.height,
-            geometry.width,
-            CV_8UC1,
-            const_cast<std::uint8_t*>(
-                job.world.cells.data()));  // Read only, as cv::Mat cannot say.
-        outcome.failure = saveOccupancy(world_dir_, "map", surfacesOnly(cells), geometry);
+        const cv::Mat cells = cv::Mat(job.world.cells).reshape(1, geometry.height);
+        outcome.failure     = saveOccupancy(world_dir_, "map", surfacesOnly(cells), geometry);
     }
     if (outcome.failure.empty())
     {
@@ -194,17 +190,17 @@ void WorldModelNode::requestSave(const std::function<void(const std::string&)>& 
     }
 }
 
-void WorldModelNode::keepCrop(int id, std::vector<std::uint8_t> jpeg)
+void WorldModelNode::keepCrop(int id, ObjectCrop crop)
 {
     const MappedObject* object = std::as_const(objects_).find(id);
     if (object == nullptr)
     {
         return;  // Merged or pruned while it was encoded.
     }
-    crops_[id] = std::move(jpeg);
-    if (!object->operator_named)
+    // A better view or another side is worth another description.
+    if (crops_.keep(id, std::move(crop)) && !object->operator_named)
     {
-        describe_scheduler_.redescribe(id);  // A better view is worth another description.
+        describe_scheduler_.redescribe(id);
     }
 }
 

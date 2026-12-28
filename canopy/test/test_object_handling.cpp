@@ -300,9 +300,10 @@ TEST_F(Handling, APlaceTheCameraFindsEmptyIsLookedIntoLikeAnyOther)
     pick(3.0, mug_);
     map_.carry(kHand, { 2.6, 1.3, 0.95 });
     map_.putDown(kHand, 4.0);
-    for (int stamp = 5; stamp < 12; ++stamp)
+    // One stop is one look at a place nobody has seen it at.
+    for (int stop = 1; stop < 8; ++stop)
     {
-        view_.show(map_, { kHere, kThere }, stamp);
+        view_.show(map_, { kHere, kThere }, 5.0 * stop);
     }
     EXPECT_EQ(countOf(map_, "mug"), 0);
     const auto kinds = kindsOf(map_, mug_);

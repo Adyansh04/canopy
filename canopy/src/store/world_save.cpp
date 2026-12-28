@@ -67,6 +67,11 @@ void putPlace(YAML::Emitter& yaml, const ExpectedPlace& place)
         yaml << YAML::Key << "z" << YAML::Value << YAML::BeginSeq << place.z_min << place.z_max
              << YAML::EndSeq;
         yaml << YAML::Key << "support" << YAML::Value << place.support;
+        if (place.support_at)
+        {
+            yaml << YAML::Key << "support_at" << YAML::Value << YAML::BeginSeq
+                 << place.support_at->x() << place.support_at->y() << YAML::EndSeq;
+        }
     }
     else
     {
@@ -161,6 +166,13 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
         yaml << YAML::EndMap;
     }
     yaml << YAML::EndSeq;
+    yaml << YAML::Key << "room_cuts" << YAML::Value << YAML::Flow << YAML::BeginSeq;
+    for (const RoomCut& cut : world.room_cuts)
+    {
+        yaml << YAML::BeginSeq << cut.at.x() << cut.at.y() << cut.across.x() << cut.across.y()
+             << YAML::EndSeq;
+    }
+    yaml << YAML::EndSeq;
     yaml << YAML::Key << "objects" << YAML::Value << YAML::BeginSeq;
     for (const MappedObject& object : world.objects)
     {
@@ -175,6 +187,11 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
         yaml << YAML::EndMap;
         yaml << YAML::Key << "name" << YAML::Value << YAML::DoubleQuoted << object.name;
         yaml << YAML::Key << "caption" << YAML::Value << YAML::DoubleQuoted << object.caption;
+        if (!object.other_names.empty())
+        {
+            yaml << YAML::Key << "other_names" << YAML::Value << YAML::Flow << YAML::DoubleQuoted
+                 << object.other_names;
+        }
         yaml << YAML::Key << "centre" << YAML::Value << YAML::Flow << YAML::BeginSeq
              << object.box_centre.x() << object.box_centre.y() << YAML::EndSeq;
         yaml << YAML::Key << "size" << YAML::Value << YAML::Flow << YAML::BeginSeq
@@ -435,8 +452,8 @@ std::string saveCrops(const std::string& directory, const Crops& crops)
     {
         std::ofstream out(folder / (objectId(id) + ".jpg"), std::ios::binary | std::ios::trunc);
         out.write(
-            reinterpret_cast<const char*>(jpeg.data()),
-            static_cast<std::streamsize>(jpeg.size()));
+            reinterpret_cast<const char*>(jpeg->data()),
+            static_cast<std::streamsize>(jpeg->size()));
         if (!out)
         {
             return "cannot write the crop of " + objectId(id);

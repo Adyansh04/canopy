@@ -42,6 +42,12 @@ ColourImage colourImage(const sensor_msgs::msg::Image& image)
                       ColourImage{};
 }
 
+/// The direction of @p to from @p from, rad.
+double bearingTo(const Eigen::Vector2d& from, const Eigen::Vector2d& to)
+{
+    return std::atan2(to.y() - from.y(), to.x() - from.x());
+}
+
 }  // namespace
 
 void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
@@ -319,15 +325,20 @@ void WorldModelNode::integrateMasks(
         RCLCPP_INFO(get_logger(), "dropped a '%s' nothing confirmed", label.c_str());
     }
 
-    for (std::size_t index = 0; index < fused.outcomes.size(); ++index)
+    const Eigen::Vector2d eye = seen.map_from_camera.translation().head<2>();
+    for (std::size_t index = 0; color != nullptr && index < fused.outcomes.size(); ++index)
     {
-        if (fused.outcomes[index].best_view && color != nullptr)
+        const ObservationOutcome& outcome = fused.outcomes[index];
+        const MappedObject*       object =
+            outcome.view_score > 0.0 ? std::as_const(objects_).find(outcome.object) : nullptr;
+        if (object == nullptr)
         {
-            if (const MappedObject* object =
-                    std::as_const(objects_).find(fused.outcomes[index].object))
-            {
-                storeCrop(*object, *color, inputs[lifted_from[index]]);
-            }
+            continue;
+        }
+        const double bearing = bearingTo(object->box_centre, eye);
+        if (outcome.best_view || crops_.wants(object->id, outcome.view_score, bearing))
+        {
+            storeCrop(*object, *color, inputs[lifted_from[index]], outcome.view_score, bearing);
         }
     }
     // An object no mask has outlined, from a LiDAR or a 3D detector, takes its crop from the first
@@ -359,19 +370,22 @@ void WorldModelNode::cropUnseen(const DepthView& view, const sensor_msgs::msg::I
             continue;
         }
         MaskInput input;
-        input.label  = object.label();
-        input.x      = shown->x;
-        input.y      = shown->y;
-        input.width  = shown->width;
-        input.height = shown->height;
-        input.mask   = shown->mask.data();
-        storeCrop(object, color, input);
+        input.label               = object.label();
+        input.x                   = shown->x;
+        input.y                   = shown->y;
+        input.width               = shown->width;
+        input.height              = shown->height;
+        input.mask                = shown->mask.data();
+        const Eigen::Vector2d eye = view.map_from_camera.translation().head<2>();
+        // Any view a mask gives counts for more.
+        storeCrop(object, color, input, 0.0, bearingTo(object.box_centre, eye));
         ++taken;
     }
 }
 
 void WorldModelNode::storeCrop(
-    const MappedObject& object, const sensor_msgs::msg::Image& color, const MaskInput& mask)
+    const MappedObject& object, const sensor_msgs::msg::Image& color, const MaskInput& mask,
+    double score, double bearing)
 {
     // A sliver seen at the image edge is not worth describing: shown little, a small VLM
     // invents something.
@@ -405,10 +419,12 @@ void WorldModelNode::storeCrop(
         }
     }
     // Encoded on the saver's thread; a full queue drops this view, and a later one comes along.
-    std::ignore = saver_worker_->post([this, id = object.id, crop] {
+    std::ignore = saver_worker_->post([this, id = object.id, crop, score, bearing] {
         auto jpeg = std::make_shared<std::vector<std::uint8_t>>();
         cv::imencode(".jpg", crop, *jpeg, { cv::IMWRITE_JPEG_QUALITY, 85 });
-        postCompletion([this, id, jpeg] { keepCrop(id, std::move(*jpeg)); });
+        postCompletion([this, id, jpeg, score, bearing] {
+            keepCrop(id, { .jpeg = jpeg, .score = score, .bearing = bearing });
+        });
     });
 }
 

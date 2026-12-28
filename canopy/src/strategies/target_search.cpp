@@ -261,6 +261,7 @@ private:
     {
         const WorldSnapshot& world = *context.world;
         std::vector<Spot>    spots;
+        spots.reserve(matches.size());
         for (const MappedObject* match : matches)
         {
             spots.push_back({ .object = match->id,

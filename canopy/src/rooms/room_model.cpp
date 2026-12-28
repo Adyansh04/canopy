@@ -24,6 +24,14 @@ constexpr double kSameRoomIoU = 0.2;
 /// counts, m.
 constexpr double kNearestRoomReach = 1.5;
 
+/// Lines that part rooms by their use, in one building.
+constexpr std::size_t kMostCuts = 8;
+
+/// A line found again this near the old one, m, and about the same way, is the old one: furniture
+/// moves a little, and rooms should not.
+constexpr double kSameLineM = 0.75;
+constexpr double kSameWay   = 0.95;
+
 /// "room A" .. "room Z", then "room 27" and on: short names people can say.
 std::string roomAlias(int number)
 {
@@ -40,7 +48,7 @@ void RoomModel::resegment(
     const cv::Mat& walls_only, const GridGeometry& geometry, const RoomSegmentationParams& params)
 {
     ++version_;
-    Segmentation segmentation = segmentRooms(walls_only, geometry, params);
+    Segmentation segmentation = segmentRooms(walls_only, geometry, params, cuts_);
 
     const int              previous_count = static_cast<int>(rooms_.size());
     const std::vector<int> match          = matchRegions(
@@ -93,6 +101,77 @@ void RoomModel::resegment(
             }
         }
     }
+}
+
+bool RoomModel::partByUse(
+    const cv::Mat& walls_only, const GridGeometry& geometry, const RoomSegmentationParams& params,
+    const std::vector<Furnishing>& things, double yaw, const RoomTypeTable& table,
+    const RoomUseParams& uses)
+{
+    const auto theirs = [this](const Region& region) {
+        const Room* room = byLabel(labelAt(region.centroid_x, region.centroid_y));
+        return room != nullptr && (room->type_source == TypeSource::kOperator || room->checked);
+    };
+    // Whether the line parts the building into one room more, each part worth the name.
+    const auto parts = [&](const std::vector<RoomCut>& cuts, const Segmentation& before) {
+        const Segmentation after = segmentRooms(walls_only, geometry, params, cuts);
+        const auto         large = [&](const Segmentation& rooms) {
+            return std::ranges::count_if(rooms.regions, [&](const Region& region) {
+                return region.area >= uses.min_area;
+            });
+        };
+        return after.regions.size() == before.regions.size() + 1 &&
+               large(after) == large(before) + 1;
+    };
+    std::vector<RoomCut> cuts;
+    for (bool found = uses.enabled; found && cuts.size() < kMostCuts;)
+    {
+        found                    = false;
+        const Segmentation rooms = segmentRooms(walls_only, geometry, params, cuts);
+        for (const Region& region : rooms.regions)
+        {
+            if (region.area < 2.0 * uses.min_area || theirs(region))
+            {
+                continue;
+            }
+            std::vector<Furnishing> inside;
+            for (const Furnishing& thing : things)
+            {
+                if (labelNear(rooms.labels, geometry, thing.box.centre, kNearestRoomReach) ==
+                    region.label)
+                {
+                    inside.push_back(thing);
+                }
+            }
+            if (const auto cut = cutByUse(inside, yaw, table, uses))
+            {
+                cuts.push_back(*cut);
+                found = parts(cuts, rooms);
+                if (found)
+                {
+                    break;
+                }
+                cuts.pop_back();
+            }
+        }
+    }
+    const bool same = std::ranges::equal(cuts, cuts_, [](const RoomCut& one, const RoomCut& other) {
+        return std::abs(one.across.dot(other.across)) > kSameWay &&
+               std::abs((one.at - other.at).dot(one.across)) < kSameLineM;
+    });
+    if (same)
+    {
+        return false;
+    }
+    cuts_ = std::move(cuts);
+    resegment(walls_only, geometry, params);
+    return true;
+}
+
+void RoomModel::restoreCuts(std::vector<RoomCut> cuts)
+{
+    ++version_;
+    cuts_ = std::move(cuts);
 }
 
 void RoomModel::resample(const GridGeometry& geometry)
@@ -218,32 +297,7 @@ bool RoomModel::takeDescription(std::string_view id, std::string_view type, doub
 
 int RoomModel::labelAt(double x, double y) const
 {
-    if (labels_.empty())
-    {
-        return 0;
-    }
-    const CellIndex cell  = geometry_.toCell(x, y);
-    const int       reach = geometry_.cellsFor(kNearestRoomReach);
-    for (int radius = 0; radius <= reach; ++radius)
-    {
-        for (int dy = -radius; dy <= radius; ++dy)
-        {
-            for (int dx = -radius; dx <= radius; ++dx)
-            {
-                if (std::max(std::abs(dx), std::abs(dy)) != radius ||
-                    !geometry_.contains(cell.x + dx, cell.y + dy))
-                {
-                    continue;
-                }
-                const int label = labels_.at<int>(cell.y + dy, cell.x + dx);
-                if (label > 0)
-                {
-                    return label;
-                }
-            }
-        }
-    }
-    return 0;
+    return labels_.empty() ? 0 : labelNear(labels_, geometry_, { x, y }, kNearestRoomReach);
 }
 
 int RoomModel::openSpaceAt(double x, double y) const

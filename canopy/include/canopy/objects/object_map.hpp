@@ -120,7 +120,7 @@ struct ObjectMapParams
     int relink_misses = 2;
     /// A new object is one gone missing only when that explains all of them better than any other
     /// story, by this much moving in all, m; else it is one of those it may be.
-    double move_margin_m = 1.0;
+    double move_margin_m = 2.5;
     /// While a like object of the same open space has not been looked at since a new one was first
     /// seen, it may be that one: the verdict waits for a look at it, this long at most, s.
     double move_settle_s = 90.0;
@@ -251,12 +251,13 @@ struct PlaceLook
 
 struct MappedObject
 {
-    int                          id = 0;
+    int                          id              = 0;
+    int                          embedding_count = 0;  ///< Views in the mean `embedding`.
     std::map<std::string, float> votes;
     std::string                  name;  ///< From the describer; empty until described.
     std::string                  caption;
-    Embedding                    embedding;  ///< Running mean, re-normalised.
-    int                          embedding_count = 0;
+    std::vector<std::string>     other_names;  ///< More words for it, from the describer.
+    Embedding                    embedding;    ///< Running mean, re-normalised.
     /// Embeddings of the views of it that looked least alike: a mean blurs its sides together.
     std::vector<Embedding>         views;
     std::optional<ColourSignature> colour;  ///< Its colours in its best view.
@@ -270,18 +271,18 @@ struct MappedObject
     double                     z_min      = 0.0;
     double                     z_max      = 0.0;
     double                     top        = 0.0;  ///< Its top surface, below what stands on it.
+
+    double          first_seen = 0.0;
+    double          last_seen  = 0.0;
+    ExistenceBelief existence;  ///< Whether it is still there.
     /// A mask of it stopped short of its image's upper edge: z_max is its own top, not merely
     /// as high as a camera looked.
     bool top_seen = false;
-
-    int             observations = 0;  ///< Sightings: instants, not the frames or cameras in one.
-    double          first_seen   = 0.0;
-    double          last_seen    = 0.0;
-    ExistenceBelief existence;  ///< Whether it is still there.
     /// Seen at least once by a still sensor: frames taken while moving only seed candidates.
-    bool        still_seen = true;
-    ObjectState state      = ObjectState::kActive;
-    int         support    = 0;  ///< Id of the object it rests on, 0 if none.
+    bool        still_seen   = true;
+    ObjectState state        = ObjectState::kActive;
+    int         observations = 0;  ///< Sightings: instants, not the frames or cameras in one.
+    int         support      = 0;  ///< Id of the object it rests on, 0 if none.
     /// Bit n set: source n has observed it since the world was loaded.
     std::uint32_t sources = 0;
     /// The source whose observation or view changed it in the fusion step under way.
@@ -380,8 +381,9 @@ struct HeldObject
 /// What happened to one observation of a batch.
 struct ObservationOutcome
 {
-    int  object    = 0;      ///< Id of the object it joined or started; 0 if dropped.
-    bool best_view = false;  ///< It became the object's best view: take a new crop.
+    int    object     = 0;      ///< Id of the object it joined or started; 0 if dropped.
+    bool   best_view  = false;  ///< It became the object's best view: take a new crop.
+    double view_score = 0.0;    ///< How well it shows the object; 0 for no view worth a crop.
 };
 
 /// What one batch did to the map.
@@ -694,7 +696,7 @@ private:
     [[nodiscard]] double proximity(const Detection& detection, const MappedObject& object) const;
     /// Whether @p seen, at the place of @p object, is another thing: called what the object never
     /// was, and looking nothing like it.
-    [[nodiscard]] bool contradicts(const Observation& seen, const MappedObject& object) const;
+    [[nodiscard]] static bool contradicts(const Observation& seen, const MappedObject& object);
     /// Whether @p other, which came later, fills the very place of @p object.
     [[nodiscard]] bool replaces(const MappedObject& other, const MappedObject& object) const;
     /// The object each observation joins, by index, each object once; the largest index for none.
@@ -732,8 +734,8 @@ private:
     /// The missing and the new objects that are one beyond doubt, by id, among tables and shelves
     /// when @p supports, else among all other things. A new one in doubt gets its may_be.
     std::vector<std::pair<int, int>> settledMoves(bool supports, double now);
-    /// Object @p fresh turns out to be @p gone, moved: the id and its history go on there.
-    void linkMove(int gone, int fresh, double now);
+    /// Object @p moved turns out to be @p gone, moved: the id and its history go on there.
+    void linkMove(int gone, int moved, double now);
     /// Whether the map has @p object at @p place, and has not found it gone from there.
     [[nodiscard]] bool standsAt(const MappedObject& object, const ExpectedPlace& place) const;
     /// Whether two objects are of one kind: a label, or as good as one by their looks.
@@ -764,6 +766,12 @@ private:
     void carryAlong(
         const MappedObject& support, const Footprint& was, double was_top,
         std::span<const int> riders, double now);
+    /// Moves what rode along on a support, unseen since, by as much as the support has turned out
+    /// to stand elsewhere than when it was found.
+    void followSupports();
+    /// Whether @p glimpse, seen but once, is right where something like it is taken to be on a
+    /// hand's or a moved support's word.
+    [[nodiscard]] bool awaited(const MappedObject& glimpse) const;
     /// Whether @p object is taken for gone from its place: relink_misses looks through it since it
     /// was last detected, or a belief stale or removed.
     [[nodiscard]] bool takenForGone(const MappedObject& object) const;

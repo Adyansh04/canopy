@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <opencv2/imgproc.hpp>
 #include <unordered_map>
 #include <utility>
@@ -38,7 +39,63 @@ cv::Mat clearanceOf(const cv::Mat& cells, double resolution)
     return distance;
 }
 
+/// A line may be given by a point on furniture: the room this near it counts, m.
+constexpr double kNearRoomM = 1.5;
+
+/// Gives the far side of each cut a label of its own; returns the highest label then.
+int applyCuts(cv::Mat& labels, int count, const GridGeometry& geometry, std::span<const RoomCut> cuts)
+{
+    for (const RoomCut& cut : cuts)
+    {
+        const int room = labelNear(labels, geometry, cut.at, kNearRoomM);
+        if (room == 0)
+        {
+            continue;
+        }
+        ++count;
+        for (int y = 0; y < labels.rows; ++y)
+        {
+            int* row = labels.ptr<int>(y);
+            for (int x = 0; x < labels.cols; ++x)
+            {
+                const Eigen::Vector2d offset =
+                    Eigen::Vector2d(geometry.centreX(x), geometry.centreY(y)) - cut.at;
+                if (row[x] == room && offset.dot(cut.across) > 0.0)
+                {
+                    row[x] = count;
+                }
+            }
+        }
+    }
+    return count;
+}
+
 }  // namespace
+
+int labelNear(
+    const cv::Mat& labels, const GridGeometry& geometry, const Eigen::Vector2d& at, double reach_m)
+{
+    const CellIndex middle = geometry.toCell(at.x(), at.y());
+    const int       reach  = geometry.cellsFor(reach_m);
+    int             label  = 0;
+    int             least  = std::numeric_limits<int>::max();
+    for (int y = std::max(0, middle.y - reach); y <= std::min(labels.rows - 1, middle.y + reach);
+         ++y)
+    {
+        for (int x = std::max(0, middle.x - reach);
+             x <= std::min(labels.cols - 1, middle.x + reach);
+             ++x)
+        {
+            const int away = ((x - middle.x) * (x - middle.x)) + ((y - middle.y) * (y - middle.y));
+            if (away < least && labels.at<int>(y, x) > 0)
+            {
+                label = labels.at<int>(y, x);
+                least = away;
+            }
+        }
+    }
+    return label;
+}
 
 cv::Mat clearFreestanding(const cv::Mat& cells, const cv::Mat& walls)
 {
@@ -77,7 +134,8 @@ cv::Mat clearFreestanding(const cv::Mat& cells, const cv::Mat& walls)
 }
 
 Segmentation segmentRooms(
-    const cv::Mat& cells, const GridGeometry& geometry, const RoomSegmentationParams& params)
+    const cv::Mat& cells, const GridGeometry& geometry, const RoomSegmentationParams& params,
+    std::span<const RoomCut> cuts)
 {
     Segmentation result;
     const double cell_area      = geometry.resolution * geometry.resolution;
@@ -90,6 +148,7 @@ Segmentation segmentRooms(
         count = persistenceLabels(cells, clearance, params, result.labels);
         mergeSmallRegions(result.labels, count, min_room_cells);
         count = splitCorridors(result.labels, count, clearance, geometry, params);
+        count = applyCuts(result.labels, count, geometry, cuts);
         // A corridor's floor at a door can stay with the room the corridor left, cut off from it.
         count = separatePieces(result.labels, count, min_room_cells);
         count = compactLabels(result.labels, count);

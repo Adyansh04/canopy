@@ -41,6 +41,7 @@ OBJECT_DEFAULTS = {
     "votes": None,
     "name": "",
     "caption": "",
+    "other_names": None,
     "yaw": 0.0,
     "observations": 0,
     "first_seen": 0.0,
@@ -160,6 +161,7 @@ class World:
                 continue  # canopy drops these too: voxels with no record are a torn save.
             record.update(_voxels=set(keys), _embedding=embedding, _embedded=embedded)
             objects[object_id] = record
+        views = data[at:]  # What canopy keeps after the objects: embeddings of their other sides.
         rooms = {}
         for entry in body.get("rooms") or []:
             room = {**ROOM_DEFAULTS, **entry}
@@ -170,7 +172,7 @@ class World:
         with self.lock:
             self.stamp, self.yaml, self.map = stamp, body, world_map
             self.voxel = float(body.get("voxel") or self.default_voxel)
-            self.rooms, self.objects = rooms, objects
+            self.rooms, self.objects, self.views = rooms, objects, views
             # Past every id canopy handed out, torn ones too: crops and edits.log name objects by
             # id, so none is used twice.
             self.next_object = max(int(body.get("next_object") or 1), max(records, default=0) + 1)
@@ -220,6 +222,8 @@ class World:
                 blob.append(struct.pack(f"<{len(embedding)}f", *embedding))
             # objects.bin first and world.yaml last, as canopy writes them: a torn save leaves a
             # world.yaml that still names what objects.bin holds.
+            # canopy passes over the views of an object that is no more.
+            blob.append(self.views)
             write_atomically(self.directory / "objects.bin", b"".join(blob))
             content = yaml.safe_dump(body, sort_keys=False, default_flow_style=None, width=100)
             write_atomically(self.directory / "world.yaml", content.encode())
@@ -373,12 +377,14 @@ class World:
         record["operator_label"] = text(op.get("label")).strip().lower()
         # As canopy writes it: the operator's label, or the votes' when that is cleared.
         record["label"] = record["operator_label"] or top_vote(record["votes"])
+        record["other_names"] = None  # The describer's, for what it took this for.
 
     def _op_name(self, op: dict[str, Any]) -> None:
         record = self.objects[self._object(op["id"])]
         record["name"] = text(op.get("name")).strip()
         # The describer leaves a name an operator gave alone; clearing it hands it back.
         record["operator_named"] = bool(record["name"])
+        record["other_names"] = None
 
     def _op_check(self, op: dict[str, Any]) -> None:
         self.objects[self._object(op["id"])]["checked"] = bool(op.get("checked", True))
@@ -431,6 +437,7 @@ class World:
                 into.update(
                     name=other["name"],
                     caption=other["caption"],
+                    other_names=other["other_names"],
                     operator_named=other["operator_named"],
                 )
             into["operator_label"] = into["operator_label"] or other["operator_label"]
@@ -495,6 +502,7 @@ class World:
             name=name,
             operator_named=bool(name),
             caption="",
+            other_names=None,
             best_view_score=0.0,
             box_pinned=False,
             checked=False,
@@ -595,6 +603,7 @@ class World:
             "voted_label": top_vote(votes),
             "name": record["name"],
             "caption": record["caption"],
+            "other_names": record["other_names"] or [],
             "votes": dict(sorted(votes.items(), key=lambda kv: -kv[1])),
             "weight": sum(votes.values()),
             "observations": record["observations"],

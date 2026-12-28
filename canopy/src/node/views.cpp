@@ -140,14 +140,14 @@ void WorldModelNode::keepView(
     view.intrinsics      = seen.intrinsics;
     view.map_from_camera = seen.map_from_camera;
     view.rooms           = roomsShown(depth, seen.intrinsics, seen.map_from_camera);
-    cv::Mat millimetres;
-    cv::Mat(
-        depth.height,
-        depth.width,
-        CV_32F,
-        const_cast<float*>(depth.data),  // Read only: cv::Mat has no view of const data.
-        depth.row_stride * sizeof(float))
-        .convertTo(millimetres, CV_16U, 1e3);
+    cv::Mat millimetres(depth.height, depth.width, CV_16U);
+    for (int v = 0; v < depth.height; ++v)
+    {
+        const float* const row = depth.data + (static_cast<std::ptrdiff_t>(v) * depth.row_stride);
+        std::transform(row, row + depth.width, millimetres.ptr<std::uint16_t>(v), [](float metres) {
+            return cv::saturate_cast<std::uint16_t>(metres * 1e3F);
+        });
+    }
     // Encoded and written on the saver's thread; a full queue drops this view.
     std::ignore = saver_worker_->post([this, view = std::move(view), color, millimetres] {
         const cv::Mat picture = bgrImage(*color);
@@ -199,10 +199,10 @@ void WorldModelNode::onSearchViews(
         const std::size_t            most   = request->max_views == 0 ?
                                                   static_cast<std::size_t>(views_max_searched_) :
                                                   request->max_views;
-        view_search_.emplace();
-        view_search_->header  = header;
-        view_search_->request = request;
-        view_search_->kept    = static_cast<std::size_t>(
+        view_search_                        = std::make_unique<ViewSearch>();
+        view_search_->header                = header;
+        view_search_->request               = request;
+        view_search_->kept                  = static_cast<std::size_t>(
             std::ranges::count_if(all, [&](const SavedView& view) { return filter.passes(view); }));
         for (const std::size_t at : viewsToSearch(all, filter, most))
         {
@@ -590,7 +590,7 @@ void WorldModelNode::onForgetViews(
             views_->forget([&](const SavedView& view) { return filter.passes(view); }));
     }
     std::vector<int> forgotten;
-    for (const auto& [id, crop] : crops_)
+    for (const int id : crops_.ids())
     {
         const MappedObject* object = std::as_const(objects_).find(id);
         const bool          in_room =

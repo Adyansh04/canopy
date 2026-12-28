@@ -328,6 +328,10 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "rooms.max_pinch_ratio", segmentation_params_.max_pinch_ratio);
     declareInto(*this, "rooms.min_room_area", segmentation_params_.min_room_area);
     declareInto(*this, "rooms.split", segmentation_params_.split);
+    declareInto(*this, "rooms.uses.enabled", room_uses_.enabled);
+    declareInto(*this, "rooms.uses.min_gain", room_uses_.min_gain);
+    declareInto(*this, "rooms.uses.min_kinds", room_uses_.min_kinds);
+    declareInto(*this, "rooms.uses.min_area", room_uses_.min_area);
 
     approach_params_.robot_radius = planner_params_.robot_radius;
     declareInto(*this, "approach.standoff", approach_params_.standoff);

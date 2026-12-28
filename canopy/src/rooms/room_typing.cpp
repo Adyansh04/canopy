@@ -59,6 +59,10 @@ RoomTypeTable RoomTypeTable::fromYaml(const std::string& path)
             row[slot] = object.second.as<double>();
         }
     }
+    for (const auto& type : root["open_plan"])
+    {
+        table.open_plan.push_back(type.as<std::string>());
+    }
     for (const auto& group : root["synonyms"])
     {
         const auto word = group.first.as<std::string>();

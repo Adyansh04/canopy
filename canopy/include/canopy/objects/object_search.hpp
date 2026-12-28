@@ -56,9 +56,10 @@ struct SearchMatch
  * @brief Scores objects against a query, best first.
  * @details A query that names nothing, or an object's own id, matches fully; so does the object's
  * label or name in the room table's words. A label or name that holds the query or is held by it
- * scores 0.8, the caption 0.6, and a runner-up label half its share of the votes. An embedding
- * scores by cosine, and the better of the two counts. Within the 0.8 and 0.6 scores, each of the
- * query's words beyond the first that the label, name or caption holds adds a share of 0.1, so
+ * scores 0.8, another name the describer gave it 0.7, the caption 0.6, and a runner-up label half
+ * its share of the votes. An embedding scores by cosine, and the better of the two counts. Within
+ * the 0.8, 0.7 and 0.6 scores, each of the query's words beyond the first that the label, name or
+ * caption holds adds a share of 0.1, so
  * "green cube" ranks a cube described green over other cubes. Whether an object is still where it
  * was does not count. Equal scores go by id.
  *

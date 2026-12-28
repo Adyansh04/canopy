@@ -392,9 +392,10 @@
       # New objects and missing ones are weighed together, by how far each would have been moved, by
       # their sizes, colours and looks. A new one takes a missing one's id when that story is better
       # than the next by move_margin_m, m of moving in all; else it says which it may be (may_be).
+      # A metre or two of difference says little about which of two like chairs somebody moved.
       # While one like it in the same open space has not been looked at since, that one may have
       # moved here too: the verdict waits for the look, move_settle_s at most, s.
-      move_margin_m: 1.0
+      move_margin_m: 2.5
       move_settle_s: 90.0
       # What a robot holds (~/report_handling) is off the map. A detection held_reach_m from the hand
       # or nearer, m, is the held object when its label or embedding agrees, and half as near
@@ -533,6 +534,15 @@
       # Divide the free space into rooms; false makes it one room (a site hall, where columns and
       # stacks would cut rooms nobody means).
       split: true
+      # A kitchen that opens onto the living room is a room of its own, though no wall says so: at the
+      # clean-up a straight line parts a room when what stands on its two sides fits two types
+      # (room_types.yaml's open_plan) this much better than one, as the logarithm of how much likelier,
+      # with min_kinds telling kinds of thing and min_area, m2, on each side.
+      uses:
+        enabled: true
+        min_gain: 3.0
+        min_kinds: 2
+        min_area: 4.0
       min_persistence: 0.15
       # A room is somewhere at least 1.6 m across; the pocket behind a sofa is not one.
       min_peak: 0.80

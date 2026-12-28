@@ -195,18 +195,20 @@ TEST(WorldStore, LoadsAHeldObjectAsStaleAndAPlacedOneAsExpected)
     MappedObject placed = held;
     placed.id           = 2;
     placed.held_by.clear();
-    placed.words    = "red mug";
-    placed.expected = {
-        { .why        = ExpectedPlace::Why::kPutDown,
-          .box        = { { 1.0, 2.0 }, { 0.1, 0.2 }, 0.3 },
-          .z_min      = 0.7,
-          .z_max      = 0.8,
-          .support    = 9,
-          .room       = {},
-          .since      = 50.0,
-          .last_empty = 60.0,
-          .detail     = "robot" },
-        { .why = ExpectedPlace::Why::kTold, .room = "R2", .since = 55.0, .times = 2, .detail = {} },
+    placed.words       = "red mug";
+    placed.other_names = { "cup", "beaker" };
+    placed.expected    = {
+        { .why        = ExpectedPlace::Why::kRodeAlong,
+             .support    = 9,
+             .box        = { { 1.0, 2.0 }, { 0.1, 0.2 }, 0.3 },
+             .z_min      = 0.7,
+             .z_max      = 0.8,
+             .support_at = Eigen::Vector2d(1.1, 2.2),
+             .room       = {},
+             .since      = 50.0,
+             .last_empty = 60.0,
+             .detail     = "robot" },
+        { .why = ExpectedPlace::Why::kTold, .times = 2, .room = "R2", .since = 55.0, .detail = {} },
     };
     world.told = { { .words = "keys", .places = { placed.expected[1] } } };
     // An operator drew its box, which was saved where the hand was.
@@ -228,6 +230,7 @@ TEST(WorldStore, LoadsAHeldObjectAsStaleAndAPlacedOneAsExpected)
     EXPECT_TRUE(loaded->objects[0].existence.missedSinceDetected());
     EXPECT_FALSE(loaded->objects[0].box_pinned);
     EXPECT_EQ(loaded->objects[1].expected, placed.expected);
+    EXPECT_EQ(loaded->objects[1].other_names, placed.other_names);
     EXPECT_EQ(loaded->told, world.told);
     EXPECT_EQ(loaded->objects[1].words, "red mug");
     EXPECT_EQ(loaded->objects[1].state, ObjectState::kActive);
@@ -442,16 +445,21 @@ TEST(WorldStore, KeepsOneCropFilePerObjectThatHasACrop)
     const std::filesystem::path directory =
         std::filesystem::temp_directory_path() / "canopy_test_crops";
     std::filesystem::remove_all(directory);
-    EXPECT_EQ(saveCrops(directory.string(), { { 3, { 1, 2, 3 } }, { 12, { 4, 5 } } }), "");
+    const auto jpeg = [](std::vector<std::uint8_t> bytes) {
+        return std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes));
+    };
+    EXPECT_EQ(
+        saveCrops(directory.string(), { { 3, jpeg({ 1, 2, 3 }) }, { 12, jpeg({ 4, 5 }) } }),
+        "");
     // Files that name no object, or no crop, are not the store's to remove.
     std::ofstream(directory / "crops" / "notes.txt") << "kept";
-    EXPECT_EQ(saveCrops(directory.string(), { { 12, { 6 } } }), "");
+    EXPECT_EQ(saveCrops(directory.string(), { { 12, jpeg({ 6 }) } }), "");
     EXPECT_FALSE(std::filesystem::exists(directory / "crops" / "O3.jpg"));
     EXPECT_TRUE(std::filesystem::exists(directory / "crops" / "notes.txt"));
 
     const Crops loaded = loadCrops(directory.string(), { 3, 12 });
     ASSERT_EQ(loaded.size(), 1U);
-    EXPECT_EQ(loaded.at(12), std::vector<std::uint8_t>{ 6 });
+    EXPECT_EQ(*loaded.at(12), std::vector<std::uint8_t>{ 6 });
     EXPECT_TRUE(loadCrops((directory / "missing").string(), { 12 }).empty());
     std::filesystem::remove_all(directory);
 }

@@ -42,7 +42,7 @@ constexpr double kOtherRoomWorth = 5.0;
 /// That it has turned up where the missing one is expected, less kExpectedWeight of the metres from
 /// there: such a place is known to a hand's width, and two mugs on one table have one each.
 constexpr double kExpectedWorth  = 13.0;
-constexpr double kExpectedWeight = 4.0;
+constexpr double kExpectedWeight = 8.0;
 
 /// A box seen in part may be short of its true size by this much of it (as a logarithm), which
 /// speaks for nothing. Twice as large or half beyond that costs kSizeWeight ln 2 on each side.
@@ -81,6 +81,7 @@ std::vector<Eigen::Isometry3d> movesOnto(const Footprint& from, const Footprint&
     }
     std::ranges::sort(turns, {}, [](double turn) { return std::abs(turn); });
     std::vector<Eigen::Isometry3d> moves;
+    moves.reserve(turns.size());
     for (const double turn : turns)
     {
         moves.emplace_back(
@@ -241,10 +242,10 @@ void ObjectMap::rememberPlace(MappedObject& object) const
     expectAt(
         object.expected,
         { .why     = ExpectedPlace::Why::kStoodHere,
+          .support = object.support,
           .box     = object.box(),
           .z_min   = object.z_min,
           .z_max   = object.z_max,
-          .support = object.support,
           .room    = {},
           .since   = object.last_seen,
           .detail  = {} },
@@ -348,14 +349,15 @@ void ObjectMap::carryAlong(
                 .last_absent   = seen - 1.0 });
         expectAt(
             rider.expected,
-            { .why     = ExpectedPlace::Why::kRodeAlong,
-              .box     = rider.box(),
-              .z_min   = rider.z_min,
-              .z_max   = rider.z_max,
-              .support = support.id,
-              .room    = {},
-              .since   = now,
-              .detail  = {} },
+            { .why        = ExpectedPlace::Why::kRodeAlong,
+              .support    = support.id,
+              .box        = rider.box(),
+              .z_min      = rider.z_min,
+              .z_max      = rider.z_max,
+              .support_at = support.box_centre,
+              .room       = {},
+              .since      = now,
+              .detail     = {} },
             params_.expectation);
         record({ .stamp  = now,
                  .id     = id,
@@ -368,6 +370,44 @@ void ObjectMap::carryAlong(
                  .source = support.touched_by });
         noted_[id] = Noted{ rider.state, rider.box() };
     }
+}
+
+void ObjectMap::followSupports()
+{
+    for (MappedObject& object : objects_)
+    {
+        const auto place =
+            std::ranges::find(object.expected, ExpectedPlace::Why::kRodeAlong, &ExpectedPlace::why);
+        const MappedObject* under = place == object.expected.end() || !place->support_at ?
+                                        nullptr :
+                                        std::as_const(*this).find(place->support);
+        if (under == nullptr || under->state != ObjectState::kActive)
+        {
+            continue;
+        }
+        const Eigen::Vector2d step = under->box_centre - *place->support_at;
+        if (step.norm() < params_.voxel || step.norm() > params_.expectation.reach_m)
+        {
+            continue;  // Farther, it has been moved again, which linkMove() deals with.
+        }
+        relocate(object, Eigen::Isometry3d(Eigen::Translation3d(step.x(), step.y(), 0.0)));
+        place->box        = object.box();
+        place->support_at = under->box_centre;
+        if (const auto noted = noted_.find(object.id); noted != noted_.end())
+        {
+            noted->second.box = object.box();
+        }
+    }
+}
+
+bool ObjectMap::awaited(const MappedObject& glimpse) const
+{
+    return glimpse.still_seen && std::ranges::any_of(objects_, [&](const MappedObject& old) {
+               const ExpectedPlace* guess = old.guess();
+               return guess != nullptr && old.last_seen <= glimpse.first_seen &&
+                      alike(old, glimpse) &&
+                      (old.box_centre - glimpse.box_centre).norm() <= params_.expectation.reach_m;
+           });
 }
 
 void ObjectMap::inheritNeighbours(int from, int to)
@@ -437,8 +477,9 @@ std::vector<std::pair<int, int>> ObjectMap::settledMoves(bool supports, double n
             continue;
         }
         object.may_be.clear();
-        if (gone.empty() || object.state != ObjectState::kActive || !confirmed(object) ||
-            object.existence.missedSinceDetected() || object.guess() != nullptr)
+        // One sighting is enough of what is expected right there.
+        if (gone.empty() || object.state != ObjectState::kActive || object.guess() != nullptr ||
+            object.existence.missedSinceDetected() || !(confirmed(object) || awaited(object)))
         {
             continue;
         }

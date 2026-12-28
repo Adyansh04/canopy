@@ -108,6 +108,7 @@ void ObjectMap::mergeInto(MappedObject& keep, MappedObject& drop) const
     {
         keep.name           = drop.name;
         keep.caption        = drop.caption;
+        keep.other_names    = drop.other_names;
         keep.operator_named = drop.operator_named;
     }
     if (keep.operator_label.empty())

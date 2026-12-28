@@ -11,6 +11,9 @@ string label
 string name
 string caption
 
+# More words people use for it, from the describer; find_objects knows them too.
+string[] other_names
+
 # Share of all label votes held by `label`, 0..1.
 float32 confidence
 

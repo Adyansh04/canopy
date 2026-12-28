@@ -28,6 +28,10 @@ saving) and wires them to topics and services.
 - A room keeps its id (`R3`) when SLAM redraws the map.
 - `rooms.split: false` makes the whole free space one room, for a site hall that columns and
   stacked material would otherwise cut into rooms.
+- An open room that people call two is two (`room_uses`): at the clean-up, a straight line along the
+  walls parts it when what stands on the two sides fits two types, such as a kitchen and a living room
+  (`open_plan` in `config/room_types.yaml`), far better than all of it fits one
+  (`rooms.uses.min_gain`). The line is saved with the world. A room an operator typed stays whole.
 - A room's type comes from the objects in it (a bed makes a bedroom), or from the describer when
   they leave it in doubt, until more of them settle on another type. A long, narrow room is a
   hallway whatever stands in it.
@@ -114,6 +118,9 @@ Along the way:
   (`moving.max_angular_speed`) shows nothing.
 - An object no mask has outlined, from a LiDAR or a 3D detector, takes its crop from the first
   still camera frame that shows it whole, and the describer names it from that.
+- The describer sees an object from up to three sides (`object_crops`): its best view, and the best
+  one of each side a camera has shown it from since. A better view or a new side asks again. A name an
+  operator gave stays.
 - Furniture boxes snap to the outline the map shows under them, so an approach pose is computed
   from where the sofa really is. It stands square to a side, as near its middle as a short walk
   allows, and at a corner only when no side is clear (`approach.*` in `config/canopy.yaml`).
@@ -146,7 +153,7 @@ back to where it usually stands, or somebody knows. canopy keeps such places wit
 | `why` | Where | What it means |
 |---|---|---|
 | `put_down` | under the hand that let go of it | The object is taken to be there, unseen, with a belief of `objects.expected.belief`. |
-| `rode_along` | at its place on the table, shelf or other support that was moved | The same. Of the ways round the support may have been put down, the one that agrees with what has been seen on it since is taken, else the least turn. What a look found gone while the support still stood there stays behind. |
+| `rode_along` | at its place on the table, shelf or other support that was moved | The same. Of the ways round the support may have been put down, the one that agrees with what has been seen on it since is taken, else the least turn. The place follows the support while its box firms up. What a look found gone while the support still stood there stays behind. |
 | `stood_here` | where it stood before each move | A place to look at once it is gone from where it was last seen. A place on a support moves with the support. |
 | `seen_then` | where an old picture shows it (`~/search_views`) | A place to look at. |
 | `told` | on an object, at a point or somewhere in a room, as a person said (`~/tell_place`) | A place to look at first. Where a camera last showed it, the object is believed no more than `objects.expected.doubted` (0.1). |
@@ -202,10 +209,11 @@ of it, room by room, with a picture of its place from before and from after:
 ### Finding things (`query`, `object_search`)
 
 - A query matches an object's id (`O12`), or its label or name in the room table's words: full
-  marks. A label or name holding the query, or held by it, scores less, the caption less again,
-  and a runner-up label by its share of the votes. Each further word of the query that the label,
-  name or caption holds adds a little within the score: "green cube" puts the cube described
-  green before the other cubes. Equal scores go by id.
+  marks. A label or name holding the query, or held by it, scores less, another name the describer
+  gave it (`other_names`: "couch" for a sofa) less again, then the caption, and a runner-up label by
+  its share of the votes. Each further word of the query that the label, name or caption holds adds a
+  little within the score: "green cube" puts the cube described green before the other cubes. Equal
+  scores go by id.
 - A query embedding scores by cosine (`search.embedding_*`); the better of the two counts.
 - A stale object scores half, and one struck off after looks a quarter: that one is listed only when
   the query names it and there are other places it may be at. A query of only words such as "all the

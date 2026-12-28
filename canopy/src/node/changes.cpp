@@ -191,7 +191,7 @@ void WorldModelNode::onJudgeChange(
                                  Kind::kReplaced,
                                  Kind::kNew,
                                  Kind::kUnseen };
-    const auto           kind = std::ranges::find(kKinds, request->kind, [](Kind one) {
+    const auto* const    kind = std::ranges::find(kKinds, request->kind, [](Kind one) {
         return std::string(changeName(one));
     });
     const auto object = std::ranges::find_if(objects_.objects(), [&](const MappedObject& one) {
@@ -221,11 +221,7 @@ void WorldModelNode::onJudgeChange(
             return;
         }
         // The crop shows what was found at the new place.
-        if (auto crop = crops_.extract(id))
-        {
-            crop.key() = other;
-            crops_.insert(std::move(crop));
-        }
+        crops_.move(id, other);
         response->new_id = objectId(other);
         response->message =
             std::format("the one found is {}; {} is missing", response->new_id, request->object_id);

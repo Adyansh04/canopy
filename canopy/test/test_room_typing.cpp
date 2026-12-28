@@ -103,5 +103,20 @@ TEST(RoomTyping, CallsARoomByItsTypeUntilItIsNamed)
     EXPECT_EQ(canopy::roomWord("room C", ""), "room C");
 }
 
+TEST(RoomTyping, TellsAWarehouseFromAStoreroom)
+{
+    const RoomTypeTable types = table();
+    EXPECT_EQ(
+        classifyRoom(types, { "pallet rack", "pallet", "cardboard box", "forklift" }, 18.0, 12.0)
+            .type,
+        "warehouse");
+    EXPECT_EQ(
+        classifyRoom(types, { "cardboard box", "crate", "shelf" }, 4.0, 3.0).type,
+        "storage room");
+    EXPECT_EQ(
+        classifyRoom(types, { "reception counter", "chair", "monitor" }, 5.0, 4.0).type,
+        "reception");
+}
+
 }  // namespace
 }  // namespace canopy

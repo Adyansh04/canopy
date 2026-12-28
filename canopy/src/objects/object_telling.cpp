@@ -149,8 +149,8 @@ int ObjectMap::partMove(int id, const std::string& by, double now)
     {
         return 0;
     }
-    const ExpectedPlace before = *stood;
-    MappedObject        found  = *moved;
+    const std::ptrdiff_t place = stood - moved->expected.begin();
+    MappedObject         found = *moved;
     found.id                   = next_id_++;
     found.first_seen =
         found.sighting_stamps.empty() ? found.last_seen : found.sighting_stamps.front();
@@ -158,7 +158,9 @@ int ObjectMap::partMove(int id, const std::string& by, double now)
     found.may_be.clear();
     objects_.push_back(std::move(found));
 
-    MappedObject& old = *find(id);
+    MappedObject&       old    = *find(id);
+    const ExpectedPlace before = std::move(old.expected[static_cast<std::size_t>(place)]);
+    old.expected.erase(old.expected.begin() + place);
     relocate(
         old,
         Eigen::Translation3d(before.box.centre.x(), before.box.centre.y(), before.z_min - old.z_min) *
@@ -172,7 +174,6 @@ int ObjectMap::partMove(int id, const std::string& by, double now)
           .last_detected = before.since,
           .last_absent   = now,
           .first_absent  = now });
-    std::erase(old.expected, before);
     settle(old, now);
     told_apart_.emplace(std::min(id, objects_.back().id), std::max(id, objects_.back().id));
     noteWord(old, ObjectEvent::Kind::kMissing, by, now);

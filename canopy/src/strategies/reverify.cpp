@@ -231,7 +231,8 @@ private:
         const int across = steps(box.size.y());
         for (int n = 0; n < along * across; ++n)
         {
-            const Eigen::Array2d  share(((n % along) + 0.5) / along, ((n / along) + 0.5) / across);
+            const int             row = n / along;
+            const Eigen::Array2d  share(((n % along) + 0.5) / along, (row + 0.5) / across);
             const Eigen::Vector2d at =
                 box.centre + (turned * ((share - 0.5) * box.size.array()).matrix());
             const CellIndex cell = geometry.toCell(at.x(), at.y());
@@ -343,9 +344,10 @@ private:
         const double          length   = way.norm();
         const double          open_to  = length - wanted.reach - kAroundM;
         const double          step     = world.geometry.resolution;
-        for (double gone = 0.0; gone < open_to; gone += step)
+        const int             steps    = static_cast<int>(std::ceil(open_to / step));
+        for (int n = 0; n < steps; ++n)
         {
-            const Eigen::Vector2d at   = spot + (way * (gone / length));
+            const Eigen::Vector2d at   = spot + (way * (n * step / length));
             const CellIndex       cell = world.geometry.toCell(at.x(), at.y());
             if (!world.geometry.contains(cell) || labels.at<int>(cell.y, cell.x) == 0)
             {

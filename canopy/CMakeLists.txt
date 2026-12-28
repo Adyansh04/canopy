@@ -28,6 +28,7 @@ find_package(yaml-cpp REQUIRED)
 # The algorithms, free of ROS so the unit tests run in milliseconds.
 add_library(canopy_core
   src/describe/describe_scheduler.cpp
+  src/describe/object_crops.cpp
   src/frames/keyframes.cpp
   src/frames/look.cpp
   src/frames/pace.cpp
@@ -80,6 +81,7 @@ add_library(canopy_core
   src/rooms/room_regions.cpp
   src/rooms/room_segmentation.cpp
   src/rooms/room_typing.cpp
+  src/rooms/room_uses.cpp
   src/store/view_store.cpp
   src/store/world_load.cpp
   src/store/scene_graph.cpp
@@ -224,8 +226,11 @@ if(BUILD_TESTING)
   ament_add_gmock(test_room_model test/test_room_model.cpp)
   target_link_libraries(test_room_model canopy_core opencv_imgcodecs)
   target_compile_definitions(test_room_model PRIVATE
-    CANOPY_TEST_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/test/maps")
+    CANOPY_TEST_MAPS="${CMAKE_CURRENT_SOURCE_DIR}/test/maps"
+    CANOPY_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config")
 
+  ament_add_gmock(test_object_crops test/test_object_crops.cpp)
+  target_link_libraries(test_object_crops canopy_core)
   ament_add_gmock(test_describe_scheduler test/test_describe_scheduler.cpp)
   target_link_libraries(test_describe_scheduler canopy_core)
 

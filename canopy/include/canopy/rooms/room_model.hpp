@@ -16,6 +16,7 @@
 #include "canopy/map/grid.hpp"
 #include "canopy/rooms/room_segmentation.hpp"
 #include "canopy/rooms/room_typing.hpp"
+#include "canopy/rooms/room_uses.hpp"
 
 namespace canopy
 {
@@ -69,6 +70,28 @@ public:
     void resegment(
         const cv::Mat& walls_only, const GridGeometry& geometry,
         const RoomSegmentationParams& params);
+
+    /**
+     * @brief Parts each open room that is two by what stands in it, such as a kitchen that opens
+     * onto the living room, and joins those that no longer are.
+     * @details The parts are rooms like any other, of one open space, and stay parted in every
+     * later segmentation. A room an operator typed or checked is left as it is.
+     *
+     * @param walls_only As for resegment(), which this calls when a line changed.
+     * @param things     What stands in the building.
+     * @param yaw        The walls' yaw, rad.
+     * @return Whether any room was parted or joined.
+     */
+    bool partByUse(
+        const cv::Mat& walls_only, const GridGeometry& geometry,
+        const RoomSegmentationParams& params, const std::vector<Furnishing>& things, double yaw,
+        const RoomTypeTable& table, const RoomUseParams& uses);
+
+    /// The lines that part rooms by their use.
+    [[nodiscard]] const std::vector<RoomCut>& cuts() const { return cuts_; }
+
+    /// Takes the lines saved with a world, for the next resegment().
+    void restoreCuts(std::vector<RoomCut> cuts);
 
     /// Carries the room labels onto a grown or shifted grid, nearest cell.
     void resample(const GridGeometry& geometry);
@@ -127,12 +150,13 @@ public:
     [[nodiscard]] std::uint64_t version() const { return version_; }
 
 private:
-    std::vector<Room> rooms_;   // rooms_[i] has region label i + 1.
-    std::vector<int>  spaces_;  // The lowest region label of each room's open space.
-    cv::Mat           labels_;
-    GridGeometry      geometry_;
-    int               next_room_ = 1;
-    std::uint64_t     version_   = 0;
+    std::vector<Room>    rooms_;  // rooms_[i] has region label i + 1.
+    std::vector<RoomCut> cuts_;
+    std::vector<int>     spaces_;  // The lowest region label of each room's open space.
+    cv::Mat              labels_;
+    GridGeometry         geometry_;
+    int                  next_room_ = 1;
+    std::uint64_t        version_   = 0;
 };
 
 }  // namespace canopy

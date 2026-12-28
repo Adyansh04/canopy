@@ -128,6 +128,12 @@ std::vector<SearchMatch> searchObjects(
             {
                 score = 0.8 + wordBonus(asked, object);
             }
+            else if (std::ranges::any_of(object.other_names, [&](const std::string& name) {
+                         return types.canonical(name) == wanted || containsWord(name, query);
+                     }))
+            {
+                score = 0.7 + wordBonus(asked, object);
+            }
             else if (containsWord(object.caption, query))
             {
                 score = 0.6 + wordBonus(asked, object);

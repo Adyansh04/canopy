@@ -30,15 +30,18 @@ struct ExpectedPlace
         kSeenThen,   ///< An old picture shows it there.
     };
 
-    Why       why = Why::kStoodHere;
-    Footprint box;  ///< Where it would stand, map frame: a support's whole top when that is
-                    ///< all that is known, of no size when only `room` is.
-    double      z_min   = 0.0;  ///< And between which heights, m.
-    double      z_max   = 0.0;
-    int         support = 0;  ///< Id of the object it would stand on there, 0 for none known.
-    std::string room;         ///< The room's id, when nobody said where in it.
-    double      since = 0.0;  ///< When the reason came about, or it was last seen there, s.
-    int         times = 1;    ///< How often it has stood there.
+    Why       why     = Why::kStoodHere;
+    int       support = 0;  ///< Id of the object it would stand on there, 0 for none known.
+    int       times   = 1;  ///< How often it has stood there.
+    Footprint box;          ///< Where it would stand, map frame: a support's whole top when that is
+                            ///< all that is known, of no size when only `room` is.
+    double z_min = 0.0;     ///< And between which heights, m.
+    double z_max = 0.0;
+    /// Where that stood when this place was worked out, for kRodeAlong: seen in part at first, a
+    /// table turns out to stand a little elsewhere, and what rode along with it does too.
+    std::optional<Eigen::Vector2d> support_at = std::nullopt;
+    std::string                    room;  ///< The room's id, when nobody said where in it.
+    double since = 0.0;  ///< When the reason came about, or it was last seen there, s.
     /// When a look last found the place empty, s.
     double      last_empty = -std::numeric_limits<double>::infinity();
     std::string detail;  ///< The robot that put it down, who said so, or the picture's id.

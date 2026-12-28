@@ -48,7 +48,7 @@ struct Picture
 
     void paint(int u, int v, Rgb colour)
     {
-        std::ranges::copy(colour, pixels.begin() + (3 * ((v * kWidth) + u)));
+        std::ranges::copy(colour, pixels.begin() + (std::ptrdiff_t{ 3 } * ((v * kWidth) + u)));
     }
 
     [[nodiscard]] std::optional<ColourSignature> signature(int x = 5, int y = 5) const

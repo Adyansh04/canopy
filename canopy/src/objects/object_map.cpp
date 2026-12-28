@@ -33,7 +33,7 @@ double MappedObject::standsSince() const
 
 const std::string& MappedObject::label() const
 {
-    static const std::string kNone;
+    static const std::string none;
     if (!operator_label.empty())
     {
         return operator_label;
@@ -42,7 +42,7 @@ const std::string& MappedObject::label() const
         std::max_element(votes.begin(), votes.end(), [](const auto& a, const auto& b) {
             return a.second < b.second;
         });
-    return best == votes.end() ? kNone : best->first;
+    return best == votes.end() ? none : best->first;
 }
 
 float MappedObject::confidence() const

@@ -73,6 +73,7 @@ class Describer(Node):
         out.task = request.task
         out.name = str(reply.get("name", ""))
         out.caption = str(reply.get("caption", ""))
+        out.other_names = [str(name) for name in reply.get("other_names") or []]
         out.label_ok = bool(reply.get("label_ok", True))
         out.room_type = str(reply.get("room_type", "") or "")
         out.confidence = float(reply.get("confidence", 0.0) or 0.0)

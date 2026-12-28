@@ -35,7 +35,7 @@ Box shifted(Box box, const Eigen::Vector3d& by)
 class Changes : public ::testing::Test
 {
 protected:
-    Changes()
+    void SetUp() override
     {
         camera_.pitch = 0.45;
         for (const double stamp : { 1.0, 2.0, 3.0 })

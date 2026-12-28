@@ -140,6 +140,7 @@ class NoDescriber:
         return {
             "model": "none",
             "name": name,
+            "other_names": [],
             "caption": "",
             "label_ok": True,
             "room_type": room_type,

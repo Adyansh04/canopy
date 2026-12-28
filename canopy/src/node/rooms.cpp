@@ -44,8 +44,9 @@ void WorldModelNode::onDescription(const canopy_msgs::msg::Description::ConstSha
     {
         return;
     }
-    object->name    = description->name;
-    object->caption = description->caption;
+    object->name        = description->name;
+    object->caption     = description->caption;
+    object->other_names = description->other_names;
     describe_scheduler_.described(object->id);
     markChanged();
     if (!description->label_ok)
@@ -134,6 +135,7 @@ bool WorldModelNode::applyRestore()
     walls_.restore(std::move(snapshot.structure_hits), std::move(snapshot.band_clear));
     // Fresh ids for regions no record lands in start past the saved ones, so none repeats.
     rooms_.reserveIds(snapshot.next_room);
+    rooms_.restoreCuts(std::move(snapshot.room_cuts));
     resegment();
     // Names and types follow the room that now contains their point.
     rooms_.applyRecords(snapshot.rooms);
@@ -148,7 +150,14 @@ bool WorldModelNode::applyRestore()
             describe_scheduler_.described(object.id);
         }
     }
-    crops_ = loadCrops(world_dir_, ids);
+    for (auto& [id, jpeg] : loadCrops(world_dir_, ids))
+    {
+        crops_.keep(
+            id,
+            { .jpeg    = std::move(jpeg),
+              .score   = std::as_const(objects_).find(id)->best_view_score,
+              .bearing = std::numeric_limits<double>::quiet_NaN() });
+    }
     words_.assign(snapshot.words.begin(), snapshot.words.end());
     words_.resize(std::min(words_.size(), kMaxWords));
     explored_ = true;
@@ -156,6 +165,41 @@ bool WorldModelNode::applyRestore()
         get_logger(),
         "resumed %zu objects and the camera coverage",
         objects_.objects().size());
+    return true;
+}
+
+bool WorldModelNode::partRooms()
+{
+    if (cells_.empty())
+    {
+        return false;
+    }
+    std::vector<Furnishing> things;
+    for (const MappedObject& object : objects_.objects())
+    {
+        if (object.state == ObjectState::kActive && objects_.confirmed(object))
+        {
+            things.push_back({ .label = object.label(), .box = footprintOf(object) });
+        }
+    }
+    if (!rooms_.partByUse(
+            structureCells(),
+            geometry_,
+            segmentation_params_,
+            things,
+            frame_yaw_,
+            room_types_,
+            room_uses_))
+    {
+        return false;
+    }
+    typeRooms();
+    markChanged();
+    RCLCPP_INFO(
+        get_logger(),
+        "%zu lines part rooms by their use: %zu rooms",
+        rooms_.cuts().size(),
+        rooms_.rooms().size());
     return true;
 }
 
@@ -215,10 +259,13 @@ void WorldModelNode::requestDescriptions()
         const MappedObject& object = *objects_.find(choice.object_id);
         request.subject_id         = objectId(object.id);
         request.task               = canopy_msgs::msg::DescribeRequest::TASK_OBJECT;
-        sensor_msgs::msg::CompressedImage image;
-        image.format = "jpeg";
-        image.data   = crops_.at(object.id);
-        request.images.push_back(std::move(image));
+        for (const ObjectCrop& crop : crops_.of(object.id))
+        {
+            sensor_msgs::msg::CompressedImage image;
+            image.format = "jpeg";
+            image.data   = *crop.jpeg;
+            request.images.push_back(std::move(image));
+        }
         for (const auto& [label, weight] : object.votes)
         {
             request.labels.push_back(label);

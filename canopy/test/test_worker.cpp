@@ -40,9 +40,9 @@ TEST(Worker, RefusesJobsBeyondItsCapacity)
 {
     std::promise<void> release;
     auto               gate = release.get_future().share();
+    std::promise<void> started;  // Outlives the worker, whose thread may still be setting it.
     Worker             worker("canopy_test", 2);
     // The first job holds the thread, so the next two wait in the queue and fill it.
-    std::promise<void> started;
     ASSERT_TRUE(worker.post([&] {
         started.set_value();
         gate.wait();

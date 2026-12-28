@@ -24,6 +24,7 @@ std::vector<SeenAndMapped> seenWith(const Eigen::Isometry2d& shift)
         { { 3.5, -0.5 }, 2 }, { { 1.0, 2.5 }, 3 }, { { 3.0, 2.0 }, 4 }
     };
     std::vector<SeenAndMapped> things;
+    things.reserve(places.size());
     for (const auto& [place, base] : places)
     {
         things.push_back({ .seen = shift * place, .mapped = place, .base = base });

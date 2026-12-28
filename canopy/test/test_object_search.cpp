@@ -51,6 +51,21 @@ TEST(ObjectSearch, ComparesAndFindsTextWhateverItsCase)
     EXPECT_EQ(objectId(12), "O12");
 }
 
+TEST(ObjectSearch, KnowsTheOtherNamesTheDescriberGave)
+{
+    std::vector<MappedObject> objects{ object(1, "cabinet"), object(2, "ottoman") };
+    objects[0].other_names = { "sideboard", "rubbish bin" };
+    objects[1].caption     = "A low sideboard for the feet.";
+    const auto matches     = searchObjects(pointers(objects), "sideboard", {}, tableWithBins(), {});
+    ASSERT_EQ(matches.size(), 2U);
+    EXPECT_EQ(matches[0].object->id, 1);
+    EXPECT_DOUBLE_EQ(matches[0].score, 0.7);
+    EXPECT_DOUBLE_EQ(matches[1].score, 0.6);
+    EXPECT_THAT(
+        searchObjects(pointers(objects), "bookshelf", {}, tableWithBins(), {}),
+        ::testing::IsEmpty());
+}
+
 TEST(ObjectSearch, AQueryOfOnlyEverythingWordsNamesNothing)
 {
     const std::vector<std::string> words{ "all", "the", "objects" };

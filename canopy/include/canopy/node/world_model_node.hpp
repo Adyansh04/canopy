@@ -72,6 +72,7 @@
 #include <visualization_msgs/msg/marker_array.hpp>
 
 #include "canopy/describe/describe_scheduler.hpp"
+#include "canopy/describe/object_crops.hpp"
 #include "canopy/frames/keyframes.hpp"
 #include "canopy/frames/look.hpp"
 #include "canopy/frames/pace.hpp"
@@ -468,6 +469,8 @@ private:
     bool applyRestore();
     /// Types the rooms from their objects; marks the world dirty when a type changed.
     void typeRooms();
+    /// Parts open rooms by what stands in them (RoomModel::partByUse); whether any was.
+    bool partRooms();
     void publishState();
     /// Publishes ~/timing: percentiles of each timed path since the last publication.
     void publishTiming();
@@ -512,7 +515,7 @@ private:
      */
     void requestSave(const std::function<void(const std::string&)>& done);
     /// Keeps a JPEG crop the saver's thread encoded, if its object is still on the map.
-    void keepCrop(int id, std::vector<std::uint8_t> jpeg);
+    void keepCrop(int id, ObjectCrop crop);
     /// Keeps a JPEG view of a room the saver's thread encoded.
     void keepRoomView(const std::string& room_id, std::vector<std::uint8_t> jpeg);
     /// Published, drawn and answered for: not removed, and confirmed rather than one glimpse.
@@ -555,8 +558,8 @@ private:
     [[nodiscard]] canopy_msgs::msg::WorldObject
     toMessage(const WorldSnapshot& world, const MappedObject& object, double now_s) const;
     /// A place an object is expected at with a likelihood of @p share, as published.
-    [[nodiscard]] canopy_msgs::msg::ExpectedPlace
-    toMessage(const WorldSnapshot& world, const ExpectedPlace& place, double share) const;
+    [[nodiscard]] static canopy_msgs::msg::ExpectedPlace
+    toMessage(const WorldSnapshot& world, const ExpectedPlace& place, double share);
     /// Where a thing nobody has mapped may be, as published at @p now_s, likeliest first.
     [[nodiscard]] std::vector<canopy_msgs::msg::ExpectedPlace>
     toldMessages(const WorldSnapshot& world, const ToldThing& thing, double now_s) const;
@@ -566,8 +569,10 @@ private:
     /// Crops, from a still frame, confirmed objects that have none, a few at a time.
     void                 cropUnseen(const DepthView& view, const sensor_msgs::msg::Image& color);
     static constexpr int kCropsPerFrame = 2;  // Each one is a JPEG encode on the saver thread.
-    void                 storeCrop(
-                        const MappedObject& object, const sensor_msgs::msg::Image& color, const MaskInput& mask);
+    /// Keeps what @p mask shows of @p object from @p bearing, once encoded.
+    void storeCrop(
+        const MappedObject& object, const sensor_msgs::msg::Image& color, const MaskInput& mask,
+        double score, double bearing);
     /// Keeps the newest colour frame as a view of the room the robot stands in.
     void storeRoomView();
     /// A second look chosen on the fusion thread: where to stand, and which glimpses to face.
@@ -756,6 +761,7 @@ private:
     PlannerParams          planner_params_;
     TravelField            reach_;  // From the robot, for approach poses and second looks.
     RoomSegmentationParams segmentation_params_;
+    RoomUseParams          room_uses_;
     ApproachParams         approach_params_;
     RoomTypeTable          room_types_;
     MapFitParams           map_fit_params_;
@@ -832,7 +838,7 @@ private:
     double                      self_margin_m_   = 0.03;  // The single robot's, m.
     double                      claim_timeout_s_ = 120.0;
     std::unique_ptr<RoomClaims> claims_;  // Rooms the robots work in; with several robots only.
-    Crops                       crops_;
+    ObjectCrops                 crops_;
     double last_scan_fusion_ = -1e9;  // When scans alone last went to the objects, s.
     std::map<std::string, std::deque<std::vector<std::uint8_t>>> room_views_;  // JPEGs by room id.
     bool                                                         dirty_ = false;
@@ -941,8 +947,8 @@ private:
 
     // The pictures kept; null without a world_dir or with views.enabled off. The saver's thread
     // writes and reads their files.
-    std::unique_ptr<ViewStore> views_;
-    std::optional<ViewSearch>  view_search_;
+    std::unique_ptr<ViewStore>  views_;
+    std::unique_ptr<ViewSearch> view_search_;  // While one is under way.
     KeyframeRule view_rule_{ .min_turn_rad = 0.26, .min_move_m = 0.5, .period_s = 300.0 };
     bool         views_enabled_      = true;
     double       views_max_mb_       = 2000.0;
