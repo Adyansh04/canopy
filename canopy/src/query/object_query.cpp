@@ -91,13 +91,19 @@ std::vector<SearchMatch> runQuery(
             return {};  // Related to nothing known: nothing can stand to it.
         }
     }
+    // One struck off after looks is of interest only by its name, for the places it may be at.
+    const bool gone_too = query.include_stale && !namesNothing(query.text, params.everything_words);
+    const auto listed   = [&](const MappedObject& object) {
+        return world.shown(object) || (gone_too && world.confirmed(object) &&
+                                       object.removed_by.empty() && !object.expected.empty());
+    };
     const double                     near_squared = query.near_radius_m * query.near_radius_m;
     std::vector<const MappedObject*> candidates;
     candidates.reserve(world.objects.size());
     for (const auto& held : world.objects)
     {
         const MappedObject& object = *held;
-        if (!world.shown(object) || object.last_seen < query.seen_after_s ||
+        if (!listed(object) || object.last_seen < query.seen_after_s ||
             (!query.include_stale && object.state == ObjectState::kStale) ||
             object.existence.probability(query.now_s) < query.min_existence ||
             (query.near && (object.box_centre - *query.near).squaredNorm() > near_squared) ||
@@ -109,7 +115,18 @@ std::vector<SearchMatch> runQuery(
         }
         candidates.push_back(&object);
     }
-    return searchObjects(candidates, query.text, query.embedding, types, params);
+    std::vector<SearchMatch> matches =
+        searchObjects(candidates, query.text, query.embedding, types, params);
+    for (SearchMatch& match : matches)
+    {
+        // What is not where it was is a lesser answer than what is.
+        const ObjectState state = match.object->state;
+        match.score *= state == ObjectState::kActive ? 1.0 :
+                       state == ObjectState::kStale  ? 0.5 :
+                                                       0.25;
+    }
+    bestFirst(matches);
+    return matches;
 }
 
 }  // namespace canopy

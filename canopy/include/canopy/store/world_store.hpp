@@ -37,6 +37,7 @@ struct SavedWorld
     std::vector<RoomRecord>    rooms;
     std::vector<MappedObject>  objects;
     std::vector<ObjectEvent>   events;  ///< What happened to the objects; empty from old saves.
+    std::vector<ToldThing>     told;    ///< Where people said things are that are not on the map.
     std::vector<std::string>   words;  ///< What tasks had detectors look for; empty from old saves.
     std::vector<std::uint8_t>  quality;
     std::vector<std::uint8_t>  surface_quality;
@@ -143,6 +144,9 @@ using Crops = std::map<int, std::vector<std::uint8_t>>;
  * @return Empty on success, else what failed.
  */
 std::string saveCrops(const std::string& directory, const Crops& crops);
+
+/// Deletes the crop files of the objects in @p ids under @p directory.
+void forgetCrops(const std::string& directory, const std::vector<int>& ids);
 
 /// The crops saved under @p directory for the objects in @p ids; missing files are skipped.
 [[nodiscard]] Crops loadCrops(const std::string& directory, const std::vector<int>& ids);

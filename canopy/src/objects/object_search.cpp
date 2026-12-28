@@ -153,20 +153,21 @@ std::vector<SearchMatch> searchObjects(
         score               = std::max(
             score,
             std::clamp((cosine - params.embedding_floor) / params.embedding_span, 0.0, 1.0));
-        if (object.state == ObjectState::kStale)
-        {
-            score *= 0.5;
-        }
         if (score > 0.0)
         {
             matches.push_back({ .object = &object, .score = score });
         }
     }
+    bestFirst(matches);
+    return matches;
+}
+
+void bestFirst(std::vector<SearchMatch>& matches)
+{
     // Equal scores go by id, so one query is answered alike every time.
     std::ranges::sort(matches, [](const SearchMatch& a, const SearchMatch& b) {
         return a.score != b.score ? a.score > b.score : a.object->id < b.object->id;
     });
-    return matches;
 }
 
 const MappedObject* graspedObject(

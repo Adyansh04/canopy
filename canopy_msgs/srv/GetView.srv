@@ -1,0 +1,19 @@
+# A picture canopy has kept, for a person or a model to look at.
+
+# The view by its id; or, without one, the best kept look at an object, where the map has it.
+string view_id
+string object_id
+
+# With object_id: only a view from between these; zero leaves that end open.
+builtin_interfaces/Time since
+builtin_interfaces/Time until
+---
+bool success
+string message
+SavedView view
+
+# JPEG.
+sensor_msgs/CompressedImage image
+
+# Where the object shows in it; zero width when no object was asked for.
+sensor_msgs/RegionOfInterest roi

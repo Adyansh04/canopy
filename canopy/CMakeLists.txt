@@ -38,6 +38,9 @@ add_library(canopy_core
   src/map/wall_layers.cpp
   src/metrics/latency_histogram.cpp
   src/objects/existence_belief.cpp
+  src/objects/expected_place.cpp
+  src/objects/frame_alignment.cpp
+  src/objects/move_matching.cpp
   src/objects/object_cleanup.cpp
   src/objects/object_footprints.cpp
   src/objects/object_fusion.cpp
@@ -48,9 +51,11 @@ add_library(canopy_core
   src/objects/object_views.cpp
   src/query/object_query.cpp
   src/objects/object_search.cpp
+  src/objects/object_telling.cpp
   src/objects/ray_clearing.cpp
   src/observations/box_sampling.cpp
   src/observations/camera_lift.cpp
+  src/observations/colour_signature.cpp
   src/observations/observation_batch.cpp
   src/planning/approach_pose.cpp
   src/planning/candidates.cpp
@@ -74,6 +79,7 @@ add_library(canopy_core
   src/rooms/room_regions.cpp
   src/rooms/room_segmentation.cpp
   src/rooms/room_typing.cpp
+  src/store/view_store.cpp
   src/store/world_load.cpp
   src/store/scene_graph.cpp
   src/store/world_render.cpp
@@ -92,6 +98,7 @@ canopy_target_defaults(canopy_core)
 target_link_libraries(canopy_core PUBLIC
   Eigen3::Eigen
   opencv_core
+  opencv_imgcodecs
   opencv_imgproc
   yaml-cpp
 )
@@ -116,6 +123,7 @@ add_library(canopy_node
   src/node/sources/source_adapter.cpp
   src/node/structure.cpp
   src/node/viewpoints.cpp
+  src/node/views.cpp
   src/node/worker.cpp
   src/node/world_model_node.cpp
 )
@@ -248,9 +256,19 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_existence_belief test/test_existence_belief.cpp)
   target_link_libraries(test_existence_belief canopy_core)
+  ament_add_gmock(test_expected_place test/test_expected_place.cpp)
+  target_link_libraries(test_expected_place canopy_core)
+  ament_add_gmock(test_frame_alignment test/test_frame_alignment.cpp)
+  target_link_libraries(test_frame_alignment canopy_core)
+  ament_add_gmock(test_move_matching test/test_move_matching.cpp)
+  target_link_libraries(test_move_matching canopy_core)
 
   ament_add_gmock(test_object_moves test/test_object_moves.cpp)
   target_link_libraries(test_object_moves canopy_core)
+  ament_add_gmock(test_ride_along test/test_ride_along.cpp)
+  target_link_libraries(test_ride_along canopy_core)
+  ament_add_gmock(test_object_telling test/test_object_telling.cpp)
+  target_link_libraries(test_object_telling canopy_core)
 
   ament_add_gmock(test_ray_clearing test/test_ray_clearing.cpp)
   target_link_libraries(test_ray_clearing canopy_core)
@@ -266,6 +284,8 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_camera_lift test/test_camera_lift.cpp)
   target_link_libraries(test_camera_lift canopy_core)
+  ament_add_gmock(test_colour_signature test/test_colour_signature.cpp)
+  target_link_libraries(test_colour_signature canopy_core)
 
   ament_add_gmock(test_second_look test/test_second_look.cpp)
   target_link_libraries(test_second_look canopy_core)
@@ -289,6 +309,8 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_world_store test/test_world_store.cpp)
   target_link_libraries(test_world_store canopy_core)
+  ament_add_gmock(test_view_store test/test_view_store.cpp)
+  target_link_libraries(test_view_store canopy_core)
 
   ament_add_gmock(test_coverage_map test/test_coverage_map.cpp TIMEOUT 120)
   target_link_libraries(test_coverage_map canopy_core)
@@ -355,6 +377,7 @@ if(BUILD_TESTING)
   add_launch_test(test/test_look_now.launch.py TARGET test_look_now TIMEOUT 180)
   # Objects a robot reports it picked, put down or lost, with the test as the detector and the hand.
   add_launch_test(test/test_handling.launch.py TARGET test_handling TIMEOUT 180)
+  add_launch_test(test/test_saved_views.launch.py TARGET test_saved_views TIMEOUT 180)
 
   canopy_add_lint_tests()
 endif()

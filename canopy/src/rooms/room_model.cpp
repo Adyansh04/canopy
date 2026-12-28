@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <utility>
 
 #include "canopy/objects/object_map.hpp"
@@ -71,6 +72,27 @@ void RoomModel::resegment(
     rooms_    = std::move(rooms);
     labels_   = std::move(segmentation.labels);
     geometry_ = geometry;
+    // Rooms that touch along more than the widest doorway are one open space, and so are those
+    // each shares one with.
+    spaces_.resize(rooms_.size());
+    std::iota(spaces_.begin(), spaces_.end(), 1);
+    for (bool joined = true; joined;)
+    {
+        joined = false;
+        for (const Room& room : rooms_)
+        {
+            int& space = spaces_[static_cast<std::size_t>(room.region.label - 1)];
+            for (const RegionContact& contact : room.region.contacts)
+            {
+                const int other = spaces_[static_cast<std::size_t>(contact.to_label - 1)];
+                if (contact.width > params.max_doorway_width && other < space)
+                {
+                    space  = other;
+                    joined = true;
+                }
+            }
+        }
+    }
 }
 
 void RoomModel::resample(const GridGeometry& geometry)
@@ -222,6 +244,12 @@ int RoomModel::labelAt(double x, double y) const
         }
     }
     return 0;
+}
+
+int RoomModel::openSpaceAt(double x, double y) const
+{
+    const int label = labelAt(x, y);
+    return label > 0 ? spaces_[static_cast<std::size_t>(label - 1)] : 0;
 }
 
 const Room* RoomModel::byLabel(int label) const

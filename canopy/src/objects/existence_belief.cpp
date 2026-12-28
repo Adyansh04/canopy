@@ -26,6 +26,7 @@ ExistenceBelief::ExistenceBelief(SurvivalPrior prior, double created)
   , updated_(created)
   , last_detected_(created)
   , last_absent_(created - 1.0)
+  , first_absent_(last_absent_)
 {}
 
 void ExistenceBelief::observe(double stamp, bool detected, SensorReliability reliability)
@@ -47,9 +48,19 @@ void ExistenceBelief::observe(double stamp, bool detected, SensorReliability rel
     }
     else
     {
-        misses_since_detected_ += stamp > last_detected_ ? 1 : 0;
+        if (stamp > last_detected_)
+        {
+            first_absent_ = misses_since_detected_ == 0 ? stamp : std::min(first_absent_, stamp);
+            ++misses_since_detected_;
+        }
         last_absent_ = std::max(last_absent_, stamp);
     }
+}
+
+void ExistenceBelief::doubt(double most, double now)
+{
+    probability_ = std::min(probability(now), most);
+    updated_     = std::max(updated_, now);
 }
 
 double ExistenceBelief::probability(double now) const
@@ -60,9 +71,11 @@ double ExistenceBelief::probability(double now) const
 ExistenceBelief ExistenceBelief::restored(SurvivalPrior prior, State state)
 {
     ExistenceBelief belief(prior, state.updated);
-    belief.probability_           = std::clamp(state.probability, 0.0, 1.0);
-    belief.last_detected_         = state.last_detected;
-    belief.last_absent_           = state.last_absent;
+    belief.probability_   = std::clamp(state.probability, 0.0, 1.0);
+    belief.last_detected_ = state.last_detected;
+    belief.last_absent_   = state.last_absent;
+    belief.first_absent_ =
+        state.first_absent > state.last_detected ? state.first_absent : state.last_absent;
     belief.misses_since_detected_ = belief.missedSinceDetected() ? 1 : 0;
     return belief;
 }

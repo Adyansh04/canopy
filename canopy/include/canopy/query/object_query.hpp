@@ -46,14 +46,15 @@ struct ObjectQuery
     int                            relation_object = 0;  ///< The other object of the relation.
     double seen_after_s  = -std::numeric_limits<double>::infinity();  ///< Last seen since, s.
     double min_existence = 0.0;   ///< Least belief that it is still there, at now_s.
-    bool   include_stale = true;  ///< Stale objects too, at half their score.
+    bool   include_stale = true;  ///< Also what was looked for and not found, at a lower score.
     double now_s         = 0.0;   ///< When the question is asked, s.
 };
 
 /**
  * @brief Answers @p query over the objects a snapshot shows, best match first.
  * @details The cheap filters run first: room, time, belief, distance and relation. What passes
- * is scored as searchObjects() scores it.
+ * is scored as searchObjects() scores it, a stale object at half, and one struck off after looks at
+ * a quarter: the last only where the query names it and there are other places it may be at.
  *
  * @param world  The snapshot the answer comes from.
  * @param query  The question.

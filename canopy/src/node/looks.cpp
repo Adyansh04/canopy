@@ -7,6 +7,7 @@
 #include <format>
 #include <limits>
 #include <memory>
+#include <ranges>
 #include <string>
 #include <utility>
 
@@ -151,10 +152,17 @@ std::vector<std::string> WorldModelNode::wordsFor(const CameraFeed& camera) cons
     }
     for (const MappedObject& object : objects_.objects())
     {
-        if (object.placed)
+        if (object.guess() != nullptr)
         {
             add(object.words);
         }
+    }
+    // The newest first, as many as cost the detector little.
+    constexpr std::size_t kMostTold = 6;
+    for (const ToldThing& thing :
+         objects_.told() | std::views::reverse | std::views::take(kMostTold))
+    {
+        add(thing.words);
     }
     return words;
 }

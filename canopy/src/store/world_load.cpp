@@ -68,6 +68,47 @@ ObjectState stateOf(const std::string& name)
     return name == "removed" ? ObjectState::kRemoved : ObjectState::kActive;
 }
 
+/// An expected place as saved; nullopt for a reason this build does not know, from a newer one.
+std::optional<ExpectedPlace> placeFrom(const YAML::Node& node)
+{
+    const auto why = whyNamed(node["why"].as<std::string>(""));
+    if (!why)
+    {
+        return std::nullopt;
+    }
+    ExpectedPlace place;
+    place.why        = *why;
+    place.room       = node["room"].as<std::string>("");
+    place.box.centre = { node["centre"][0].as<double>(), node["centre"][1].as<double>() };
+    if (place.room.empty())
+    {
+        place.box.size = { node["size"][0].as<double>(), node["size"][1].as<double>() };
+        place.box.yaw  = node["yaw"].as<double>(0.0);
+        place.z_min    = node["z"][0].as<double>();
+        place.z_max    = node["z"][1].as<double>();
+        place.support  = node["support"].as<int>(0);
+    }
+    place.since      = node["since"].as<double>(0.0);
+    place.times      = node["times"].as<int>(1);
+    place.last_empty = node["last_empty"].as<double>(place.last_empty);
+    place.detail     = node["detail"].as<std::string>("");
+    return place;
+}
+
+/// The place of an object that worlds from before expected places mark as `placed`: where a hand
+/// put it down, unseen since, is where its box was saved.
+ExpectedPlace putDownAt(const YAML::Node& object, double since)
+{
+    ExpectedPlace place;
+    place.why   = ExpectedPlace::Why::kPutDown;
+    place.box   = { { object["centre"][0].as<double>(), object["centre"][1].as<double>() },
+                    { object["size"][0].as<double>(), object["size"][1].as<double>() },
+                    object["yaw"].as<double>(0.0) };
+    place.z_max = object["size"][2].as<double>();
+    place.since = since;
+    return place;
+}
+
 template <typename T>
 bool get(std::istream& in, T& value)
 {
@@ -187,7 +228,8 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
                     { .probability   = belief["probability"].as<double>(1.0),
                       .updated       = belief["updated"].as<double>(object.last_seen),
                       .last_detected = belief["last_detected"].as<double>(object.last_seen),
-                      .last_absent   = belief["last_absent"].as<double>(object.last_seen - 1.0) });
+                      .last_absent   = belief["last_absent"].as<double>(object.last_seen - 1.0),
+                      .first_absent  = belief["first_absent"].as<double>(-1.0) });
             }
             else
             {
@@ -208,8 +250,27 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
             object.operator_label  = node["operator_label"].as<std::string>("");
             object.operator_named  = node["operator_named"].as<bool>(false);
             object.removed_by      = node["removed_by"].as<std::string>("");
-            object.placed          = node["placed"].as<bool>(false);
             object.words           = node["words"].as<std::string>("");
+            if (const YAML::Node shares = node["colour"];
+                shares && shares.size() == std::tuple_size_v<ColourSignature>)
+            {
+                ColourSignature colour{};
+                std::ranges::transform(shares, colour.begin(), [](const YAML::Node& share) {
+                    return share.as<float>(0.0F);
+                });
+                object.colour = colour;
+            }
+            for (const YAML::Node& place : node["expected"])
+            {
+                if (auto read = placeFrom(place))
+                {
+                    object.expected.push_back(std::move(*read));
+                }
+            }
+            if (node["placed"].as<bool>(false))
+            {
+                object.expected.push_back(putDownAt(node, object.last_seen));
+            }
             // Restored, the newest counted sighting is the last seen.
             if (object.observations > 0)
             {
@@ -228,6 +289,18 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
             }
             slot_of[object.id] = world.objects.size();
             world.objects.push_back(std::move(object));
+        }
+        for (const YAML::Node& node : yaml["told"])
+        {
+            ToldThing thing{ .words = node["words"].as<std::string>(""), .places = {} };
+            for (const YAML::Node& place : node["places"])
+            {
+                if (auto read = placeFrom(place))
+                {
+                    thing.places.push_back(std::move(*read));
+                }
+            }
+            world.told.push_back(std::move(thing));
         }
         for (const YAML::Node& node : yaml["events"])
         {
@@ -316,6 +389,24 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
         object.voxels          = std::move(keys);
         object.embedding       = std::move(embedding);
         object.embedding_count = embedded;
+    }
+    // The views after them; none in worlds from before they were kept.
+    for (std::int32_t id = 0; get(objects, id);)
+    {
+        std::uint32_t dimensions = 0;
+        if (!get(objects, dimensions) || !fits(objects, std::uint64_t{ dimensions } * sizeof(float)))
+        {
+            error = "objects.bin is truncated";
+            return std::nullopt;
+        }
+        Embedding view(dimensions);
+        objects.read(
+            reinterpret_cast<char*>(view.data()),
+            static_cast<std::streamsize>(dimensions * sizeof(float)));
+        if (const auto slot = slot_of.find(id); slot != slot_of.end())
+        {
+            world.objects[slot->second].views.push_back(std::move(view));
+        }
     }
     // One named in world.yaml with nothing in objects.bin is nowhere, and never missed.
     std::erase_if(world.objects, [](const MappedObject& object) { return object.voxels.empty(); });

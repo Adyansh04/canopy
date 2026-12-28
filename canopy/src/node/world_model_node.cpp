@@ -147,6 +147,7 @@ WorldModelNode::on_configure(const rclcpp_lifecycle::State& /*previous*/)
         createSources();
         createStrategies();
         createCameraFeeds();
+        createViews();
         advertise();
     }
     catch (const std::exception& exception)
@@ -377,7 +378,32 @@ void WorldModelNode::advertise()
             const canopy_msgs::srv::LookNow::Request::SharedPtr& request) {
             guard("look_now", [&] { onLookNow(header, request); });
         });
-    set_pace_srv_ = create_service<canopy_msgs::srv::SetPace>(
+    // Answered later: the pictures are looked through one at a time.
+    search_views_srv_ = create_service<canopy_msgs::srv::SearchViews>(
+        "~/search_views",
+        [this](
+            const std::shared_ptr<rmw_request_id_t>&                 header,
+            const canopy_msgs::srv::SearchViews::Request::SharedPtr& request) {
+            guard("search_views", [&] { onSearchViews(header, request); });
+        });
+    get_view_srv_ = create_service<canopy_msgs::srv::GetView>(
+        "~/get_view",
+        [this](
+            const canopy_msgs::srv::GetView::Request::SharedPtr&  request,
+            const canopy_msgs::srv::GetView::Response::SharedPtr& response) {
+            answer("get_view", *response, [&] { onGetView(request, response); });
+        },
+        rclcpp::ServicesQoS(),
+        query_group_);
+    forget_views_srv_ = create_service<canopy_msgs::srv::ForgetViews>(
+        "~/forget_views",
+        [this](
+            const canopy_msgs::srv::ForgetViews::Request::SharedPtr&  request,
+            const canopy_msgs::srv::ForgetViews::Response::SharedPtr& response) {
+            serve("forget_views", *response, [&] { onForgetViews(request, response); });
+        });
+    segment_client_ = create_client<canopy_msgs::srv::Segment>(views_segmenter_);
+    set_pace_srv_   = create_service<canopy_msgs::srv::SetPace>(
         "~/set_pace",
         [this](
             const canopy_msgs::srv::SetPace::Request::SharedPtr&  request,
@@ -390,6 +416,13 @@ void WorldModelNode::advertise()
             const canopy_msgs::srv::ReportHandling::Request::SharedPtr&  request,
             const canopy_msgs::srv::ReportHandling::Response::SharedPtr& response) {
             serve("report_handling", *response, [&] { onReportHandling(request, response); });
+        });
+    tell_place_srv_ = create_service<canopy_msgs::srv::TellPlace>(
+        "~/tell_place",
+        [this](
+            const canopy_msgs::srv::TellPlace::Request::SharedPtr&  request,
+            const canopy_msgs::srv::TellPlace::Response::SharedPtr& response) {
+            serve("tell_place", *response, [&] { onTellPlace(request, response); });
         });
     // Answered later: the world is written on the saver's thread.
     save_srv_ = create_service<TriggerSrv>(
@@ -431,6 +464,7 @@ void WorldModelNode::startTimers()
                 integratePending();
                 drainSources();
                 stepLooks();
+                stepViewSearch();
             });
         });
     publish_timer_  = create_wall_timer(std::chrono::duration<double>(publish_period_s_), [this] {
@@ -532,6 +566,12 @@ void WorldModelNode::release()
     look_now_srv_.reset();
     set_pace_srv_.reset();
     report_handling_srv_.reset();
+    tell_place_srv_.reset();
+    search_views_srv_.reset();
+    get_view_srv_.reset();
+    forget_views_srv_.reset();
+    segment_client_.reset();
+    view_search_.reset();
     save_srv_.reset();
     reload_srv_.reset();
     clean_up_srv_.reset();

@@ -160,7 +160,9 @@ void WorldModelNode::publishMarkers(const std::vector<CoverageTally>& tallies)
         cube.scale.x = box.size.x();
         cube.scale.y = box.size.y();
         cube.scale.z = std::max(0.02, object.height());
-        paint(cube, rgb, object.state == ObjectState::kStale ? 0.25F : 0.6F);
+        // Faint where no camera shows it: looked at and not found, or taken to be there unseen.
+        const bool unseen = object.state == ObjectState::kStale || object.guess() != nullptr;
+        paint(cube, rgb, unseen ? 0.25F : 0.6F);
         markers.markers.push_back(cube);
 
         auto label = base("object_names", visualization_msgs::msg::Marker::TEXT_VIEW_FACING);
@@ -175,6 +177,10 @@ void WorldModelNode::publishMarkers(const std::vector<CoverageTally>& tallies)
         if (!object.held_by.empty())
         {
             label.text += ", held";
+        }
+        if (object.guess() != nullptr)
+        {
+            label.text += "?";
         }
         markers.markers.push_back(label);
     };

@@ -137,6 +137,16 @@ void WorldModelNode::onFindObjects(
         response->scores.push_back(static_cast<float>(matches[i].score));
     }
     response->found = !matches.empty() && matches.front().score >= search_.found_score;
+    for (const ToldThing& thing : *snapshot->told)
+    {
+        if (!request->query.empty() && (containsWord(request->query, thing.words) ||
+                                        containsWord(thing.words, request->query)))
+        {
+            std::ranges::move(
+                toldMessages(*snapshot, thing, query->now_s),
+                std::back_inserter(response->told));
+        }
+    }
 
     // What share of the searched rooms the camera has seen: a "no" is only as good as this.
     // What was seen longer ago than coverage.max_age_s may have changed: it counts as unsearched.

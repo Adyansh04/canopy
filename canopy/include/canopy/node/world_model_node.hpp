@@ -26,13 +26,18 @@
 #include <canopy_msgs/msg/room_array.hpp>
 #include <canopy_msgs/msg/world_object_array.hpp>
 #include <canopy_msgs/srv/find_objects.hpp>
+#include <canopy_msgs/srv/forget_views.hpp>
 #include <canopy_msgs/srv/get_approach_pose.hpp>
+#include <canopy_msgs/srv/get_view.hpp>
 #include <canopy_msgs/srv/look_now.hpp>
 #include <canopy_msgs/srv/next_viewpoint.hpp>
 #include <canopy_msgs/srv/object_history.hpp>
 #include <canopy_msgs/srv/report_handling.hpp>
 #include <canopy_msgs/srv/report_viewpoint.hpp>
+#include <canopy_msgs/srv/search_views.hpp>
+#include <canopy_msgs/srv/segment.hpp>
 #include <canopy_msgs/srv/set_pace.hpp>
+#include <canopy_msgs/srv/tell_place.hpp>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -84,6 +89,7 @@
 #include "canopy/rooms/room_model.hpp"
 #include "canopy/rooms/room_segmentation.hpp"
 #include "canopy/rooms/room_typing.hpp"
+#include "canopy/store/view_store.hpp"
 #include "canopy/store/world_render.hpp"
 #include "canopy/store/world_store.hpp"
 #include "canopy/strategies/exploration_strategy.hpp"
@@ -237,6 +243,7 @@ private:
         KeyframeChooser      given;  // Which of its frames become keyframes.
         // Which answers of a detector that reads the camera itself are used at the routine pace.
         KeyframeChooser streamed;
+        KeyframeChooser saved;  // Which of its frames are kept as pictures.
         double          fused_s = -std::numeric_limits<double>::infinity();  // The last answer's.
         // The next still frame is a keyframe whatever the rules say: a second look's first.
         bool force_keyframe = false;
@@ -310,6 +317,26 @@ private:
     void onReportHandling(
         const canopy_msgs::srv::ReportHandling::Request::SharedPtr&  request,
         const canopy_msgs::srv::ReportHandling::Response::SharedPtr& response);
+    /// Takes a person's word for where something is.
+    void onTellPlace(
+        const canopy_msgs::srv::TellPlace::Request::SharedPtr&  request,
+        const canopy_msgs::srv::TellPlace::Response::SharedPtr& response);
+    /// The place a word names, @p height high, m, for an object of that height; nullopt with
+    /// @p problem set when it names none.
+    [[nodiscard]] std::optional<ExpectedPlace> toldPlace(
+        const WorldSnapshot& world, const canopy_msgs::srv::TellPlace::Request& request,
+        const Eigen::Vector2d& size, double height, std::string& problem) const;
+    /// Looks through the saved views for something; answered once all are looked through.
+    void onSearchViews(
+        const std::shared_ptr<rmw_request_id_t>&                 header,
+        const canopy_msgs::srv::SearchViews::Request::SharedPtr& request);
+    void onGetView(
+        const canopy_msgs::srv::GetView::Request::SharedPtr&  request,
+        const canopy_msgs::srv::GetView::Response::SharedPtr& response) const;
+    /// Deletes saved views and crops for good.
+    void onForgetViews(
+        const canopy_msgs::srv::ForgetViews::Request::SharedPtr&  request,
+        const canopy_msgs::srv::ForgetViews::Response::SharedPtr& response);
     /// The object a pick names: by its id, else the best match of its words within reach of the
     /// hand at @p at; 0 for none.
     [[nodiscard]] int pickedObject(
@@ -516,6 +543,12 @@ private:
         std::string& problem) const;
     [[nodiscard]] canopy_msgs::msg::WorldObject
     toMessage(const WorldSnapshot& world, const MappedObject& object, double now_s) const;
+    /// A place an object is expected at with a likelihood of @p share, as published.
+    [[nodiscard]] canopy_msgs::msg::ExpectedPlace
+    toMessage(const WorldSnapshot& world, const ExpectedPlace& place, double share) const;
+    /// Where a thing nobody has mapped may be, as published at @p now_s, likeliest first.
+    [[nodiscard]] std::vector<canopy_msgs::msg::ExpectedPlace>
+    toldMessages(const WorldSnapshot& world, const ToldThing& thing, double now_s) const;
     [[nodiscard]] std::optional<DepthImage> depthView(const sensor_msgs::msg::Image& image);
     void                                    updateCameraModel(
                                            CameraFeed& camera, const std::string& frame, const builtin_interfaces::msg::Time& stamp);
@@ -563,6 +596,8 @@ private:
         std::uint64_t                         journal_seq = 0;
         std::chrono::steady_clock::time_point started;
         std::size_t                           asker = 0;  // Index into robots_ of who asked.
+        std::string                           target;     // What a search looked for.
+        std::optional<VainSearch>             in_vain;
     };
     /// On the planner's thread: the planner's calls for one request.
     [[nodiscard]] PlanOutcome runPlan(PlanJob job);
@@ -577,6 +612,58 @@ private:
     void applyJournal(const CoverageJournal& journal, std::uint64_t seq);
     /// Queues a call on the planner, which only the planner's thread touches once configured.
     void onPlanner(std::function<void()> work);
+    /// A thing the saved views show, while they are being looked through.
+    struct ViewFind
+    {
+        Eigen::AlignedBox3d box;           // Map frame, m.
+        float               score = 0.0F;  // In the view that shows it best.
+        int                 views = 0;     // That show it.
+        std::size_t         view  = 0;     // The one that shows it best: index into the search's.
+        cv::Rect            area;          // Its pixels there.
+    };
+    /// A look through the saved views, one at a time, answered when it is through.
+    struct ViewSearch
+    {
+        std::shared_ptr<rmw_request_id_t>                 header;
+        canopy_msgs::srv::SearchViews::Request::SharedPtr request;
+        std::vector<SavedView>                            views;  // To look through, in order.
+        std::size_t                 next     = 0;    // Of them, the one being looked at.
+        std::size_t                 searched = 0;    // Those the segmenter has answered for.
+        std::size_t                 kept     = 0;    // All the question is about.
+        double                      asked_s  = 0.0;  // When the one being looked at was begun, s.
+        std::optional<std::int64_t> pending;         // The segmenter's request under way.
+        std::string                 failure;         // The last one's, when it failed.
+        std::vector<ViewFind>       finds;
+    };
+    /// Opens the store of pictures beside the world, at configure.
+    void createViews();
+    /// Takes in the pictures an earlier session kept, their stamps moved by @p shift_s.
+    void openViews(double shift_s);
+    /// Keeps a still frame as a picture when it shows what none kept lately does.
+    void keepView(
+        CameraFeed& camera, const DepthView& seen,
+        const sensor_msgs::msg::Image::ConstSharedPtr& color);
+    /// The ids of the rooms a view shows a good part of.
+    [[nodiscard]] std::vector<std::string>
+    roomsShown(const DepthImage& depth, const Intrinsics& k, const Eigen::Isometry3d& pose) const;
+    /// Reads the search's next view, or ends the search.
+    void lookThroughNextView();
+    /// Asks the segmenter about view @p number, as read.
+    void segmentView(std::size_t number, const cv::Mat& picture, const cv::Mat& depth);
+    /// Takes the segmenter's masks of view @p number into the search's finds.
+    void takeViewMasks(
+        std::size_t number, const cv::Mat& depth, const canopy_msgs::srv::Segment::Response& answer);
+    /// Adds a find, or strengthens the one at its place.
+    void noteViewFind(const ViewFind& find);
+    void finishViewSearch();
+    /// Gives up on a view the segmenter does not answer for.
+    void stepViewSearch();
+    /// The object the map has at @p point, map frame, other than a table or shelf; nullptr for
+    /// none.
+    [[nodiscard]] const MappedObject* objectAt(const Eigen::Vector3d& point) const;
+    /// Whether the depth of @p view reaches a box of the map, nothing standing before it.
+    [[nodiscard]] bool
+    reaches(const SavedView& view, const Footprint& box, double z_min, double z_max) const;
     /// Queues work for the fusion thread, from another thread.
     void postCompletion(std::function<void()> work);
     /// Runs what other threads queued for the fusion thread.
@@ -738,12 +825,13 @@ private:
     // Frames since the last viewpoint, by what became of them.
     struct FrameTally
     {
-        int used     = 0;
-        int moving   = 0;
-        int no_depth = 0;
-        int no_pose  = 0;
-        int dropped  = 0;  // Pushed out of a full queue before its turn came.
-        int idle     = 0;  // Not needed at the routine pace.
+        int used      = 0;
+        int moving    = 0;
+        int no_depth  = 0;
+        int no_pose   = 0;
+        int dropped   = 0;  // Pushed out of a full queue before its turn came.
+        int idle      = 0;  // Not needed at the routine pace.
+        int realigned = 0;  // Taken with a pose that was off, and put right.
     };
     FrameTally depth_tally_;
     FrameTally mask_tally_;
@@ -803,6 +891,11 @@ private:
     rclcpp::Service<canopy_msgs::srv::LookNow>::SharedPtr         look_now_srv_;
     rclcpp::Service<canopy_msgs::srv::SetPace>::SharedPtr         set_pace_srv_;
     rclcpp::Service<canopy_msgs::srv::ReportHandling>::SharedPtr  report_handling_srv_;
+    rclcpp::Service<canopy_msgs::srv::TellPlace>::SharedPtr       tell_place_srv_;
+    rclcpp::Service<canopy_msgs::srv::SearchViews>::SharedPtr     search_views_srv_;
+    rclcpp::Service<canopy_msgs::srv::GetView>::SharedPtr         get_view_srv_;
+    rclcpp::Service<canopy_msgs::srv::ForgetViews>::SharedPtr     forget_views_srv_;
+    rclcpp::Client<canopy_msgs::srv::Segment>::SharedPtr          segment_client_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            save_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            reload_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            clean_up_srv_;
@@ -822,6 +915,16 @@ private:
     rclcpp::TimerBase::SharedPtr timing_timer_;
     rclcpp::TimerBase::SharedPtr autostart_timer_;  // Fires once, when autostart is true.
 
+    // The pictures kept; null without a world_dir or with views.enabled off. The saver's thread
+    // writes and reads their files.
+    std::unique_ptr<ViewStore> views_;
+    std::optional<ViewSearch>  view_search_;
+    KeyframeRule view_rule_{ .min_turn_rad = 0.26, .min_move_m = 0.5, .period_s = 300.0 };
+    bool         views_enabled_      = true;
+    double       views_max_mb_       = 2000.0;
+    int          views_max_searched_ = 80;
+    double       views_timeout_s_    = 20.0;
+    std::string  views_segmenter_    = "/segmenter/segment";
     // The planner's and the saver's threads, from configure to cleanup, and what they hand back.
     std::unique_ptr<detail::Worker>   planner_worker_;
     std::unique_ptr<detail::Worker>   saver_worker_;       // World files and JPEG encoding.

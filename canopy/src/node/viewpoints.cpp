@@ -210,6 +210,7 @@ WorldModelNode::PlanOutcome WorldModelNode::runPlan(PlanJob job)
                              .room_types  = &room_types_,
                              .search      = &search_,
                              .approach    = &approach_params_,
+                             .expectation = &objects_.params().expectation,
                              .robot_id    = robots_[job.asker].id,
                              .claims      = claims_.get() };
     if (job.second_look)
@@ -225,7 +226,9 @@ WorldModelNode::PlanOutcome WorldModelNode::runPlan(PlanJob job)
                           .journal     = {},
                           .journal_seq = 0,
                           .started     = job.started,
-                          .asker       = job.asker };
+                          .asker       = job.asker,
+                          .target      = job.target,
+                          .in_vain     = std::move(planned.in_vain) };
     if (coverage && !planned.used_second_look)
     {
         std::tie(outcome.journal, outcome.journal_seq) = keepJournal(*coverage);
@@ -291,6 +294,22 @@ void WorldModelNode::finishPlan(const std::shared_ptr<rmw_request_id_t>& header,
             RCLCPP_INFO(get_logger(), "%s done: %s", outcome.pass.c_str(), plan.reason.c_str());
             robots_[outcome.asker].pace.finished();
             explored_ = true;
+            if (plan.viewpoint.target != 0)
+            {
+                objects_.forgetTold(outcome.target);
+            }
+            if (const auto& vain = outcome.in_vain)
+            {
+                for (const std::string& room : vain->rooms)
+                {
+                    objects_.foundNoneIn(
+                        room,
+                        vain->objects,
+                        vain->target,
+                        vain->since_s,
+                        now().seconds());
+                }
+            }
             markChanged();
             heading_to_.reset();
             reply();
@@ -352,7 +371,7 @@ void WorldModelNode::finishPlan(const std::shared_ptr<rmw_request_id_t>& header,
         "%s viewpoint %u (%s) in %s at (%.2f, %.2f), %zu headings, gain %.0f, cost %.1f s, "
         "planned in %.0f ms, "
         "%.1f m2 mapped; since the last: %d keyframes, %d still frames turning; mask frames %d "
-        "used, %d moving, %d without "
+        "used, %d with their pose put right, %d moving, %d without "
         "depth, %d without pose, %d dropped; work ms mean/max (count): depth %.1f/%.1f (%d), "
         "masks %.1f/%.1f (%d), cloud %.1f/%.1f (%d), state %.1f/%.1f (%d)",
         outcome.pass.c_str(),
@@ -369,6 +388,7 @@ void WorldModelNode::finishPlan(const std::shared_ptr<rmw_request_id_t>& header,
         keyframes_taken_,
         views_moving_,
         mask_tally_.used,
+        mask_tally_.realigned,
         mask_tally_.moving,
         mask_tally_.no_depth,
         mask_tally_.no_pose,

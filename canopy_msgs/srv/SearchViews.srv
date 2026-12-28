@@ -1,0 +1,32 @@
+# Looks for something in the pictures canopy has kept: a thing no detector was asked for when they were
+# taken, such as "fire extinguisher". The newest view of each outlook is looked through, one at a time,
+# so the live detector keeps its share of the machine. One search runs at a time.
+
+string query
+
+# Only pictures that show this room, by its id or name; empty for all.
+string room
+
+# Only pictures taken between these; zero leaves that end open.
+builtin_interfaces/Time since
+builtin_interfaces/Time until
+
+# At most this many pictures; 0 for canopy's own limit (views.max_searched).
+uint32 max_views
+
+# Keep what is found as places to look at, unconfirmed: the detector is asked for the words from then
+# on, and a search for them starts there.
+bool keep true
+---
+# False when there was no search: no segmenter, no such room, or another search under way.
+bool success
+
+# What was found, or in how much it was not.
+string message
+
+# One per place, the surest first.
+ViewFind[] finds
+
+# How many pictures were looked through, of how many the question is about.
+uint32 views_searched
+uint32 views_kept

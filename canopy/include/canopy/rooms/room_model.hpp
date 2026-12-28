@@ -101,6 +101,10 @@ public:
     /// The room label of the cell at (@p x, @p y), or of the nearest room within 1.5 m; 0 for none.
     [[nodiscard]] int labelAt(double x, double y) const;
 
+    /// A number the rooms of one open space share, those with no door between them, at (@p x, @p y)
+    /// as labelAt() places it; 0 outside every room.
+    [[nodiscard]] int openSpaceAt(double x, double y) const;
+
     /// The room with region label @p label, or nullptr.
     [[nodiscard]] const Room* byLabel(int label) const;
 
@@ -123,7 +127,8 @@ public:
     [[nodiscard]] std::uint64_t version() const { return version_; }
 
 private:
-    std::vector<Room> rooms_;  // rooms_[i] has region label i + 1.
+    std::vector<Room> rooms_;   // rooms_[i] has region label i + 1.
+    std::vector<int>  spaces_;  // The lowest region label of each room's open space.
     cv::Mat           labels_;
     GridGeometry      geometry_;
     int               next_room_ = 1;

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <numbers>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <tuple>
@@ -19,6 +20,7 @@
 namespace canopy
 {
 
+using detail::bgrArea;
 using detail::seconds;
 
 namespace
@@ -27,30 +29,17 @@ namespace
 /// A detection with this share of its mask under the robot's own is a part of the robot.
 constexpr double kOwnPart = 0.8;
 
-/// @p area of an rgb8 or bgr8 image as BGR, or empty for any other encoding.
-cv::Mat bgrArea(const sensor_msgs::msg::Image& image, cv::Rect area)
+/// An rgb8 or bgr8 image's pixels where they are, or none for any other encoding.
+ColourImage colourImage(const sensor_msgs::msg::Image& image)
 {
-    area &= cv::Rect(0, 0, static_cast<int>(image.width), static_cast<int>(image.height));
-    if ((image.encoding != "rgb8" && image.encoding != "bgr8") || area.empty() ||
-        image.data.size() < static_cast<std::size_t>(image.step) * image.height)
-    {
-        return {};
-    }
-    // Copied row by row: the message is const, and the area is all that is kept.
-    cv::Mat out(area.height, area.width, CV_8UC3);
-    for (int row = 0; row < area.height; ++row)
-    {
-        std::memcpy(
-            out.ptr<std::uint8_t>(row),
-            image.data.data() + (static_cast<std::size_t>(area.y + row) * image.step) +
-                (static_cast<std::size_t>(area.x) * 3U),
-            static_cast<std::size_t>(area.width) * 3U);
-    }
-    if (image.encoding == "rgb8")
-    {
-        cv::cvtColor(out, out, cv::COLOR_RGB2BGR);
-    }
-    return out;
+    const bool coloured = (image.encoding == "rgb8" || image.encoding == "bgr8") &&
+                          image.data.size() >= static_cast<std::size_t>(image.step) * image.height;
+    return coloured ? ColourImage{ .data       = image.data.data(),
+                                   .width      = static_cast<int>(image.width),
+                                   .height     = static_cast<int>(image.height),
+                                   .step       = image.step,
+                                   .blue_first = image.encoding == "bgr8" } :
+                      ColourImage{};
 }
 
 }  // namespace
@@ -292,17 +281,28 @@ void WorldModelNode::integrateMasks(
         batch_.add(*observation);
         lifted_from.push_back(slot);
     }
-    const DepthView seen{ .source           = camera.source,
-                          .stamp            = stamp,
-                          .depth            = *view,
-                          .intrinsics       = k,
-                          .map_from_camera  = *pose,
-                          .motion           = motion,
-                          .credits_coverage = false };
+    DepthView seen{ .source           = camera.source,
+                    .stamp            = stamp,
+                    .depth            = *view,
+                    .intrinsics       = k,
+                    .map_from_camera  = *pose,
+                    .motion           = motion,
+                    .credits_coverage = false };
     batch_.add(SourceView{ seen });
     const FusionOutcome fused = objects_.integrate(batch_, stamp);
-    dirty_                    = true;
-    camera.fused_s            = stamp;
+    if (!fused.shift.isApprox(Eigen::Isometry3d::Identity()))
+    {
+        seen.map_from_camera = fused.shift * *pose;
+        ++mask_tally_.realigned;
+        RCLCPP_DEBUG(
+            get_logger(),
+            "%s was %.2f m and %.1f deg beside where the things it saw are mapped",
+            camera.name.c_str(),
+            (seen.map_from_camera.translation() - pose->translation()).norm(),
+            Eigen::AngleAxisd(fused.shift.linear()).angle() * 180.0 / std::numbers::pi);
+    }
+    dirty_         = true;
+    camera.fused_s = stamp;
     publishEvents(fused.events);
     if (motion == FrameMotion::kStill)
     {
@@ -320,7 +320,12 @@ void WorldModelNode::integrateMasks(
             if (const MappedObject* object =
                     std::as_const(objects_).find(fused.outcomes[index].object))
             {
-                storeCrop(*object, *color, inputs[lifted_from[index]]);
+                const MaskInput& mask = inputs[lifted_from[index]];
+                if (const auto colours = colourSignature(colourImage(*color), mask))
+                {
+                    objects_.setColour(object->id, *colours);
+                }
+                storeCrop(*object, *color, mask);
             }
         }
     }
@@ -331,6 +336,10 @@ void WorldModelNode::integrateMasks(
         cropUnseen(seen, *color);
     }
     coverage_.setSurfaces(objects_.surfaces());
+    if (motion == FrameMotion::kStill)
+    {
+        keepView(camera, seen, color);
+    }
 }
 
 void WorldModelNode::cropUnseen(const DepthView& view, const sensor_msgs::msg::Image& color)
@@ -420,9 +429,7 @@ void WorldModelNode::storeRoomView()
     {
         return;
     }
-    cv::Mat view = bgrArea(
-        *color,
-        cv::Rect(0, 0, static_cast<int>(color->width), static_cast<int>(color->height)));
+    cv::Mat view = detail::bgrImage(*color);
     if (view.empty())
     {
         return;

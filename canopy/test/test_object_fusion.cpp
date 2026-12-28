@@ -8,8 +8,10 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <numbers>
 #include <tuple>
+#include <vector>
 
 #include "canopy/objects/object_map.hpp"
 #include "canopy/observations/box_sampling.hpp"
@@ -555,6 +557,54 @@ TEST(BoxSampling, RefusesABoxItCannotSample)
     EXPECT_FALSE(usableBox(box(0.0F)));
     EXPECT_FALSE(usableBox(box(100.0F)));  // A detector's fault, not furniture.
     EXPECT_FALSE(usableBox(box(std::numeric_limits<float>::quiet_NaN())));
+}
+
+/// A table with a mug and a bowl on it, a crate and a bin on the floor beside it.
+std::vector<Box> furnishedCorner()
+{
+    return { kTable,
+             kMug,
+             { "bowl", { 2.9, 1.2, 0.75 }, { 3.05, 1.35, 0.83 } },
+             { "crate", { 1.2, 1.2, 0.0 }, { 1.6, 1.6, 0.4 } },
+             { "bin", { 3.6, 1.3, 0.0 }, { 3.9, 1.6, 0.4 } } };
+}
+
+TEST(ObjectFusion, APoseThatIsOffMovesNothing)
+{
+    Camera camera;
+    camera.pitch                 = 0.45;
+    const auto             pose  = camera.pose(2.5, -1.2, std::numbers::pi / 2.0);
+    const std::vector<Box> scene = furnishedCorner();
+    ObjectMap              map;
+    for (const double stamp : { 1.0, 2.0, 3.0 })
+    {
+        fuse(map, render(camera, pose, scene, scene, stamp));
+    }
+    ASSERT_EQ(countActive(map), 5);
+    std::map<int, Eigen::Vector2d> before;
+    for (const MappedObject& object : map.objects())
+    {
+        before[object.id] = object.box_centre;
+    }
+    // The localiser now has the robot 0.3 m to the side and 4 degrees round.
+    const Eigen::Isometry3d drift =
+        Eigen::Translation3d(0.3, 0.05, 0.0) * Eigen::Translation3d(2.5, -1.2, 0.0) *
+        Eigen::AngleAxisd(0.07, Eigen::Vector3d::UnitZ()) * Eigen::Translation3d(-2.5, 1.2, 0.0);
+    for (const double stamp : { 10.0, 11.1, 12.2, 13.3 })
+    {
+        Frame frame                 = render(camera, pose, scene, scene, stamp);
+        frame.input.map_from_camera = drift * pose;
+        const FusionOutcome   fused = fuse(map, frame);
+        const Eigen::Vector3d middle(2.5, 1.3, 0.5);
+        EXPECT_LT((fused.shift * drift * middle - middle).norm(), 0.06);
+        EXPECT_THAT(fused.events, ::testing::IsEmpty());
+    }
+    EXPECT_EQ(countActive(map), 5);
+    for (const MappedObject& object : map.objects())
+    {
+        ASSERT_TRUE(before.contains(object.id));
+        EXPECT_LT((object.box_centre - before[object.id]).norm(), 0.08) << object.label();
+    }
 }
 
 }  // namespace

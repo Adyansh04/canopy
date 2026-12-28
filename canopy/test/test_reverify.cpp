@@ -44,6 +44,7 @@ struct Patrol
     RoomTypeTable                        types;
     SearchParams                         search;
     ApproachParams                       approach;
+    ExpectationParams                    expectation;
     std::unique_ptr<ExplorationStrategy> strategy;
     Pose2D                               robot{ 2.5, 3.0, 0.0 };
     double                               now_s = 3.0 * kDay;
@@ -74,7 +75,8 @@ struct Patrol
                                  .now_s       = now_s,
                                  .room_types  = &types,
                                  .search      = &search,
-                                 .approach    = &approach };
+                                 .approach    = &approach,
+                                 .expectation = &expectation };
         return strategy->next(context);
     }
 

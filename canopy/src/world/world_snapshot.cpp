@@ -68,6 +68,7 @@ std::shared_ptr<const WorldSnapshot> SnapshotBuilder::build(const WorldLayers& l
     {
         next->objects = last_->objects;
         next->events  = last_->events;
+        next->told    = last_->told;
     }
     else
     {
@@ -86,6 +87,9 @@ std::shared_ptr<const WorldSnapshot> SnapshotBuilder::build(const WorldLayers& l
             last_ && *last_->events == layers.objects->events() ?
                 last_->events :
                 std::make_shared<const std::deque<ObjectEvent>>(layers.objects->events());
+        next->told = last_ && *last_->told == layers.objects->told() ?
+                         last_->told :
+                         std::make_shared<const std::vector<ToldThing>>(layers.objects->told());
         by_id_.clear();
         for (std::uint32_t index = 0; index < next->objects.size(); ++index)
         {

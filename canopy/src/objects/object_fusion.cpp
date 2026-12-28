@@ -93,13 +93,14 @@ double ObjectMap::similarity(std::span<const float> a, std::span<const float> b)
     return dot;
 }
 
-bool ObjectMap::voxelise(const Observation& observation, Detection& detection) const
+bool ObjectMap::voxelise(
+    const Observation& observation, const Eigen::Isometry3d& shift, Detection& detection) const
 {
     const VoxelGrid grid(params_.voxel);
     detection.voxels.clear();
     for (const Eigen::Vector3f& point : observation.points)
     {
-        detection.voxels.push_back(grid.key(point.cast<double>()));
+        detection.voxels.push_back(grid.key(shift * point.cast<double>()));
     }
     std::ranges::sort(detection.voxels);
     detection.voxels.erase(
@@ -180,12 +181,17 @@ void ObjectMap::absorb(
             }
             ++object.embedding_count;
         }
+        if (observation.motion == FrameMotion::kStill)
+        {
+            absorbLook(object, observation.embedding);
+        }
     }
-    if (std::exchange(object.placed, false))
+    if (object.guess() != nullptr)
     {
-        object.voxels.clear();  // Where a hand let go was a guess; this is where it stands.
+        object.voxels.clear();  // Where it stood was a guess; this is where it stands.
         object.words.clear();
     }
+    settlePlaces(object.expected, observation.stamp);
     std::vector<std::uint64_t> merged;
     merged.reserve(object.voxels.size() + detection.voxels.size());
     std::set_union(
@@ -222,6 +228,47 @@ void ObjectMap::absorb(
     object.existence.observe(observation.stamp, true, reliabilityOf(observation.source));
     object.state = ObjectState::kActive;
     refreshShape(object);
+}
+
+void ObjectMap::absorbLook(MappedObject& object, std::span<const float> embedding)
+{
+    // A view this like one already kept shows no new side.
+    constexpr double kSameSide = 0.92;
+    const auto       likest_of = [&](std::size_t view, std::span<const float> to) {
+        double likest = -1.0;
+        for (std::size_t other = 0; other < object.views.size(); ++other)
+        {
+            likest = other == view ? likest : std::max(likest, similarity(object.views[other], to));
+        }
+        return likest;
+    };
+    std::vector<Embedding>& views  = object.views;
+    const double            likest = likest_of(views.size(), embedding);
+    if (likest >= kSameSide)
+    {
+        return;
+    }
+    if (views.size() < kMaxViews)
+    {
+        views.emplace_back(embedding.begin(), embedding.end());
+        return;
+    }
+    // In place of the one the others show best, if the new one shows more.
+    std::size_t replaced = 0;
+    double      shown    = -1.0;
+    for (std::size_t view = 0; view < views.size(); ++view)
+    {
+        const double by_others = likest_of(view, views[view]);
+        if (by_others > shown)
+        {
+            replaced = view;
+            shown    = by_others;
+        }
+    }
+    if (likest < shown)
+    {
+        views[replaced].assign(embedding.begin(), embedding.end());
+    }
 }
 
 void ObjectMap::absorbView(
@@ -288,15 +335,19 @@ ObjectMap::match(std::span<const Observation> observations, const std::vector<bo
             // Without a shared label only a close embedding makes them one kind of thing:
             // overlap alone would put a book on a shelf into the shelf whose mask took it in.
             const bool kin = label_share > 0.0 || cosine >= params_.kin_similarity;
-            if (object.placed)
+            if (const ExpectedPlace* guess = object.guess(); guess != nullptr)
             {
-                // Expected about where the hand let go: what is of its kind there is it, unless it
-                // lies on an object whose place is known (a strong match, above 1). One that is
-                // only near, and that this frame does not show, has no better claim to it. What
-                // is no known object's and right there is it too, whatever it is taken for: the
-                // map may have it under nothing but a task's words for it.
-                const double off = (detection.centroid.head<2>() - object.box_centre).norm();
-                if (off <= (kin ? params_.placed_reach_m : 0.5 * params_.placed_reach_m))
+                // Expected about here: what is of its kind is it, unless it lies on an object whose
+                // place is known (a strong match, above 1). One that is only near, and that this
+                // frame does not show, has no better claim to it. What is no known object's and
+                // right where a hand let go is it too, whatever it is taken for: the map may have
+                // it under nothing but a task's words for it.
+                const bool   any_kind = guess->why == ExpectedPlace::Why::kPutDown;
+                const double reach_m  = kin      ? params_.expectation.reach_m :
+                                        any_kind ? 0.5 * params_.expectation.reach_m :
+                                                   0.0;
+                const double off      = (detection.centroid.head<2>() - object.box_centre).norm();
+                if (off < reach_m)
                 {
                     pairs.push_back({ (kin ? 1.0 : 0.5) - (1e-3 * off), false, m, o });
                 }
@@ -378,6 +429,87 @@ ObjectMap::match(std::span<const Observation> observations, const std::vector<bo
     return object_of;
 }
 
+Eigen::Isometry3d ObjectMap::alignFrame(const ObservationBatch& batch, std::vector<bool>& usable)
+{
+    // A big thing seen in part has its middle elsewhere than it is mapped: only things seen whole
+    // tell a decimetre. Farther off than kSearchM, or with two that would do, one tells nothing.
+    constexpr double kLargestM = 0.8;
+    constexpr double kSearchM  = 0.8;
+    // A shift is taken only when it lays the things on their mapped places by so much more, as a
+    // share of what is seen of them.
+    constexpr double kLeastGain = 0.15;
+
+    const std::span<const Observation> observations = batch.observations();
+    std::vector<SeenAndMapped>         things;
+    std::vector<std::size_t>           seen;    // The detection of each thing...
+    std::vector<const MappedObject*>   mapped;  // ...and the object it is taken for.
+    for (std::size_t m = 0; m < observations.size(); ++m)
+    {
+        const bool in_frame = std::ranges::any_of(batch.views(), [&](const SourceView& view) {
+            const auto* depth = std::get_if<DepthView>(&view);
+            return depth != nullptr && depth->source == observations[m].source &&
+                   depth->stamp == observations[m].stamp;
+        });
+        if (!usable[m] || !in_frame)
+        {
+            continue;
+        }
+        const Eigen::Vector2d at    = detections_[m].centroid.head<2>();
+        const MappedObject*   taken = nullptr;
+        int                   would = 0;
+        for (const MappedObject& object : objects_)
+        {
+            if (object.state != ObjectState::kRemoved && object.guess() == nullptr &&
+                (object.centroid.head<2>() - at).norm() <= kSearchM &&
+                object.box_size.maxCoeff() <= kLargestM && confirmed(object) &&
+                object.label() == observations[m].label)
+            {
+                taken = &object;
+                ++would;
+            }
+        }
+        if (would == 1)
+        {
+            things.push_back({ .seen   = at,
+                               .mapped = taken->centroid.head<2>(),
+                               .base   = taken->support != 0 ? taken->support : taken->id });
+            seen.push_back(m);
+            mapped.push_back(taken);
+        }
+    }
+    const auto found = sharedShift(things, params_.alignment);
+    if (!found)
+    {
+        return Eigen::Isometry3d::Identity();
+    }
+    Eigen::Isometry3d shift              = Eigen::Isometry3d::Identity();
+    shift.linear().topLeftCorner<2, 2>() = found->linear();
+    shift.translation().head<2>()        = found->translation();
+    const auto lie_on                    = [&] {
+        double share = 0.0;
+        for (std::size_t n = 0; n < seen.size(); ++n)
+        {
+            share += overlap(detections_[seen[n]].voxels, mapped[n]->voxels) /
+                     static_cast<double>(seen.size());
+        }
+        return share;
+    };
+    const auto move_all = [&](const Eigen::Isometry3d& by) {
+        for (std::size_t m = 0; m < observations.size(); ++m)
+        {
+            usable[m] = usable[m] && voxelise(observations[m], by, detections_[m]);
+        }
+    };
+    const double before = lie_on();
+    move_all(shift);
+    if (lie_on() < before + kLeastGain)
+    {
+        shift = Eigen::Isometry3d::Identity();
+        move_all(shift);
+    }
+    return shift;
+}
+
 FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
 {
     ++version_;
@@ -389,15 +521,12 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
         detections_.resize(observations.size());
     }
     std::vector<bool> usable(observations.size(), false);
-    for (std::size_t m = 0; m < observations.size(); ++m)
-    {
-        usable[m] = voxelise(observations[m], detections_[m]);
-    }
-    FusionOutcome fused;
+    FusionOutcome     fused;
     fused.outcomes.resize(observations.size());
     // What a hand holds, or held when a late frame was taken, is no new object and none on the map.
     for (std::size_t m = 0; m < observations.size(); ++m)
     {
+        usable[m] = voxelise(observations[m], fused.shift, detections_[m]);
         if (!usable[m])
         {
             continue;
@@ -412,6 +541,8 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
             usable[m] = false;
         }
     }
+    // The hands are where the frame's own pose has them; the things on the map may be beside it.
+    fused.shift                              = alignFrame(batch, usable);
     const std::vector<std::size_t> object_of = match(observations, usable);
     for (std::size_t m = 0; m < observations.size(); ++m)
     {
@@ -474,7 +605,9 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
                 matched.push_back(fused.outcomes[m].object);
             }
         }
-        clearView(*depth, matched);
+        DepthView aligned       = *depth;
+        aligned.map_from_camera = fused.shift * depth->map_from_camera;
+        clearView(aligned, matched);
     }
     if (!last_housekeeping_ || now - *last_housekeeping_ >= params_.housekeeping_period_s)
     {

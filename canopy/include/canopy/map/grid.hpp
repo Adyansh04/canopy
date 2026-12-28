@@ -91,6 +91,8 @@ struct Footprint
     Eigen::Vector2d centre = Eigen::Vector2d::Zero();
     Eigen::Vector2d size   = Eigen::Vector2d::Zero();  ///< Along the box axes, m.
     double          yaw    = 0.0;
+
+    friend bool operator==(const Footprint&, const Footprint&) = default;
 };
 
 /// A box's corners in order around it, map frame, with each side pushed out by @p grow, m.

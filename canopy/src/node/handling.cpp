@@ -1,9 +1,12 @@
 /**
  * @file handling.cpp
- * @brief What robots report they did to objects, and where their hands and arms are.
+ * @brief What robots report they did to objects and people say of where things are, and where the
+ *        robots' hands and arms are.
  */
 
+#include <algorithm>
 #include <format>
+#include <limits>
 #include <string>
 #include <tf2_eigen/tf2_eigen.hpp>
 #include <utility>
@@ -13,6 +16,13 @@
 
 namespace canopy
 {
+namespace
+{
+
+/// The size of something nobody has mapped, m.
+constexpr double kUnknownSize = 0.1;
+
+}  // namespace
 
 WorldModelNode::BodyPoints
 WorldModelNode::bodyAt(std::size_t robot, const builtin_interfaces::msg::Time& stamp) const
@@ -164,6 +174,167 @@ void WorldModelNode::onReportHandling(
     coverage_.setSurfaces(objects_.surfaces());
     publishState();
     RCLCPP_INFO(get_logger(), "a robot reports: %s", response->message.c_str());
+}
+
+std::optional<ExpectedPlace> WorldModelNode::toldPlace(
+    const WorldSnapshot& world, const canopy_msgs::srv::TellPlace::Request& request,
+    const Eigen::Vector2d& size, double height, std::string& problem) const
+{
+    ExpectedPlace place;
+    place.why    = ExpectedPlace::Why::kTold;
+    place.since  = now().seconds();
+    place.detail = request.said_by;
+    if (!request.support_id.empty())
+    {
+        const auto on = std::ranges::find_if(world.objects, [&](const auto& object) {
+            return world.shown(*object) && objectId(object->id) == request.support_id;
+        });
+        if (on == world.objects.end())
+        {
+            problem = std::format("no object '{}' for it to stand on", request.support_id);
+            return std::nullopt;
+        }
+        place.support = (*on)->id;
+        place.box     = world.footprintOf(**on);
+        place.z_min   = (*on)->top;
+        place.z_max   = place.z_min + height;
+        return place;
+    }
+    if (!request.position.header.frame_id.empty())
+    {
+        const auto pose =
+            mapFrom(request.position.header.frame_id, builtin_interfaces::msg::Time());
+        if (!pose)
+        {
+            problem =
+                std::format("no transform from the map to '{}'", request.position.header.frame_id);
+            return std::nullopt;
+        }
+        Eigen::Vector3d at;
+        tf2::fromMsg(request.position.point, at);
+        // On the highest top there, since a point on a map is all that a click gives.
+        at             = *pose * at;
+        at.z()         = std::numeric_limits<double>::max();
+        const auto top = objects_.topUnder(at);
+        place.box      = { at.head<2>(), size, 0.0 };
+        place.z_min    = top ? top->z() : 0.0;
+        place.z_max    = place.z_min + height;
+        return place;
+    }
+    const Room* room = world.rooms->byText(request.room);
+    if (request.room.empty() || room == nullptr)
+    {
+        problem = request.room.empty() ? "where? support_id, position or room" :
+                                         std::format("no room called '{}'", request.room);
+        return std::nullopt;
+    }
+    place.room       = room->id;
+    place.box.centre = world.rooms->pointIn(*room);
+    return place;
+}
+
+void WorldModelNode::onTellPlace(
+    const canopy_msgs::srv::TellPlace::Request::SharedPtr&  request,
+    const canopy_msgs::srv::TellPlace::Response::SharedPtr& response)
+{
+    const auto                       snapshot = world();
+    std::vector<const MappedObject*> meant;
+    if (!request->object_id.empty())
+    {
+        const auto called = std::ranges::find_if(snapshot->objects, [&](const auto& object) {
+            return objectId(object->id) == request->object_id;
+        });
+        if (called == snapshot->objects.end())
+        {
+            response->message = std::format("no object '{}'", request->object_id);
+            return;
+        }
+        meant.push_back(called->get());
+    }
+    else if (request->words.empty())
+    {
+        response->message = "which object? object_id or words";
+        return;
+    }
+    else
+    {
+        // Also one that was looked for in vain until it was struck off: this is where it went.
+        std::vector<const MappedObject*> known;
+        for (const auto& object : snapshot->objects)
+        {
+            if (snapshot->confirmed(*object) && object->removed_by.empty())
+            {
+                known.push_back(object.get());
+            }
+        }
+        const auto named = searchObjects(known, request->words, {}, room_types_, search_);
+        for (const SearchMatch& match : named)
+        {
+            if (match.score >= search_.found_score && match.score >= named.front().score - kScoreTie)
+            {
+                meant.push_back(match.object);
+            }
+        }
+    }
+    // Of several, the one that is gone from where it stood is the one there is news of.
+    const auto gone = [](const MappedObject* object) {
+        return object->state != ObjectState::kActive;
+    };
+    if (meant.size() > 1 && std::ranges::count_if(meant, gone) == 1)
+    {
+        meant = { *std::ranges::find_if(meant, gone) };
+    }
+    if (meant.size() > 1)
+    {
+        response->message = std::format("which '{}'?", request->words);
+        for (const MappedObject* object : meant)
+        {
+            const Room* room = snapshot->roomAt(object->box_centre.x(), object->box_centre.y());
+            response->message +=
+                std::format(" {}{}", objectId(object->id), room != nullptr ? " in " + room->id : "");
+        }
+        return;
+    }
+    const MappedObject* object = meant.empty() ? nullptr : meant.front();
+    if (object != nullptr && !object->held_by.empty())
+    {
+        response->message =
+            std::format("{} is in the hand of {}", objectId(object->id), object->held_by);
+        return;
+    }
+    auto place = toldPlace(
+        *snapshot,
+        *request,
+        object != nullptr ? object->box_size : Eigen::Vector2d::Constant(kUnknownSize),
+        object != nullptr ? object->height() : kUnknownSize,
+        response->message);
+    if (!place)
+    {
+        return;
+    }
+    response->success = true;
+    if (object == nullptr)
+    {
+        objects_.tell(request->words, std::move(*place));
+        response->message =
+            std::format("nothing mapped is called '{}': kept for a search", request->words);
+    }
+    else
+    {
+        const int id        = object->id;
+        response->object_id = objectId(id);
+        response->message   = objects_.tell(id, std::move(*place)) ?
+                                  std::format("{} is looked for there first", objectId(id)) :
+                                  std::format("the map has {} there already", objectId(id));
+        publishEvents(objects_.takeStepEvents());
+    }
+    publishState();
+    RCLCPP_INFO(
+        get_logger(),
+        "%s says where '%s' is: %s",
+        request->said_by.empty() ? "a person" : request->said_by.c_str(),
+        request->object_id.empty() ? request->words.c_str() : request->object_id.c_str(),
+        response->message.c_str());
 }
 
 }  // namespace canopy

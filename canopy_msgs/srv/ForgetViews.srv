@@ -1,0 +1,18 @@
+# Deletes pictures canopy has kept, files and all: the saved views, and the crops of objects. The map
+# itself stays.
+
+# Only those that show this room, by its id or name; empty for every room.
+string room
+
+# Only those taken between these; zero leaves that end open.
+builtin_interfaces/Time since
+builtin_interfaces/Time until
+
+# Set to delete every picture: a request with nothing set is refused.
+bool everything
+---
+bool success
+string message
+# How many saved views and crops are gone.
+uint32 views
+uint32 crops

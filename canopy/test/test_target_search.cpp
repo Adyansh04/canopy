@@ -58,6 +58,7 @@ struct Search
     RoomTypeTable                        types;
     SearchParams                         search;
     ApproachParams                       approach;
+    ExpectationParams                    expectation;
     std::unique_ptr<ExplorationStrategy> strategy;
     Pose2D                               robot;
     double                               now_s = 0.0;
@@ -89,7 +90,8 @@ struct Search
                                  .now_s       = now_s,
                                  .room_types  = &types,
                                  .search      = &search,
-                                 .approach    = &approach };
+                                 .approach    = &approach,
+                                 .expectation = &expectation };
         return strategy->next(context);
     }
 
@@ -280,6 +282,110 @@ TEST(TargetSearch, WaitsForTheFrontiersBeforeARoomItIsUnlikelyIn)
     ASSERT_EQ(plan.plan.status, PlanStatus::kViewpoint) << plan.plan.reason;
     EXPECT_EQ(plan.pass, "frontier");
     EXPECT_EQ(plan.plan.viewpoint.kind, ViewpointKind::kFrontier);
+}
+
+/// A place of the reason @p why for something 0.1 m wide at (@p x, @p y), on O3.
+ExpectedPlace expectedAt(ExpectedPlace::Why why, double x, double y, double since = 1.0)
+{
+    ExpectedPlace place;
+    place.why        = why;
+    place.box.centre = { x, y };
+    place.box.size   = { 0.1, 0.1 };
+    place.z_min      = 0.75;
+    place.z_max      = 0.85;
+    place.support    = 3;
+    place.since      = since;
+    return place;
+}
+
+TEST(TargetSearch, LooksFirstWhereAPersonSaidItIs)
+{
+    // The mug was last seen in the far room; a person says it is on O3, in this one.
+    Search     run({ 2.0, 0.9, 0.0 });
+    const auto seen      = mug(7, 2.6, 4.4);
+    run.snapshot.objects = { seen };
+    seen->existence.doubt(run.expectation.doubted, 0.0);
+    seen->expected           = { expectedAt(ExpectedPlace::Why::kTold, 7.4, 4.4) };
+    seen->expected[0].detail = "Ana";
+
+    const StrategyPlan first = run.next();
+    ASSERT_EQ(first.plan.status, PlanStatus::kViewpoint) << first.plan.reason;
+    EXPECT_EQ(first.plan.viewpoint.kind, ViewpointKind::kVerify);
+    EXPECT_EQ(first.plan.viewpoint.target, 7);
+    EXPECT_LE(std::hypot(first.plan.viewpoint.x - 7.4, first.plan.viewpoint.y - 4.4), 2.5);
+    EXPECT_THAT(first.plan.reason, ::testing::HasSubstr("as told by Ana on O3"));
+    run.visit(first.plan.viewpoint);
+
+    // Not there: then where it was last seen.
+    seen->expected[0].last_empty = run.now_s;
+    const StrategyPlan second    = run.next();
+    ASSERT_EQ(second.plan.status, PlanStatus::kViewpoint) << second.plan.reason;
+    EXPECT_LE(std::hypot(second.plan.viewpoint.x - 2.6, second.plan.viewpoint.y - 4.4), 2.5);
+}
+
+TEST(TargetSearch, LooksWhereAGoneOneStoodBeforeAndTakesAnyFindThere)
+{
+    Search     run({ 7.5, 4.0, 0.0 });
+    const auto gone      = mug(7, 7.4, 4.4);
+    gone->state          = ObjectState::kRemoved;
+    gone->existence      = ExistenceBelief::restored({}, { .probability = 0.01 });
+    gone->expected       = { expectedAt(ExpectedPlace::Why::kStoodHere, 2.6, 4.4) };
+    run.snapshot.objects = { gone };
+
+    const StrategyPlan look = run.next();
+    ASSERT_EQ(look.plan.status, PlanStatus::kViewpoint) << look.plan.reason;
+    EXPECT_EQ(look.plan.viewpoint.kind, ViewpointKind::kVerify);
+    EXPECT_LE(std::hypot(look.plan.viewpoint.x - 2.6, look.plan.viewpoint.y - 4.4), 2.5);
+    EXPECT_THAT(look.plan.reason, ::testing::HasSubstr("stood on O3 before"));
+    run.visit(look.plan.viewpoint);
+
+    // One is there, under an id of its own.
+    run.now_s        = 20.0;
+    const auto other = mug(8, 2.6, 4.4);
+    other->existence = ExistenceBelief({}, 19.0);
+    other->existence.observe(run.now_s, true, {});
+    run.snapshot.objects     = { gone, other };
+    const StrategyPlan found = run.next();
+    EXPECT_EQ(found.plan.status, PlanStatus::kDone);
+    EXPECT_EQ(found.plan.viewpoint.target, 8);
+}
+
+TEST(TargetSearch, LooksThroughTheRoomAPersonNamedFirstAndReportsASearchInVain)
+{
+    // Nothing on the map is a mug, and by its kind it would be in the other room.
+    Search     run({ 7.5, 0.9, 0.0 });
+    const auto bedroom   = run.roomAt(2.5, 4.0);
+    const auto kitchen   = run.roomAt(7.5, 4.0);
+    run.types.types      = { "kitchen", "bedroom" };
+    run.types.likelihood = { { "mug", { 0.9, 0.1 } } };
+    ASSERT_TRUE(run.rooms->takeDescription(bedroom, "bedroom", 0.9));
+    ASSERT_TRUE(run.rooms->takeDescription(kitchen, "kitchen", 0.9));
+    ExpectedPlace somewhere;
+    somewhere.why     = ExpectedPlace::Why::kTold;
+    somewhere.room    = bedroom;
+    run.now_s         = 50.0;
+    run.snapshot.told = std::make_shared<const std::vector<ToldThing>>(
+        std::vector<ToldThing>{ { .words = "Mug", .places = { somewhere } } });
+
+    StrategyPlan plan = run.next();
+    ASSERT_EQ(plan.plan.viewpoint.kind, ViewpointKind::kLookAround);  // On entering the corridor.
+    run.visit(plan.plan.viewpoint);
+    plan = run.next();
+    ASSERT_EQ(plan.plan.status, PlanStatus::kViewpoint) << plan.plan.reason;
+    EXPECT_EQ(run.roomAt(plan.plan.viewpoint.x, plan.plan.viewpoint.y), bedroom);
+    EXPECT_FALSE(plan.in_vain.has_value());
+
+    for (int step = 0; step < 80 && plan.plan.status == PlanStatus::kViewpoint; ++step)
+    {
+        run.visit(plan.plan.viewpoint);
+        run.now_s += 1.0;
+        plan = run.next();
+    }
+    ASSERT_EQ(plan.plan.status, PlanStatus::kDone);
+    ASSERT_TRUE(plan.in_vain.has_value());
+    EXPECT_EQ(plan.in_vain->target, "mug");
+    EXPECT_THAT(plan.in_vain->rooms, ::testing::IsSupersetOf({ bedroom, kitchen }));
+    EXPECT_DOUBLE_EQ(plan.in_vain->since_s, 50.0);
 }
 
 TEST(TargetSearch, EndsWhenEveryRoomIsSearchedWithoutAFind)

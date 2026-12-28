@@ -67,6 +67,24 @@
       max: 80
       # Several times the detector's queue at its pace (about 1 s a frame).
       max_age_s: 180.0
+    # Pictures of what the cameras saw from standstill, kept with their depth and pose in views/ under
+    # world_dir, for what the map does not hold: ~/search_views looks through them for anything by its
+    # words, ~/get_view shows one, ~/forget_views deletes those of a room or a time.
+    views:
+      enabled: true
+      # What their files may take, MB; the oldest go first. A view takes about 0.3 MB.
+      max_mb: 2000.0
+      # One is kept when the camera has turned this much or moved this far since those kept in the last
+      # period_s.
+      min_turn_rad: 0.26
+      min_move_m: 0.5
+      period_s: 300.0
+      # A canopy_msgs/Segment service that takes a picture and words, asked about one view at a time, so
+      # the live detector keeps its share of the machine; each has timeout_s to answer, s.
+      segmenter: "/segmenter/segment"
+      timeout_s: 20.0
+      # Views looked through per search, unless it says otherwise: the newest of each outlook.
+      max_searched: 80
     # How often canopy looks. A robot that explores is watched closely: every new view, and the same
     # one again after keyframe.period_s. One at work in a building canopy knows is not: little
     # changes there, and the detector shares the GPU with what the robot works with.
@@ -128,11 +146,12 @@
     # Built in: frontier, coverage, two_pass (frontiers until none is left, then coverage) and
     # room_by_room (frontiers, then each room in turn: a look around with entry_look_headings
     # headings, its camera viewpoints, on through the nearest doorway; a finished room opens again
-    # when SLAM grows it by reopen_area_share) and target_search (the request's target: each best
-    # match looked at from verify_standoff_m, its glimpses looked at again, then the rooms it is likely in
-    # by room_types.yaml, then frontiers, then the rooms below unlikely_share; done when a verify look leaves a match believed above
-    # found_belief within verify_max_range_m, or, with nothing left to search, on a believed match
-    # it could never stand near).
+    # when SLAM grows it by reopen_area_share) and target_search (the request's target: each place a
+    # match stands or is expected at looked at from verify_standoff_m, its glimpses looked at again,
+    # then the rooms it is likely in by room_types.yaml or as a person said, then frontiers, then the
+    # rooms below unlikely_share; done when a look leaves a match believed above found_belief within
+    # verify_max_range_m, or, with nothing left to search, on a believed match it could never stand
+    # near).
     # reverify patrols a long session: objects believed below verify_below, or not detected for
     # verify_unseen_s, looked at again, then rooms whose floor was seen within coverage.max_age_s
     # on less than fresh_floor_share of it looked around with look_headings headings from their
@@ -171,6 +190,11 @@
         # waits until the frontiers are done: from a map that holds only the start room, a
         # laptop is sought through the doors before the living room is combed for it.
         unlikely_share: 0.5
+        # Of the places to look at up close, the likeliest for the walk there comes first, a look
+        # counting as look_cost_m of walking. Places less likely than least_share are left to the
+        # rooms.
+        look_cost_m: 3.0
+        least_share: 0.05
       reverify:
         # Between objects.existence's stale_below (0.3) and certain: a look settles it early.
         verify_below: 0.5
@@ -355,17 +379,46 @@
       # found elsewhere may be it, moved: one look can see past a small object or an edge. A belief
       # below existence.stale_below takes it for gone sooner.
       relink_misses: 2
+      # New objects and missing ones are weighed together, by how far each would have been moved, by
+      # their sizes, colours and looks. A new one takes a missing one's id when that story is better
+      # than the next by move_margin_m, m of moving in all; else it says which it may be (may_be).
+      # While one like it in the same open space has not been looked at since, that one may have
+      # moved here too: the verdict waits for the look, move_settle_s at most, s.
+      move_margin_m: 1.0
+      move_settle_s: 90.0
       # What a robot holds (~/report_handling) is off the map. A detection held_reach_m from the hand
       # or nearer, m, is the held object when its label or embedding agrees, and half as near
       # whatever it is. What a hand picks is the object nearest to it that near, whatever the task
-      # calls it. Put down, an object is expected within placed_reach_m, m, of where the hand let
-      # go, in any room, and believed there by placed_belief until a camera has seen it. Both suit a
-      # hand frame about 0.1 m from what it holds, such as a palm: for a wrist or a flange farther
-      # away, add the difference.
+      # calls it. It suits a hand frame about 0.1 m from what it holds, such as a palm: for a wrist
+      # or a flange farther away, add the difference, to expected.reach_m too.
       held_reach_m: 0.30
-      placed_reach_m: 0.5
-      placed_belief: 0.6
       max_events: 2000
+      # A localiser is a few decimetres off now and then. When most things a still frame shows, on
+      # different furniture, are out of place by one and the same step and turn, the frame's pose is
+      # put right by it before anything is fused: at most max_shift_m, m, and max_turn_rad, rad; things
+      # within agree_m of where it puts them agree on it, m. 0 for max_shift_m takes poses as they come.
+      align:
+        max_shift_m: 0.6
+        max_turn_rad: 0.17
+        agree_m: 0.1
+      # Places an object may be at that no camera has shown it at since: where a hand put it down or
+      # what it stood on was moved to (it is taken to be there, believed by `belief`), where it stood
+      # before, and where a person said it is (~/tell_place).
+      expected:
+        # Seen this near one, m, in whatever room, it is the object expected there.
+        reach_m: 0.5
+        belief: 0.6
+        # What a person's word weighs against one earlier stay at a place; the rest of the building
+        # weighs as much as one stay.
+        told_weight: 3.0
+        # The same for an old picture that shows it there (~/search_views).
+        seen_weight: 2.0
+        # The most it is believed where it was last seen once a person says it is elsewhere.
+        doubted: 0.1
+        # A place found empty is as likely as before again after about this long, h: things are put
+        # back.
+        return_h: 4.0
+        max_places: 5
       # A view taken while moving may be turned this far from its pose (rad): it shows an object gone
       # only where every pixel this far around (about 9 px at 433 px focal length) sees through.
       moving_pose_error_rad: 0.02

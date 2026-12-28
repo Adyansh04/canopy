@@ -167,9 +167,38 @@ ObjectMapParams objectMapParams(rclcpp_lifecycle::LifecycleNode& node)
     declareInto(node, "objects.move_distance", objects.move_distance);
     declareInto(node, "objects.relink_s", objects.relink_s);
     declareInto(node, "objects.held_reach_m", objects.held_reach_m);
-    declareInto(node, "objects.placed_reach_m", objects.placed_reach_m);
-    declareInto(node, "objects.placed_belief", objects.placed_belief);
+    AlignmentParams& alignment = objects.alignment;
+    declareInto(node, "objects.align.max_shift_m", alignment.max_shift_m);
+    declareInto(node, "objects.align.max_turn_rad", alignment.max_turn_rad);
+    declareInto(node, "objects.align.agree_m", alignment.agree_m);
+    ExpectationParams& expected = objects.expectation;
+    declareInto(node, "objects.expected.reach_m", expected.reach_m);
+    declareInto(node, "objects.expected.belief", expected.belief);
+    declareInto(node, "objects.expected.told_weight", expected.told_weight);
+    declareInto(node, "objects.expected.seen_weight", expected.seen_weight);
+    declareInto(node, "objects.expected.doubted", expected.doubted);
+    expected.return_s =
+        3600.0 *
+        node.declare_parameter<double>("objects.expected.return_h", expected.return_s / 3600.0);
+    declareInto(node, "objects.expected.max_places", expected.max_places);
+    if (!(expected.reach_m > 0.0) || !(expected.belief > objects.existence.stale_below) ||
+        !(expected.belief < 1.0) || !(expected.told_weight > 0.0) ||
+        !(expected.seen_weight > 0.0) || !(expected.doubted > 0.0) || !(expected.doubted < 1.0) ||
+        !(expected.return_s > 0.0) || expected.max_places < 1)
+    {
+        throw std::invalid_argument(
+            "objects.expected: reach_m, the weights and return_h must be positive, belief between "
+            "objects.existence.stale_below and 1, doubted between 0 and 1, and max_places at least "
+            "1");
+    }
     declareInto(node, "objects.relink_misses", objects.relink_misses);
+    declareInto(node, "objects.move_margin_m", objects.move_margin_m);
+    declareInto(node, "objects.move_settle_s", objects.move_settle_s);
+    if (objects.move_margin_m < 0.0 || objects.move_settle_s < 0.0)
+    {
+        throw std::invalid_argument(
+            "objects.move_margin_m and objects.move_settle_s must be at least 0");
+    }
     if (objects.relink_misses < 1)
     {
         throw std::invalid_argument(
@@ -268,8 +297,12 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "floor_plan.max_wall_crack", max_wall_crack_);
     objects_ = ObjectMap(objectMapParams(*this));
     // A moved object is looked for in its own room; read on the fusing thread only.
-    objects_.setRoomLookup(
-        [this](const Eigen::Vector2d& at) { return rooms_.labelAt(at.x(), at.y()); });
+    objects_.setRoomLookup([this](const Eigen::Vector2d& at) {
+        const Room* room = rooms_.byLabel(rooms_.labelAt(at.x(), at.y()));
+        return room != nullptr ?
+                   RoomAt{ .room = room->id, .space = rooms_.openSpaceAt(at.x(), at.y()) } :
+                   RoomAt{};
+    });
     declareInto(*this, "objects.fit_reach", map_fit_params_.reach);
     declareInto(*this, "objects.fit_max_growth", map_fit_params_.max_growth);
     declareInto(*this, "objects.fit_min_share", map_fit_params_.min_share);
@@ -327,6 +360,19 @@ void WorldModelNode::declareParameters()
         1,
         declare_parameter<int>("keyframe.max", static_cast<int>(keyframe_max_))));
     declareInto(*this, "keyframe.max_age_s", keyframe_max_age_s_);
+    declareInto(*this, "views.enabled", views_enabled_);
+    declareInto(*this, "views.max_mb", views_max_mb_);
+    declareInto(*this, "views.min_turn_rad", view_rule_.min_turn_rad);
+    declareInto(*this, "views.min_move_m", view_rule_.min_move_m);
+    declareInto(*this, "views.period_s", view_rule_.period_s);
+    declareInto(*this, "views.segmenter", views_segmenter_);
+    declareInto(*this, "views.max_searched", views_max_searched_);
+    declareInto(*this, "views.timeout_s", views_timeout_s_);
+    if (!(views_max_mb_ > 0.0) || views_max_searched_ < 1 || !(views_timeout_s_ > 0.0))
+    {
+        throw std::invalid_argument(
+            "views.max_mb and views.timeout_s must be above 0 and views.max_searched at least 1");
+    }
 
     const std::string mode  = declare_parameter<std::string>("pace.mode", "auto");
     const auto        named = paceModeNamed(mode);

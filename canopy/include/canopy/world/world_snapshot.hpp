@@ -57,6 +57,8 @@ struct WorldSnapshot
     std::vector<std::shared_ptr<const MappedObject>> objects;
     /// What happened to confirmed objects, oldest first.
     std::shared_ptr<const std::deque<ObjectEvent>> events;
+    /// Where people said things are that no object on the map is.
+    std::shared_ptr<const std::vector<ToldThing>> told;
     /// Sightings that confirm an object.
     int min_observations = 1;
 

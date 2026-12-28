@@ -53,19 +53,30 @@ struct PlanningContext
     std::string                   target;              ///< What a search looks for; may be empty.
     std::string                   room_id;             ///< The room to keep to; empty for any.
     double                        now_s = 0.0;  ///< The request's time, s: beliefs are read at it.
-    const RoomTypeTable*          room_types = nullptr;  ///< Not null: what rooms hold.
-    const SearchParams*           search     = nullptr;  ///< Not null: how a target is matched.
-    const ApproachParams*         approach   = nullptr;  ///< Not null: how to stand at things.
+    const RoomTypeTable*          room_types  = nullptr;  ///< Not null: what rooms hold.
+    const SearchParams*           search      = nullptr;  ///< Not null: how a target is matched.
+    const ApproachParams*         approach    = nullptr;  ///< Not null: how to stand at things.
+    const ExpectationParams*      expectation = nullptr;  ///< Not null: where else things may be.
     std::string                   robot_id;          ///< The robot asking; empty with one robot.
     RoomClaims*                   claims = nullptr;  ///< The robots' shared claims; null with one.
+};
+
+/// A search that looked all through some rooms for a target and did not find it.
+struct VainSearch
+{
+    std::string              target;
+    std::vector<int>         objects;        ///< The ids of what the target names on the map.
+    std::vector<std::string> rooms;          ///< The rooms' ids.
+    double                   since_s = 0.0;  ///< When it began.
 };
 
 /// What a strategy planned, and which of its passes did.
 struct StrategyPlan
 {
-    Plan        plan;
-    bool        used_second_look = false;  ///< The plan is the context's second look.
-    std::string pass;                      ///< The pass that planned it, for the logs.
+    Plan                      plan;
+    bool                      used_second_look = false;  ///< The plan is the context's second look.
+    std::string               pass;                    ///< The pass that planned it, for the logs.
+    std::optional<VainSearch> in_vain = std::nullopt;  ///< Set when a search found nothing.
 };
 
 /**

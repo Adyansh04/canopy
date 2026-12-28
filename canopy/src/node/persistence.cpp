@@ -49,6 +49,7 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
         world.objects.push_back(held.object);
     }
     world.events.assign(objects_.events().begin(), objects_.events().end());
+    world.told = objects_.told();
     world.words.assign(words_.begin(), words_.end());
     for (MappedObject& object : world.objects)
     {
@@ -244,6 +245,36 @@ void WorldModelNode::resumeSavedWorld()
                 world_dir_.c_str(),
                 error.c_str());
         }
+    }
+}
+
+void WorldModelNode::createViews()
+{
+    if (!views_enabled_ || world_dir_.empty())
+    {
+        return;
+    }
+    views_ = std::make_unique<ViewStore>(
+        std::filesystem::path(world_dir_) / "views",
+        static_cast<std::uint64_t>(views_max_mb_ * 1e6));
+    // Those of a world to resume are taken in with it, once its map is here.
+    if (!pending_restore_)
+    {
+        openViews(0.0);
+    }
+}
+
+void WorldModelNode::openViews(double shift_s)
+{
+    if (!views_)
+    {
+        return;
+    }
+    // One on its way to disk lands first, or the index read here would miss it.
+    saver_worker_->flush();
+    if (const std::string failure = views_->open(shift_s); !failure.empty())
+    {
+        RCLCPP_WARN(get_logger(), "the pictures kept cannot be read: %s", failure.c_str());
     }
 }
 

@@ -24,6 +24,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -35,7 +36,10 @@
 
 #include "canopy/map/coverage_map.hpp"
 #include "canopy/objects/existence_belief.hpp"
+#include "canopy/objects/expected_place.hpp"
+#include "canopy/objects/frame_alignment.hpp"
 #include "canopy/observations/camera_lift.hpp"
+#include "canopy/observations/colour_signature.hpp"
 #include "canopy/observations/observation.hpp"
 
 namespace canopy
@@ -114,16 +118,21 @@ struct ObjectMapParams
     /// Looks through an object's place since it was last detected that take it for gone, so that a
     /// kin found elsewhere may be it, moved; a stale belief takes it for gone after fewer.
     int relink_misses = 2;
-    int max_events    = 2000;  ///< History kept; the oldest go first.
+    /// A new object is one gone missing only when that explains all of them better than any other
+    /// story, by this much moving in all, m; else it is one of those it may be.
+    double move_margin_m = 1.0;
+    /// While a like object of the same open space has not been looked at since a new one was first
+    /// seen, it may be that one: the verdict waits for a look at it, this long at most, s.
+    double move_settle_s = 90.0;
+    int    max_events    = 2000;  ///< History kept; the oldest go first.
     /// What is seen this near a hand that holds an object is that object, if its label or
     /// embedding agrees, m; half as near, whatever it is taken for. So is what a hand has picked,
     /// and a top half as near beside it is what it puts an object down on.
     double held_reach_m = 0.30;
-    /// An object put down is looked for this far around where the hand let go, m; what is taken
-    /// for something else, half as far.
-    double placed_reach_m = 0.5;
-    /// The belief in an object where a robot put it down, until a camera has seen it there.
-    double placed_belief = 0.6;
+    /// Where an object may be that no camera has shown there since.
+    ExpectationParams expectation;
+    /// When the things of a frame show that the pose it was taken with is off.
+    AlignmentParams alignment;
 
     /// The robot's own body in its base frame: points inside are dropped, so a camera that sees a
     /// leg or an arm maps nothing there. Empty (the default) keeps every point.
@@ -171,6 +180,8 @@ struct ObjectEvent
         kMerged,     ///< Found to be part of `other`, which keeps its history from here.
         kPicked,     ///< Taken by a robot, `detail`, which holds it from here.
         kPlaced,     ///< Put down here by a robot, `detail`.
+        kRodeAlong,  ///< `other`, which it stood on, was moved, and it is taken to be here with it.
+        kTold,       ///< A person, `detail`, said it is here.
     };
 
     double          stamp = 0.0;  ///< s.
@@ -180,14 +191,16 @@ struct ObjectEvent
     Eigen::Vector2d at    = Eigen::Vector2d::Zero();  ///< Its footprint's centre then, map frame.
     int             other = 0;
     std::string     detail;
-    /// Where it was before, for kMoved and kPlaced: its footprint's centre then, map frame.
+    /// Where it was before, for kMoved, kPlaced and kRodeAlong: its footprint's centre then, map
+    /// frame.
     std::optional<Eigen::Vector2d> from;
     SourceId source = kNoSource;  ///< Whose observation made it happen; none for time.
 
     friend bool operator==(const ObjectEvent&, const ObjectEvent&) = default;
 };
 
-/// "appeared", "moved", "missing", "seen_again", "removed", "merged", "picked", "placed".
+/// "appeared", "moved", "missing", "seen_again", "removed", "merged", "picked", "placed",
+/// "rode_along", "told".
 [[nodiscard]] std::string_view kindName(ObjectEvent::Kind kind);
 
 /// The kind a name names, for loading.
@@ -222,6 +235,9 @@ struct Embedding : std::vector<float>
     }
 };
 
+/// Embeddings of unlike views an object keeps.
+inline constexpr std::size_t kMaxViews = 4;
+
 struct MappedObject
 {
     int                          id = 0;
@@ -230,6 +246,9 @@ struct MappedObject
     std::string                  caption;
     Embedding                    embedding;  ///< Running mean, re-normalised.
     int                          embedding_count = 0;
+    /// Embeddings of the views of it that looked least alike: a mean blurs its sides together.
+    std::vector<Embedding>         views;
+    std::optional<ColourSignature> colour;  ///< Its colours in its best view.
 
     std::vector<std::uint64_t> voxels;                                ///< Sorted voxel keys.
     Eigen::Vector2d            box_centre = Eigen::Vector2d::Zero();  ///< Footprint, map frame.
@@ -276,11 +295,21 @@ struct MappedObject
 
     /// The robot that holds it; empty for one that stands somewhere.
     std::string held_by;
-    /// A robot put it down here and no camera has seen it since: where it is and its shape are the
-    /// hand's word, until the next sighting gives both.
-    bool placed = false;
+    /// The places it may be at that no camera has shown it at since, at most one of them a guess.
+    std::vector<ExpectedPlace> expected;
     /// What the task that picked it calls it, for a detector to look for until it is seen again.
     std::string words;
+    /// The ids of missing objects it may be, likeliest first, while nothing tells which.
+    std::vector<int> may_be;
+
+    /// The guess it stands here on, no camera having seen it here: where it is and its shape are a
+    /// hand's word or what a moved table tells, until the next sighting gives both. nullptr once it
+    /// has been seen.
+    [[nodiscard]] const ExpectedPlace* guess() const
+    {
+        const auto found = std::ranges::find_if(expected, &ExpectedPlace::isGuess);
+        return found == expected.end() ? nullptr : &*found;
+    }
 
     /// Whether an operator has said anything about it; such an object keeps its id in a merge.
     [[nodiscard]] bool touchedByOperator() const
@@ -288,8 +317,8 @@ struct MappedObject
         return !operator_label.empty() || operator_named || box_pinned || checked;
     }
 
-    /// The operator's label, else the one with the most votes.
-    [[nodiscard]] std::string label() const;
+    /// The operator's label, else the one with the most votes; empty without any.
+    [[nodiscard]] const std::string& label() const;
 
     /// Share of all votes the leading label holds, 0..1; 1 for an operator's label.
     [[nodiscard]] float confidence() const;
@@ -299,6 +328,13 @@ struct MappedObject
     [[nodiscard]] Footprint box() const { return { box_centre, box_size, box_yaw }; }
 
     friend bool operator==(const MappedObject&, const MappedObject&) = default;
+};
+
+/// Where a point of the map is, to tell a move within a room from one to another.
+struct RoomAt
+{
+    std::string_view room;       ///< The room's id; empty outside every room.
+    int              space = 0;  ///< The same for rooms with no door between them; 0 outside.
 };
 
 /// A robot taking hold of an object.
@@ -342,6 +378,8 @@ struct FusionOutcome
     /// confirmed, or looked for and not found, but not often enough yet to be removed.
     int              in_doubt = 0;
     std::vector<int> missed;  ///< Of those, the ones looked for and not found.
+    /// What the frame's pose was put right by; identity when it fitted the map.
+    Eigen::Isometry3d shift = Eigen::Isometry3d::Identity();
 };
 
 /// What cleanUp() removes once exploring is over: objects that are the floor, and fragments
@@ -386,6 +424,7 @@ public:
      * `view_absence_gap_s`. Seen through, and seen past for removal, mean all of the voxel, also
      * if the pose is off by `still_pose_error_rad`, or `moving_pose_error_rad` for a moving view,
      * which removes no voxels. Occluded ones, with depth short of them, are left as they are.
+     * A still view also marks as empty the places objects are expected at that it sees through.
      */
     void clearView(const DepthView& view, std::span<const int> matched);
 
@@ -411,12 +450,15 @@ public:
     /// How a camera lifts its masks for this map: its voxels and depth limits.
     [[nodiscard]] LiftParams liftParams() const;
 
-    /// Tells which room a point of the map is in, 0 outside every room: a moved object is looked
-    /// for in its own room. Without one, any room will do.
-    void setRoomLookup(std::function<int(const Eigen::Vector2d&)> room_of)
+    /// Tells where a point of the map is: a moved object is looked for in its own open space, and
+    /// beyond it only when it is the only one of its kind. Without one, any place will do.
+    void setRoomLookup(std::function<RoomAt(const Eigen::Vector2d&)> room_of)
     {
         room_of_ = std::move(room_of);
     }
+
+    /// Takes the colours of object @p id, from its best view.
+    void setColour(int id, const ColourSignature& colour);
 
     /// What each source's detections and absences are worth, by SourceId; unlisted sources get
     /// the defaults.
@@ -447,6 +489,10 @@ public:
     /// Recomputes which object rests on which.
     void relateSupports();
 
+    /// The id of the highest top that something of footprint @p box with its bottom at @p bottom,
+    /// m, stands on; 0 for none known.
+    [[nodiscard]] int supportOf(const Footprint& box, double bottom) const;
+
     /**
      * @brief Takes an object off the map into a robot's hand.
      * @details One the map does not know joins it under the grasp's words. What the hand held
@@ -466,8 +512,8 @@ public:
      * @brief Puts what @p hand holds down under it, on the highest top there or the floor.
      * @details Held high above the floor where the map has no top, it stands on something nobody
      * has mapped, and stays at that height. It keeps its id, and its next sighting within
-     * placed_reach_m gives its exact place and shape; so does whatever is seen half as near that is
-     * no other object's.
+     * expectation.reach_m gives its exact place and shape; so does whatever is seen half as near
+     * that is no other object's.
      * @return Its id; 0 when the hand holds nothing.
      */
     int putDown(std::string_view hand, double stamp);
@@ -475,6 +521,40 @@ public:
     /// As putDown(), for an object nobody knows the whereabouts of: it lies under the hand, on the
     /// highest top there or the floor, stale, and is found again as any moved object is.
     int lose(std::string_view hand, double stamp);
+
+    /**
+     * @brief Takes a person's word for where object @p id is.
+     * @details It stays where a camera last showed it, believed there no more than
+     * expectation.doubted, and the place joins those it is looked for at, until the next sighting.
+     *
+     * @param place Where, for the reason kTold; who said so in `detail`.
+     * @return False for a word that says nothing new: the map has it there, and it stays believed.
+     */
+    bool tell(int id, ExpectedPlace place);
+
+    /// The same for a thing no object on the map is, or for an old picture of one: @p place is kept
+    /// under @p words until an object of that label appears, or forgetTold(). A person's word takes
+    /// the place of an earlier one; what pictures show adds up.
+    void tell(const std::string& words, ExpectedPlace place);
+
+    /// What tell() was told of that is not on the map.
+    [[nodiscard]] const std::vector<ToldThing>& told() const { return told_; }
+
+    /// Forgets what was told of @p words, whatever their case: it has been found.
+    void forgetTold(std::string_view words);
+
+    /// Replaces what was told, as from a saved world.
+    void restoreTold(std::vector<ToldThing> told);
+
+    /// A search has looked all through room @p room since @p since, s, for the objects @p ids and
+    /// what was told of @p words, and found none: they are not where they were said to be in it.
+    void foundNoneIn(
+        std::string_view room, std::span<const int> ids, std::string_view words, double since,
+        double now);
+
+    /// The highest top about level with a hand at @p hand, map frame, or below it, within half of
+    /// held_reach_m: the point of it nearest to the hand; nullopt where the map has none.
+    [[nodiscard]] std::optional<Eigen::Vector3d> topUnder(const Eigen::Vector3d& hand) const;
 
     /// What the robots hold.
     [[nodiscard]] const std::vector<HeldObject>& held() const { return held_; }
@@ -555,8 +635,14 @@ private:
         bool                       top_seen = false;  // See MappedObject::top_seen.
     };
 
-    /// Fills @p detection from @p observation; false when too few voxels remain.
-    bool voxelise(const Observation& observation, Detection& detection) const;
+    /// Fills @p detection from @p observation, its points moved by @p shift; false when too few
+    /// voxels remain.
+    bool voxelise(
+        const Observation& observation, const Eigen::Isometry3d& shift, Detection& detection) const;
+    /// Puts the camera frame of @p batch right when its pose is off from where the things in it are
+    /// mapped: moves the detections that are @p usable, and returns what moved them. Identity when
+    /// the pose fits, or too few things tell.
+    Eigen::Isometry3d alignFrame(const ObservationBatch& batch, std::vector<bool>& usable);
     /// Share of @p from's voxels with one of @p into's at most a voxel away; 0 once it is certain
     /// to stay below @p enough.
     [[nodiscard]] static double overlap(
@@ -572,10 +658,20 @@ private:
     [[nodiscard]] double missMargin(const MappedObject& object) const;
     /// Takes in what every source measures: where it is, what it is called, when it was seen.
     void absorb(MappedObject& object, const Detection& detection, const Observation& observation);
+    /// Keeps the embedding of a view that shows a side of the object none kept so far does.
+    static void absorbLook(MappedObject& object, std::span<const float> embedding);
     /// Takes in what only an image shows: whether this view is the object's best.
     void absorbView(
         MappedObject& object, const Observation& observation, ObservationOutcome& outcome) const;
     void refreshShape(MappedObject& object) const;
+    /// Moves an object's voxels by @p to, map frame, and a box an operator drew with them.
+    void relocate(MappedObject& object, const Eigen::Isometry3d& to) const;
+    /// Where @p object's own bottom is, m: a mask's edge drags a little of what it stands on into
+    /// its voxels, so it is where nine in ten of them lie above.
+    [[nodiscard]] double bottomOf(const MappedObject& object);
+    /// Whether something with this footprint and its bottom at @p bottom, m, rests on the top of
+    /// @p under.
+    [[nodiscard]] bool restsOn(const Footprint& box, double bottom, const MappedObject& under) const;
     /// Sets an object's state from its belief at @p now: stale or removed below the thresholds,
     /// once a look has seen through its place since it was last detected. Time alone only lowers
     /// the belief.
@@ -585,10 +681,41 @@ private:
     /// Newly confirmed objects that are a missing one moved: each hands its geometry to that
     /// object's id and is dropped. Returns each dropped id with the id it moved to.
     std::vector<std::pair<int, int>> linkMoves(double now);
-    /// The object @p fresh may be, moved: confirmed, of its label or embedding, taken for gone from
-    /// its own place, never removed by an operator or a clean-up, last seen before @p fresh appeared,
-    /// found missing within relink_s of it, in its room, and of those the nearest; nullptr if none.
-    [[nodiscard]] MappedObject* movedFrom(const MappedObject& fresh);
+    /// The missing and the new objects that are one beyond doubt, by id, among tables and shelves
+    /// when @p supports, else among all other things. A new one in doubt gets its may_be.
+    std::vector<std::pair<int, int>> settledMoves(bool supports, double now);
+    /// Object @p fresh turns out to be @p gone, moved: the id and its history go on there.
+    void linkMove(int gone, int fresh, double now);
+    /// Whether the map has @p object at @p place, and has not found it gone from there.
+    [[nodiscard]] bool standsAt(const MappedObject& object, const ExpectedPlace& place) const;
+    /// Whether two objects are of one kind: a label, or as good as one by their looks.
+    [[nodiscard]] bool alike(const MappedObject& a, const MappedObject& b) const;
+    /// What speaks for @p fresh being @p old, moved, in metres that a thing would sooner be moved
+    /// than taken for another (MovePair::worth): 0 when it cannot be.
+    [[nodiscard]] double moveWorth(const MappedObject& old, const MappedObject& fresh) const;
+    /// Whether something like @p fresh, in its open space, has not been looked at since @p fresh
+    /// was first seen.
+    [[nodiscard]] bool awaitsItsLikes(const MappedObject& fresh) const;
+    /// How far @p fresh is from the nearest place @p old is expected at, m; nullopt when it is at
+    /// none of them. Where it stood before counts only once it is @p gone from where it stands: a
+    /// robot's hand, a moved table and a person say that it is.
+    [[nodiscard]] std::optional<double>
+    offExpected(const MappedObject& old, const MappedObject& fresh, bool gone) const;
+    /// Keeps where @p object stands as a place it may be found at again, before it is moved: not a
+    /// spot a hand let go at that no camera has seen it at.
+    void rememberPlace(MappedObject& object, double now) const;
+    /// Whether what @p object stood on has been looked for in vain and neither found elsewhere nor
+    /// given up: where that is will tell where @p object is.
+    [[nodiscard]] bool awaitsItsSupport(const MappedObject& object) const;
+    /// The ids of what stood on @p support when it was last seen at its place: confirmed, not found
+    /// gone while it still stood there, and not seen there after @p elsewhere_s, the time it was
+    /// first seen in its new place.
+    [[nodiscard]] std::vector<int> standingOn(const MappedObject& support, double elsewhere_s);
+    /// Takes what stood on @p support, moved from @p was with its top at @p was_top, m, to its new
+    /// place with it, along with every place expected to be on it.
+    void carryAlong(
+        const MappedObject& support, const Footprint& was, double was_top,
+        std::span<const int> riders, double now);
     /// Whether @p object is taken for gone from its place: relink_misses looks through it since it
     /// was last detected, or a belief stale or removed.
     [[nodiscard]] bool takenForGone(const MappedObject& object) const;
@@ -601,9 +728,6 @@ private:
     /// hand: the frame is from before that.
     [[nodiscard]] bool
     beforePlacing(const Detection& detection, const Observation& observation) const;
-    /// The highest top about level with a hand at @p hand or below it, within half of
-    /// held_reach_m: the point of it nearest to the hand; nullopt where the map has none.
-    [[nodiscard]] std::optional<Eigen::Vector3d> topUnder(const Eigen::Vector3d& hand) const;
     /// Takes what @p hand holds out of it and stands it under the hand, on the floor where nothing
     /// known is under it, or as high as it was held when it was @p placed there; nullopt for an
     /// empty hand.
@@ -637,6 +761,7 @@ private:
     ObjectMapParams           params_;
     std::vector<MappedObject> objects_;
     std::vector<HeldObject>   held_;
+    std::vector<ToldThing>    told_;
     std::vector<std::string>  dropped_;
     /// A few frames settle whether two objects are one, however many said the other.
     static constexpr int kMostFrames = 3;
@@ -650,9 +775,10 @@ private:
     std::vector<int>                   missed_;  // Not found by this step, and not yet removed.
     std::optional<double>              last_housekeeping_;  // When merging and pruning last ran, s.
     std::vector<SensorReliability>     reliabilities_;      // By SourceId.
-    std::function<int(const Eigen::Vector2d&)> room_of_;    // Room label at a point; 0 outside.
+    std::function<RoomAt(const Eigen::Vector2d&)> room_of_;
     std::vector<Detection> detections_;    // Per observation, reused between batches.
     std::vector<float>     scan_nearest_;  // Per direction bin, reused between scans, m.
+    std::vector<double>    heights_;       // An object's voxels', reused between objects, m.
     double                 frame_yaw_ = 0.0;
 };
 

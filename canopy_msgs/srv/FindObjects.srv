@@ -27,11 +27,16 @@ builtin_interfaces/Time seen_after
 # Least belief, 0 to 1, that an object is still where it was seen.
 float32 min_existence
 
-# Stale objects, looked at and not found, too, at half their score.
+# Stale objects, looked at and not found, too, at half their score, and at a quarter of it those looked
+# for until they were struck off that may be somewhere else (`expected`).
 bool include_stale true
 ---
 WorldObject[] objects
 float32[] scores
+
+# Places to look for something by these words that canopy has not mapped: where a person said it is, or an
+# old picture shows it.
+ExpectedPlace[] told
 
 # False with a coverage figure means "not in the part the camera has seen", not "absent".
 bool found

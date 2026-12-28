@@ -195,8 +195,20 @@ TEST(WorldStore, LoadsAHeldObjectAsStaleAndAPlacedOneAsExpected)
     MappedObject placed = held;
     placed.id           = 2;
     placed.held_by.clear();
-    placed.placed = true;
-    placed.words  = "red mug";
+    placed.words    = "red mug";
+    placed.expected = {
+        { .why        = ExpectedPlace::Why::kPutDown,
+          .box        = { { 1.0, 2.0 }, { 0.1, 0.2 }, 0.3 },
+          .z_min      = 0.7,
+          .z_max      = 0.8,
+          .support    = 9,
+          .room       = {},
+          .since      = 50.0,
+          .last_empty = 60.0,
+          .detail     = "robot" },
+        { .why = ExpectedPlace::Why::kTold, .room = "R2", .since = 55.0, .times = 2, .detail = {} },
+    };
+    world.told = { { .words = "keys", .places = { placed.expected[1] } } };
     // An operator drew its box, which was saved where the hand was.
     held.box_pinned = true;
     world.objects   = { held, placed };
@@ -215,7 +227,8 @@ TEST(WorldStore, LoadsAHeldObjectAsStaleAndAPlacedOneAsExpected)
     EXPECT_EQ(loaded->objects[0].state, ObjectState::kStale);
     EXPECT_TRUE(loaded->objects[0].existence.missedSinceDetected());
     EXPECT_FALSE(loaded->objects[0].box_pinned);
-    EXPECT_TRUE(loaded->objects[1].placed);
+    EXPECT_EQ(loaded->objects[1].expected, placed.expected);
+    EXPECT_EQ(loaded->told, world.told);
     EXPECT_EQ(loaded->objects[1].words, "red mug");
     EXPECT_EQ(loaded->objects[1].state, ObjectState::kActive);
 }

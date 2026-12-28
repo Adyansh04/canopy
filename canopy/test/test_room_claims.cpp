@@ -78,12 +78,13 @@ TEST(RoomClaims, KeepTwoRobotsExploringRoomByRoomOutOfEachOthersRooms)
     snapshot.cells    = world.cells;
     snapshot.plan     = world.cells;
     snapshot.rooms    = rooms;
-    ViewpointPlanner     planner({}, camera.model);
-    const RoomTypeTable  types;
-    const SearchParams   search;
-    const ApproachParams approach;
-    RoomClaims           claims(120.0);
-    StrategyRegistry     registry;
+    ViewpointPlanner        planner({}, camera.model);
+    const RoomTypeTable     types;
+    const SearchParams      search;
+    const ApproachParams    approach;
+    const ExpectationParams expectation;
+    RoomClaims              claims(120.0);
+    StrategyRegistry        registry;
     registerBuiltinStrategies(registry);
     struct Robot
     {
@@ -121,6 +122,7 @@ TEST(RoomClaims, KeepTwoRobotsExploringRoomByRoomOutOfEachOthersRooms)
                                     .room_types  = &types,
                                     .search      = &search,
                                     .approach    = &approach,
+                                    .expectation = &expectation,
                                     .robot_id    = robot.id,
                                     .claims      = &claims };
         const StrategyPlan planned = robot.strategy->next(context);

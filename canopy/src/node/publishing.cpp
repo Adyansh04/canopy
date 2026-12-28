@@ -41,6 +41,9 @@ nav_msgs::msg::OccupancyGrid WorldModelNode::gridMessage(const cv::Mat& cells) c
 namespace
 {
 
+/// Places an object is less likely at than this are not published with it: nobody would look there.
+constexpr double kLeastShare = 0.02;
+
 /// A published object as a vision_msgs box: its id, label and belief.
 vision_msgs::msg::Detection3D detectionOf(const canopy_msgs::msg::WorldObject& object)
 {
@@ -84,6 +87,26 @@ WorldModelNode::toMessage(const WorldSnapshot& world, const MappedObject& object
     out.existence    = static_cast<float>(object.existence.probability(now_s));
     out.robot        = robotOfSource(object.seen_by);
     out.held_by      = object.held_by;
+    for (const int id : object.may_be)
+    {
+        out.may_be.push_back(objectId(id));
+    }
+    if (const ExpectedPlace* guess = object.guess())
+    {
+        out.expected.push_back(toMessage(world, *guess, out.existence));
+    }
+    for (const LikelyPlace& at : likelyPlaces(
+             object.expected,
+             box,
+             object.existence.probability(now_s),
+             now_s,
+             objects_.params().expectation))
+    {
+        if (at.share >= kLeastShare)
+        {
+            out.expected.push_back(toMessage(world, *at.place, at.share));
+        }
+    }
     for (std::size_t source = 0; source < source_names_.size() && source < 32; ++source)
     {
         if ((object.sources & (1U << source)) != 0U)
@@ -92,6 +115,41 @@ WorldModelNode::toMessage(const WorldSnapshot& world, const MappedObject& object
         }
     }
     return out;
+}
+
+canopy_msgs::msg::ExpectedPlace
+WorldModelNode::toMessage(const WorldSnapshot& world, const ExpectedPlace& place, double share) const
+{
+    canopy_msgs::msg::ExpectedPlace out;
+    out.why  = std::string(whyName(place.why));
+    out.pose = poseOf(
+        place.box.centre.x(),
+        place.box.centre.y(),
+        0.5 * (place.z_min + place.z_max),
+        place.box.yaw);
+    out.size.x       = place.box.size.x();
+    out.size.y       = place.box.size.y();
+    out.size.z       = place.z_max - place.z_min;
+    const Room* room = world.roomAt(place.box.centre.x(), place.box.centre.y());
+    out.room_id    = !place.room.empty() ? place.room : room != nullptr ? room->id : std::string{};
+    out.support_id = place.support > 0 ? objectId(place.support) : std::string{};
+    out.share      = static_cast<float>(share);
+    out.since      = detail::stampOf(place.since);
+    out.times      = static_cast<std::uint32_t>(place.times);
+    out.detail     = place.detail;
+    return out;
+}
+
+std::vector<canopy_msgs::msg::ExpectedPlace>
+WorldModelNode::toldMessages(const WorldSnapshot& world, const ToldThing& thing, double now_s) const
+{
+    std::vector<canopy_msgs::msg::ExpectedPlace> places;
+    for (const LikelyPlace& at :
+         likelyPlaces(thing.places, {}, 0.0, now_s, objects_.params().expectation))
+    {
+        places.push_back(toMessage(world, *at.place, at.share));
+    }
+    return places;
 }
 
 void WorldModelNode::publishTiming()
@@ -247,6 +305,13 @@ void WorldModelNode::publishState()
             objects.objects.push_back(toMessage(*snapshot, *object, stamp.seconds()));
             boxes.detections.push_back(detectionOf(objects.objects.back()));
         }
+    }
+    for (const ToldThing& thing : *snapshot->told)
+    {
+        canopy_msgs::msg::ToldThing told;
+        told.words  = thing.words;
+        told.places = toldMessages(*snapshot, thing, stamp.seconds());
+        objects.told.push_back(std::move(told));
     }
     objects_pub_->publish(objects);
     detections_pub_->publish(boxes);

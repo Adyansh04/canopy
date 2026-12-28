@@ -4,7 +4,8 @@
 The node gets a room's map and a camera standing at a table (camera_scene.py), whose detector and
 whose robot's hand this test is. A mug that is picked leaves the map and goes with the hand, whose
 picture in the camera is neither a new object nor, as an arm, one at all. Put down elsewhere it is
-the same mug, and a thing canopy never knew joins the world where it is put down.
+the same mug, and a thing canopy never knew joins the world where it is put down. A person's word for
+where something is names a place to look, until the next sighting.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import pytest
 import rclpy
 
 from canopy_msgs.msg import WorldObject
-from canopy_msgs.srv import FindObjects, GetApproachPose, LookNow, ReportHandling
+from canopy_msgs.srv import FindObjects, GetApproachPose, LookNow, ReportHandling, TellPlace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import camera_scene as scene  # noqa: E402
@@ -48,6 +49,7 @@ class TestHandling(unittest.TestCase):
         cls.report = node.create_client(ReportHandling, "/canopy/report_handling")
         cls.find = node.create_client(FindObjects, "/canopy/find_objects")
         cls.approach = node.create_client(GetApproachPose, "/canopy/get_approach_pose")
+        cls.tell = node.create_client(TellPlace, "/canopy/tell_place")
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -211,6 +213,49 @@ class TestHandling(unittest.TestCase):
             self.assertTrue(answer.success, answer.message)
             self.assertEqual(answer.object_id, pots["pot"], words)
             stage.call(self.report, ReportHandling.Request(action="placed", hand_frame=HAND))
+
+    def test_9a_a_persons_word_names_a_place_until_the_next_look(self) -> None:
+        (tin,) = self.found("tea tin")
+        told = TellPlace.Request(words="the tea tin", said_by="Ana")
+        told.position.header.frame_id = "map"
+        told.position.point.x, told.position.point.y = 1.5, 3.5
+        answer = self.stage.call(self.tell, told)
+        self.assertTrue(answer.success, answer.message)
+        self.assertEqual(answer.object_id, tin.id)
+        (tin,) = self.found("tea tin")
+        self.assertAlmostEqual(tin.existence, 0.1, places=3)
+        self.assertAlmostEqual(tin.pose.position.x, 2.45, delta=0.06)  # Where it was last seen.
+        (place,) = tin.expected
+        self.assertEqual((place.why, place.detail, place.support_id), ("told", "Ana", ""))
+        self.assertAlmostEqual(place.pose.position.y, 3.5, delta=0.01)
+        self.assertGreater(place.share, 0.5)
+        self.assertEqual(self.kinds(tin.id)[-1], "told")
+        self.stage.call(self.look, LookNow.Request(also=["tea tin"]))
+        (tin,) = self.found("tea tin")
+        self.assertEqual(tin.expected, [])
+        self.assertGreater(tin.existence, 0.5)
+
+    def test_9b_a_word_of_a_thing_nobody_mapped_is_kept_and_an_unclear_one_refused(self) -> None:
+        (table,) = self.found("table")
+        keys = TellPlace.Request(words="keys", support_id=table.id)
+        answer = self.stage.call(self.tell, keys)
+        self.assertTrue(answer.success, answer.message)
+        self.assertEqual(answer.object_id, "")
+        answer = self.stage.call(self.find, FindObjects.Request(query="my keys"))
+        self.assertFalse(answer.found)
+        self.assertEqual([place.support_id for place in answer.told], [table.id])
+        answer = self.stage.call(self.tell, TellPlace.Request(words="cup", support_id=table.id))
+        self.assertFalse(answer.success)
+        for cup in (thing for thing in self.found("cup") if thing.label == "cup"):
+            self.assertIn(cup.id, answer.message)
+        for request, why in [
+            (TellPlace.Request(words="keys"), "where"),
+            (TellPlace.Request(words="keys", room="attic"), "attic"),
+            (TellPlace.Request(support_id=table.id), "which object"),
+        ]:
+            answer = self.stage.call(self.tell, request)
+            self.assertFalse(answer.success)
+            self.assertIn(why, answer.message)
 
 
 @launch_testing.post_shutdown_test()

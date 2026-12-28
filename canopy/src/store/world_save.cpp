@@ -6,6 +6,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include <charconv>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -50,6 +51,35 @@ template <typename T>
 void put(std::ostream& out, const T& value)
 {
     out.write(reinterpret_cast<const char*>(&value), sizeof(T));
+}
+
+void putPlace(YAML::Emitter& yaml, const ExpectedPlace& place)
+{
+    yaml << YAML::Flow << YAML::BeginMap;
+    yaml << YAML::Key << "why" << YAML::Value << std::string(whyName(place.why));
+    yaml << YAML::Key << "centre" << YAML::Value << YAML::BeginSeq << place.box.centre.x()
+         << place.box.centre.y() << YAML::EndSeq;
+    if (place.room.empty())
+    {
+        yaml << YAML::Key << "size" << YAML::Value << YAML::BeginSeq << place.box.size.x()
+             << place.box.size.y() << YAML::EndSeq;
+        yaml << YAML::Key << "yaw" << YAML::Value << place.box.yaw;
+        yaml << YAML::Key << "z" << YAML::Value << YAML::BeginSeq << place.z_min << place.z_max
+             << YAML::EndSeq;
+        yaml << YAML::Key << "support" << YAML::Value << place.support;
+    }
+    else
+    {
+        yaml << YAML::Key << "room" << YAML::Value << YAML::DoubleQuoted << place.room;
+    }
+    yaml << YAML::Key << "since" << YAML::Value << place.since;
+    yaml << YAML::Key << "times" << YAML::Value << place.times;
+    if (std::isfinite(place.last_empty))
+    {
+        yaml << YAML::Key << "last_empty" << YAML::Value << place.last_empty;
+    }
+    yaml << YAML::Key << "detail" << YAML::Value << YAML::DoubleQuoted << place.detail;
+    yaml << YAML::EndMap;
 }
 
 /// Writes through a temporary file and renames it over @p path, so a crash leaves the old file.
@@ -158,7 +188,8 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
              << "probability" << YAML::Value << belief.probability << YAML::Key << "updated"
              << YAML::Value << belief.updated << YAML::Key << "last_detected" << YAML::Value
              << belief.last_detected << YAML::Key << "last_absent" << YAML::Value
-             << belief.last_absent << YAML::EndMap;
+             << belief.last_absent << YAML::Key << "first_absent" << YAML::Value
+             << belief.first_absent << YAML::EndMap;
         yaml << YAML::Key << "top_seen" << YAML::Value << object.top_seen;
         yaml << YAML::Key << "still_seen" << YAML::Value << object.still_seen;
         yaml << YAML::Key << "state" << YAML::Value << stateName(object.state);
@@ -171,14 +202,43 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
         {
             yaml << YAML::Key << "held_by" << YAML::Value << YAML::DoubleQuoted << object.held_by;
         }
-        if (object.placed)
+        if (!object.expected.empty())
         {
-            yaml << YAML::Key << "placed" << YAML::Value << true;
+            yaml << YAML::Key << "expected" << YAML::Value << YAML::BeginSeq;
+            for (const ExpectedPlace& place : object.expected)
+            {
+                putPlace(yaml, place);
+            }
+            yaml << YAML::EndSeq;
+        }
+        if (!object.words.empty())
+        {
             yaml << YAML::Key << "words" << YAML::Value << YAML::DoubleQuoted << object.words;
+        }
+        if (object.colour)
+        {
+            yaml << YAML::Key << "colour" << YAML::Value << YAML::Flow << YAML::BeginSeq;
+            for (const float share : *object.colour)
+            {
+                yaml << share;
+            }
+            yaml << YAML::EndSeq;
         }
         yaml << YAML::Key << "box_pinned" << YAML::Value << object.box_pinned;
         yaml << YAML::Key << "checked" << YAML::Value << object.checked;
         yaml << YAML::EndMap;
+    }
+    yaml << YAML::EndSeq;
+    yaml << YAML::Key << "told" << YAML::Value << YAML::BeginSeq;
+    for (const ToldThing& thing : world.told)
+    {
+        yaml << YAML::BeginMap << YAML::Key << "words" << YAML::Value << YAML::DoubleQuoted
+             << thing.words << YAML::Key << "places" << YAML::Value << YAML::BeginSeq;
+        for (const ExpectedPlace& place : thing.places)
+        {
+            putPlace(yaml, place);
+        }
+        yaml << YAML::EndSeq << YAML::EndMap;
     }
     yaml << YAML::EndSeq;
     yaml << YAML::Key << "events" << YAML::Value << YAML::BeginSeq;
@@ -225,6 +285,18 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
         objects.write(
             reinterpret_cast<const char*>(object.embedding.data()),
             static_cast<std::streamsize>(object.embedding.size() * sizeof(float)));
+    }
+    // After the objects, where a reader that does not know of them stops: each one's views.
+    for (const MappedObject& object : world.objects)
+    {
+        for (const Embedding& view : object.views)
+        {
+            put(objects, static_cast<std::int32_t>(object.id));
+            put(objects, static_cast<std::uint32_t>(view.size()));
+            objects.write(
+                reinterpret_cast<const char*>(view.data()),
+                static_cast<std::streamsize>(view.size() * sizeof(float)));
+        }
     }
     std::ostringstream coverage(std::ios::binary);
     put(coverage, kMagic);
@@ -356,6 +428,17 @@ std::string saveCrops(const std::string& directory, const Crops& crops)
         }
     }
     return {};
+}
+
+void forgetCrops(const std::string& directory, const std::vector<int>& ids)
+{
+    for (const int id : ids)
+    {
+        std::error_code ignored;
+        std::filesystem::remove(
+            std::filesystem::path(directory) / "crops" / (objectId(id) + ".jpg"),
+            ignored);
+    }
 }
 
 }  // namespace canopy

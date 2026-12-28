@@ -60,6 +60,10 @@ public:
      */
     void observe(double stamp, bool detected, SensorReliability reliability);
 
+    /// Lowers the belief to at most @p most as of @p now, s, on something other than a look: it
+    /// counts as no absence.
+    void doubt(double most, double now);
+
     /// The probability the object exists at @p now, s; times before the last update read as it.
     [[nodiscard]] double probability(double now) const;
 
@@ -71,6 +75,9 @@ public:
 
     /// Whether a look has found it gone since it was last detected.
     [[nodiscard]] bool missedSinceDetected() const { return last_absent_ > last_detected_; }
+    /// The stamp of the first of the looks that have found it gone since it was last detected, s;
+    /// of no meaning when none has.
+    [[nodiscard]] double firstAbsent() const { return first_absent_; }
     /// The looks that have found it gone since it was last detected. Not saved: a restored belief
     /// counts one if any had.
     [[nodiscard]] int missesSinceDetected() const { return misses_since_detected_; }
@@ -89,13 +96,16 @@ public:
         double updated       = 0.0;   ///< s.
         double last_detected = 0.0;   ///< s.
         double last_absent   = -1.0;  ///< s; before the first sighting when there was none.
+        /// The first absence since last_detected, s; last_absent when it is not known.
+        double first_absent = -1.0;
     };
     [[nodiscard]] State state() const
     {
         return { .probability   = probability_,
                  .updated       = updated_,
                  .last_detected = last_detected_,
-                 .last_absent   = last_absent_ };
+                 .last_absent   = last_absent_,
+                 .first_absent  = first_absent_ };
     }
     /// A belief as saved, under @p prior.
     [[nodiscard]] static ExistenceBelief restored(SurvivalPrior prior, State state);
@@ -108,6 +118,7 @@ private:
     double        updated_               = 0.0;   // s.
     double        last_detected_         = 0.0;   // s.
     double        last_absent_           = -1.0;  // s.
+    double        first_absent_          = -1.0;  // Since last_detected_, s.
     int           misses_since_detected_ = 0;
 };
 

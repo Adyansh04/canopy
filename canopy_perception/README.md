@@ -2,7 +2,7 @@
 
 The world model's perception front end. A detector asks a host model server what is in each
 camera frame and publishes instance masks; a describer asks the same server to name objects and
-rooms; a segmenter answers one text prompt about one camera's newest frame, on request; a mock
+rooms; a segmenter answers one text prompt about one camera's newest frame or a picture, on request; a mock
 detector cuts the masks a detector would publish out of a simulator's ground truth.
 Nothing here knows which model answered.
 
@@ -28,7 +28,7 @@ colcon build --symlink-install --packages-select canopy_perception
 |---|---|
 | `detector` | Sends the newest camera frame and the phrase list to the model server, or to a segmentation service with `segment_service` (such as sam3_inference's SAM 3.1 in TensorRT), and publishes the masks that come back, one call per `detect_rate_hz`. With `embed` it also asks the model server for an image embedding per instance. With `still_frames` it reads the world model's keyframes instead, one per view and the only frames the world model uses masks from, and segments each in turn from a queue, oldest first, as soon as the last answer is in: a model slower than the robot (SAM 3.1 on a small GPU) catches up while the robot walks on. |
 | `object_describer` | Sends each `DescribeRequest` to the server's `describe` endpoint (its own port, `tcp://127.0.0.1:5562` by default), one at a time, and publishes the answer. A refusal is logged and dropped: the world model asks again. |
-| `segmenter` | A service: segments the newest frame of a named camera by a text prompt ("the floor", "every mug") and answers with the masks, stamped with that frame. Apart from the world model, so an agent's floor never becomes an object. |
+| `segmenter` | A service: segments the newest frame of a named camera, or a picture sent with the request, by a text prompt ("the floor", "every mug") and answers with the masks, stamped with that frame. Apart from the world model, so an agent's floor never becomes an object. |
 | `mock_detector` | Cuts masks out of ground-truth boxes against the rendered depth: every pixel whose depth lands inside a box. No GPU, no server. Simulation only. A phrase matches every numbered body of its class: "chair" finds `chair_1` to `chair_5`. |
 | `mock_observation_source` | A 3D detector stand-in: publishes the ground-truth boxes within `range_m` of `sensor_frame` (and its field of view, when set) as canopy 3D observations, with noise and dropout, for canopy's `observations_3d` source. With `field_of_view_rad` 0 it sees all around, as a LiDAR does, and needs no camera. `labels` limits it to some classes; with `min_points` above 0 it reports a box only while that many points of its `cloud` lie in it, so walls and the LiDAR's blind zone hide what a real one would miss. Simulation only. |
 

@@ -76,6 +76,13 @@ void ObjectMap::mergeInto(MappedObject& keep, MappedObject& drop) const
         keep.embedding       = drop.embedding;
         keep.embedding_count = drop.embedding_count;
     }
+    for (const Embedding& view : drop.views)
+    {
+        absorbLook(keep, view);
+    }
+    keep.colour = drop.colour && (!keep.colour || drop.best_view_score > keep.best_view_score) ?
+                      drop.colour :
+                      keep.colour;
     std::vector<std::uint64_t> merged;
     std::set_union(
         keep.voxels.begin(),
@@ -196,7 +203,9 @@ int ObjectMap::mergeDuplicates()
             MappedObject& a = objects_[i];
             MappedObject& b = objects_[j];
             // Two objects an operator labelled were told apart on purpose, as a split leaves them.
+            // One whose place is a guess is found there by a look, not by what it is near.
             if (a.state == ObjectState::kRemoved || b.state == ObjectState::kRemoved ||
+                a.guess() != nullptr || b.guess() != nullptr ||
                 (!a.operator_label.empty() && !b.operator_label.empty()))
             {
                 continue;

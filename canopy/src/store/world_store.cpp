@@ -75,7 +75,8 @@ std::string setAsideWorld(const std::string& directory, std::string& aside)
                               "semantic_map.png",
                               "wall_hits.png",
                               "scene_graph.json",
-                              "crops" })
+                              "crops",
+                              "views" })
     {
         if (std::filesystem::exists(root / name))
         {

@@ -103,6 +103,7 @@ bool WorldModelNode::applyRestore()
             "the saved world was built %s; starting empty, %s",
             other_voxel ? "with another voxel size" : "on a different map",
             failure.empty() ? ("the old one moved to " + aside).c_str() : failure.c_str());
+        openViews(0.0);
         return false;
     }
     // Everything kept per object id belongs to the world being replaced; the crops come back from
@@ -112,15 +113,15 @@ bool WorldModelNode::applyRestore()
     describe_scheduler_.clear();
     looked_again_.clear();
     // Simulated time starts again with each run: the saved stamps go on in this run's clock.
-    shiftTimes(
+    const double shift = sessionShift(
         snapshot,
-        sessionShift(
-            snapshot,
-            now().seconds(),
-            std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch())
-                .count()));
+        now().seconds(),
+        std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count());
+    shiftTimes(snapshot, shift);
+    openViews(shift);
     objects_.restore(std::move(snapshot.objects), snapshot.next_object);
     objects_.restoreEvents(std::move(snapshot.events));
+    objects_.restoreTold(std::move(snapshot.told));
     coverage_.restoreLayers(snapshot.quality, snapshot.surface_quality, snapshot.flags);
     // A world saved without the times counts what it saw as seen now.
     coverage_.restoreSeen(

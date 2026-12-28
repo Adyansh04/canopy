@@ -39,6 +39,14 @@ string robot
 # hand's. Empty for an object that stands somewhere.
 string held_by
 
+# Places it may be at that no camera has shown it at since, likeliest first, those under 0.02 left
+# out. At most one, the first, says that the pose above is itself such a guess (put_down, rode_along).
+ExpectedPlace[] expected
+
+# The ids of missing objects it may be, likeliest first, while nothing tells which: one of two like
+# mugs that were both moved. Empty for a thing known by its own id.
+string[] may_be
+
 # The configured sources that have observed it since the world was loaded.
 string[] sources
 

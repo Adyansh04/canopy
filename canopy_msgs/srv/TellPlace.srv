@@ -1,0 +1,24 @@
+# Tells canopy where something is on a person's word, such as "the mug is in the kitchen". A word
+# weighs less than a look: the object stays where a camera last showed it, now doubted there, and a
+# search for it starts at the place. The next sighting settles it.
+
+# What: an object by its id ("O12"), or words ("red mug"). Words that name nothing canopy has mapped
+# are kept with the place, and a search for them starts there too.
+string object_id
+string words
+
+# Where, the first of these that is given: on an object, by its id ("O5"); at a point; somewhere in
+# a room, by its id or name.
+string support_id
+geometry_msgs/PointStamped position  # None without a frame_id.
+string room
+
+# Who said so.
+string said_by
+---
+bool success
+# The object it is taken for; empty when canopy has mapped nothing by those words.
+string object_id
+# What canopy made of it, or why it did not take it: words that name several objects equally well are
+# refused with their ids.
+string message
