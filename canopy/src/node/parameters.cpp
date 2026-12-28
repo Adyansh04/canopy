@@ -317,6 +317,7 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "objects.second_look_same_heading_rad", second_look_limits_.same_heading_rad);
 
     declareInto(*this, "cleanup.floor_top", cleanup_params_.floor_top);
+    declareInto(*this, "cleanup.floor_extent", cleanup_params_.floor_extent);
     declareInto(*this, "cleanup.flat_labels", cleanup_params_.flat_labels);
     declareInto(*this, "cleanup.floor_standing", cleanup_params_.floor_standing);
     declareInto(*this, "cleanup.fragment_share", cleanup_params_.fragment_share);

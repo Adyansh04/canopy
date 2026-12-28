@@ -36,8 +36,14 @@ constexpr double kOneLookS = 20.0;
 constexpr double kSameSpaceWorth = 10.0;
 constexpr double kFarthest       = 8.0;
 
-/// The same in another room, for the only one of its kind.
+/// The same in another room, for the only one of its kind, and for one of several, which says it
+/// may be that one but never that it is.
 constexpr double kOtherRoomWorth = 5.0;
+constexpr double kOneOfManyWorth = 1.0;
+
+/// A thing with less than this share of the missing one's sightings, all in one look round, is no
+/// second one of its kind: a sliver past a door frame passes for a box across the room.
+constexpr double kGlimpseShare = 0.25;
 
 /// That it has turned up where the missing one is expected, less kExpectedWeight of the metres from
 /// there: such a place is known to a hand's width, and two mugs on one table have one each.
@@ -157,11 +163,15 @@ double ObjectMap::moveWorth(const MappedObject& old, const MappedObject& fresh) 
     }
     else
     {
+        const auto glimpsed = [&](const MappedObject& other) {
+            return other.last_seen - other.first_seen < kOneLookS &&
+                   other.observations < kGlimpseShare * old.observations;
+        };
         const bool lone = std::ranges::none_of(objects_, [&](const MappedObject& other) {
             return other.id != old.id && other.id != fresh.id && other.removed_by.empty() &&
-                   confirmed(other) && alike(other, fresh);
+                   confirmed(other) && !glimpsed(other) && alike(other, fresh);
         });
-        worth           = lone ? kOtherRoomWorth : 0.0;
+        worth           = lone ? kOtherRoomWorth : kOneOfManyWorth;
     }
     if (worth <= 0.0)
     {

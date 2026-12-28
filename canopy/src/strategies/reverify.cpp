@@ -36,8 +36,10 @@ constexpr double kLeastShare = 0.05;
 /// A view that shows a thing worse than this, 0 to 1, settles nothing about it.
 constexpr double kLeastView = 0.2;
 
-/// Up to here a thing is seen as well as it gets, m.
-constexpr double kNearM = 2.0;
+/// Up to here a thing is seen as well as it gets, m, and at the farthest a look tells anything from
+/// still this well: enough to be worth it where no stand is nearer, as past a bed.
+constexpr double kNearM       = 2.0;
+constexpr double kFarthestSee = 0.35;
 
 /// Looks a thing gets in one patrol, from stands at least this far apart, m: another may show what
 /// hid it from the first.
@@ -87,9 +89,13 @@ double viewOf(
     }
     const double u = ray.dot(right) / (depth * std::tan(0.5 * camera.horizontal_fov));
     const double v = ray.dot(forward.cross(right)) / (depth * std::tan(0.5 * camera.vertical_fov));
-    const double far =
-        std::clamp((range_m - ray.norm()) / std::max(range_m - kNearM, 1e-3), 0.0, 1.0);
-    return CoverageMap::edgeWeight(u, v) * far;
+    const double away = ray.norm();
+    if (away > range_m)
+    {
+        return 0.0;
+    }
+    const double off = std::clamp((away - kNearM) / std::max(range_m - kNearM, 1e-3), 0.0, 1.0);
+    return CoverageMap::edgeWeight(u, v) * (1.0 - ((1.0 - kFarthestSee) * off));
 }
 
 class ReverifyStrategy final : public ExplorationStrategy
@@ -98,7 +104,7 @@ public:
     explicit ReverifyStrategy(const Params& params)
       : verify_below_(params.get("verify_below", 0.5))
       , verify_unseen_s_(params.get("verify_unseen_s", 0.0))
-      , look_range_m_(params.get("look_range_m", 3.0))
+      , look_range_m_(params.get("look_range_m", 3.4))
       , additions_mean_h_(params.get("additions_mean_h", 24.0))
       , budget_s_(params.get("budget_s", 0.0))
       , fresh_floor_share_(params.get("fresh_floor_share", 0.5))

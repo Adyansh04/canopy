@@ -303,7 +303,8 @@ std::vector<std::string> ObjectMap::cleanUp(const CleanupParams& params)
         });
         const bool flat =
             std::ranges::find(params.flat_labels, object.label()) != params.flat_labels.end();
-        if (object.z_max < params.floor_top && (!flat || name.ends_with("floor")))
+        if (object.z_max < params.floor_top && object.box_size.maxCoeff() >= params.floor_extent &&
+            (!flat || name.ends_with("floor")))
         {
             why[object.id] = "the floor";
         }

@@ -482,7 +482,44 @@ TEST(ObjectMoves, TheOnlyOneOfItsKindKeepsItsIdInAnotherRoomAndOneOfManyDoesNot)
     });
     ASSERT_NE(found, many.objects().end());
     EXPECT_NE(found->id, id);
-    EXPECT_THAT(found->may_be, ::testing::IsEmpty());
+    EXPECT_THAT(found->may_be, ::testing::ElementsAre(id));
+}
+
+TEST(ObjectMoves, AGlimpseOfItsLikeDoesNotMakeAThingOneOfMany)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    map.setRoomLookup([](const Eigen::Vector2d& at) {
+        return at.x() < 1.6 ? RoomAt{ "R1", 1 } : RoomAt{ "R2", 2 };
+    });
+    const Box here{ "crate", { 0.4, 1.0, 0.0 }, { 0.8, 1.4, 0.6 } };
+    const Box there{ "crate", { 2.2, 1.0, 0.0 }, { 2.6, 1.4, 0.6 } };
+    const Box sliver{ "crate", { 3.2, 1.3, 0.2 }, { 3.35, 1.4, 0.5 } };
+    const Box shelf{ "shelf", { 2.6, 0.6, 0.0 }, { 3.4, 0.8, 1.6 } };
+    // Twice in one look, then the shelf before it hides whatever it was.
+    fuse(map, render(camera, pose, { here, sliver }, { here, sliver }, 1.0));
+    fuse(map, render(camera, pose, { here, sliver }, { here, sliver }, 1.5));
+    for (int stamp = 2; stamp < 10; ++stamp)
+    {
+        fuse(map, render(camera, pose, { here, shelf }, { here, shelf }, stamp));
+    }
+    ASSERT_EQ(countActive(map), 3);
+    int id = 0;
+    for (const MappedObject& object : map.objects())
+    {
+        id = object.box_centre.x() < 1.0 ? object.id : id;
+    }
+    // The verdict waits a while for a look at what was glimpsed, then goes without.
+    const double later = 40.0 + map.params().move_settle_s;
+    for (const double stamp : { 40.0, 41.1, 42.2, later + 1.0 })
+    {
+        fuse(map, render(camera, pose, { there, shelf }, { there, shelf }, stamp));
+    }
+    const auto found = std::ranges::find(map.objects(), id, &MappedObject::id);
+    ASSERT_NE(found, map.objects().end());
+    EXPECT_EQ(found->state, ObjectState::kActive);
+    EXPECT_NEAR(found->box_centre.x(), 2.4, 0.15);
 }
 
 TEST(ObjectMoves, AcrossRoomsWithNoDoorBetweenAnyOneKeepsItsId)

@@ -227,7 +227,9 @@ TEST(ObjectMap, CleansUpTheFloorButNotARugOrWhatAnOperatorChecked)
     kept.checked        = true;
     const MappedObject low_table =
         solid(map, 5, "coffee table", 9.0F, { 8.0, 0.0, 0.0 }, { 9.0, 1.0, 0.4 });
-    map.restore({ slab, rug, boards, kept, low_table });
+    const MappedObject basket =
+        solid(map, 6, "basket", 9.0F, { 10.0, 0.0, 0.0 }, { 10.4, 0.3, 0.12 });
+    map.restore({ slab, rug, boards, kept, low_table, basket });
 
     const std::vector<std::string> removed = map.cleanUp({});
     EXPECT_THAT(removed, testing::ElementsAre("1 table (the floor)", "3 rug (the floor)"));

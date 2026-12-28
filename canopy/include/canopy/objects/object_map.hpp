@@ -404,7 +404,8 @@ struct FusionOutcome
 /// inside another floor-standing object.
 struct CleanupParams
 {
-    double floor_top = 0.14;  ///< An object whose top is this low is the floor, m...
+    double floor_top    = 0.14;  ///< An object whose top is this low is the floor, m...
+    double floor_extent = 0.6;   ///< ...when it is this long: a basket or a shoe is as low, m...
     /// ...unless it is one of these and the describer did not call it floor.
     std::vector<std::string> flat_labels{ "rug", "mat", "carpet", "doormat" };
     double floor_standing = 0.15;  ///< Objects whose bottom is this low stand on the floor, m.

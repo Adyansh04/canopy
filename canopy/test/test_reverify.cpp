@@ -203,6 +203,29 @@ TEST(Reverify, LooksAgainAtAnObjectNotSeenForAWhileWhenAsked)
     }
 }
 
+TEST(Reverify, LooksFromFartherWhereNoNearerStandIsFree)
+{
+    // Furniture fills the room up to 3.1 m from the thing in its corner.
+    Patrol                patrol = Patrol::fresh();
+    const Eigen::Vector2d corner(9.6, 6.4);
+    cv::Mat               plan = patrol.snapshot.plan.clone();
+    cv::circle(
+        plan,
+        cv::Point(cellsOf(corner.x()), cellsOf(corner.y())),
+        cellsOf(3.1 - patrol.planner.params().standClearance()),
+        cv::Scalar(kOccupied),
+        cv::FILLED);
+    patrol.snapshot.plan    = plan;
+    patrol.snapshot.objects = { thing(4, corner.x(), corner.y(), 0.0) };
+    const StrategyPlan look = patrol.next();
+    ASSERT_EQ(look.plan.status, PlanStatus::kViewpoint) << look.plan.reason;
+    EXPECT_EQ(look.plan.viewpoint.target, 4);
+    const double away =
+        (Eigen::Vector2d(look.plan.viewpoint.x, look.plan.viewpoint.y) - corner).norm();
+    EXPECT_GT(away, 3.0);
+    EXPECT_LT(away, 3.4);
+}
+
 TEST(Reverify, OneStandLooksAtAllThatStandsTogether)
 {
     Patrol patrol           = Patrol::fresh();
