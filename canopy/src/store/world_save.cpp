@@ -211,6 +211,14 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
             }
             yaml << YAML::EndSeq;
         }
+        if (object.look.stamp > 0.0)
+        {
+            yaml << YAML::Key << "look" << YAML::Value << YAML::Flow << YAML::BeginMap;
+            yaml << YAML::Key << "t" << YAML::Value << object.look.stamp;
+            yaml << YAML::Key << "shown" << YAML::Value << object.look.shown;
+            yaml << YAML::Key << "hidden" << YAML::Value << object.look.hidden;
+            yaml << YAML::Key << "behind" << YAML::Value << object.look.behind << YAML::EndMap;
+        }
         if (!object.words.empty())
         {
             yaml << YAML::Key << "words" << YAML::Value << YAML::DoubleQuoted << object.words;
@@ -239,6 +247,12 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
             putPlace(yaml, place);
         }
         yaml << YAML::EndSeq << YAML::EndMap;
+    }
+    yaml << YAML::EndSeq;
+    yaml << YAML::Key << "told_apart" << YAML::Value << YAML::Flow << YAML::BeginSeq;
+    for (const auto& [one, other] : world.told_apart)
+    {
+        yaml << YAML::BeginSeq << one << other << YAML::EndSeq;
     }
     yaml << YAML::EndSeq;
     yaml << YAML::Key << "events" << YAML::Value << YAML::BeginSeq;
@@ -347,8 +361,9 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
     return failure;
 }
 
-std::string
-saveOccupancy(const std::string& directory, const cv::Mat& cells, const GridGeometry& geometry)
+std::string saveOccupancy(
+    const std::string& directory, const std::string& name, const cv::Mat& cells,
+    const GridGeometry& geometry)
 {
     if (cells.type() != CV_8UC1 || cells.rows != geometry.height || cells.cols != geometry.width)
     {
@@ -379,7 +394,7 @@ saveOccupancy(const std::string& directory, const cv::Mat& cells, const GridGeom
         }
     }
     std::string failure =
-        writeAtomically(root / "map.pgm", image, std::ios::out | std::ios::binary);
+        writeAtomically(root / (name + ".pgm"), image, std::ios::out | std::ios::binary);
     if (!failure.empty())
     {
         return failure;
@@ -387,12 +402,12 @@ saveOccupancy(const std::string& directory, const cv::Mat& cells, const GridGeom
     std::ostringstream yaml;
     yaml.precision(9);
     yaml
-        << "image: map.pgm\nmode: trinary\nresolution: " << geometry.resolution << "\norigin: ["
-        << geometry.origin_x << ", " << geometry.origin_y
+        << "image: " << name << ".pgm\nmode: trinary\nresolution: " << geometry.resolution
+        << "\norigin: [" << geometry.origin_x << ", " << geometry.origin_y
         << ", 0]\nnegate: 0\n"
         // 205 reads back as occupancy 0.196; a free threshold above it would serve unknown as free.
         << "occupied_thresh: 0.65\nfree_thresh: 0.196\n";
-    return writeAtomically(root / "map.yaml", yaml.str(), std::ios::out);
+    return writeAtomically(root / (name + ".yaml"), yaml.str(), std::ios::out);
 }
 
 std::string saveCrops(const std::string& directory, const Crops& crops)

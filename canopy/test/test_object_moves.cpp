@@ -382,13 +382,13 @@ TEST_F(Twins, OfTwoColoursAreToldApart)
     ColourSignature red{};
     red[0] = 1.0F;
     ColourSignature blue{};
-    blue[8] = 1.0F;
-    map_.setColour(left_id_, red);
-    map_.setColour(right_id_, blue);
+    blue[8]                      = 1.0F;
+    map_.find(left_id_)->colour  = red;
+    map_.find(right_id_)->colour = blue;
     see({ first_, second_ }, { first_, second_ }, 30.0);
     // The colours of what is seen come with its best view, before it is confirmed.
-    map_.setColour(idNear(first_), red);
-    map_.setColour(idNear(second_), blue);
+    map_.find(idNear(first_))->colour  = red;
+    map_.find(idNear(second_))->colour = blue;
     for (const double stamp : { 31.1, 32.2, 33.3 })
     {
         see({ first_, second_ }, { first_, second_ }, stamp);

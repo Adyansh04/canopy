@@ -5,7 +5,8 @@
         odom_topic:=/odom cloud_topic:=/lidar/points detector:=true describe:=true
 
 world_dir keeps the rooms, objects and camera coverage between runs, with the map they were built
-on (map.pgm, map.yaml) and a picture of both (semantic_map.png); empty keeps them in memory.
+on (map.pgm, map.yaml), its floor plan and a picture of both (semantic_map.png); empty keeps them in
+memory.
 
 cameras lists name=namespace pairs, a bare name meaning /<name>. Each camera's driver is read
 under its namespace as a RealSense driver names it (color/image_raw,

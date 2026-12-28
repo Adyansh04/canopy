@@ -125,7 +125,8 @@ ObjectMap::offExpected(const MappedObject& old, const MappedObject& fresh, bool 
 
 double ObjectMap::moveWorth(const MappedObject& old, const MappedObject& fresh) const
 {
-    if (old.id == fresh.id || fresh.first_seen < old.last_seen || !alike(old, fresh))
+    if (old.id == fresh.id || fresh.first_seen < old.last_seen || !alike(old, fresh) ||
+        told_apart_.contains({ std::min(old.id, fresh.id), std::max(old.id, fresh.id) }))
     {
         return 0.0;
     }
@@ -230,7 +231,7 @@ bool ObjectMap::awaitsItsSupport(const MappedObject& object) const
            under->existence.missedSinceDetected();
 }
 
-void ObjectMap::rememberPlace(MappedObject& object, double now) const
+void ObjectMap::rememberPlace(MappedObject& object) const
 {
     const ExpectedPlace* guess = object.guess();
     if (guess != nullptr && guess->why == ExpectedPlace::Why::kPutDown)
@@ -245,7 +246,7 @@ void ObjectMap::rememberPlace(MappedObject& object, double now) const
           .z_max   = object.z_max,
           .support = object.support,
           .room    = {},
-          .since   = now,
+          .since   = object.last_seen,
           .detail  = {} },
         params_.expectation);
 }
@@ -496,7 +497,7 @@ void ObjectMap::linkMove(int gone, int moved, double now)
     const std::vector<int> riders = stood ? std::vector<int>{} : standingOn(old, fresh.first_seen);
     if (!stood && !as_expected)
     {
-        rememberPlace(old, now);
+        rememberPlace(old);
     }
     settlePlaces(old.expected, fresh.last_seen);
     // Where an operator drew its box is where it stood.

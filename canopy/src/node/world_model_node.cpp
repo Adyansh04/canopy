@@ -402,8 +402,24 @@ void WorldModelNode::advertise()
             const canopy_msgs::srv::ForgetViews::Response::SharedPtr& response) {
             serve("forget_views", *response, [&] { onForgetViews(request, response); });
         });
-    segment_client_ = create_client<canopy_msgs::srv::Segment>(views_segmenter_);
-    set_pace_srv_   = create_service<canopy_msgs::srv::SetPace>(
+    segment_client_    = create_client<canopy_msgs::srv::Segment>(views_segmenter_);
+    change_report_srv_ = create_service<canopy_msgs::srv::ChangeReport>(
+        "~/change_report",
+        [this](
+            const canopy_msgs::srv::ChangeReport::Request::SharedPtr&  request,
+            const canopy_msgs::srv::ChangeReport::Response::SharedPtr& response) {
+            answer("change_report", *response, [&] { onChangeReport(request, response); });
+        },
+        rclcpp::ServicesQoS(),
+        query_group_);
+    judge_change_srv_ = create_service<canopy_msgs::srv::JudgeChange>(
+        "~/judge_change",
+        [this](
+            const canopy_msgs::srv::JudgeChange::Request::SharedPtr&  request,
+            const canopy_msgs::srv::JudgeChange::Response::SharedPtr& response) {
+            serve("judge_change", *response, [&] { onJudgeChange(request, response); });
+        });
+    set_pace_srv_ = create_service<canopy_msgs::srv::SetPace>(
         "~/set_pace",
         [this](
             const canopy_msgs::srv::SetPace::Request::SharedPtr&  request,
@@ -570,6 +586,8 @@ void WorldModelNode::release()
     search_views_srv_.reset();
     get_view_srv_.reset();
     forget_views_srv_.reset();
+    change_report_srv_.reset();
+    judge_change_srv_.reset();
     segment_client_.reset();
     view_search_.reset();
     save_srv_.reset();

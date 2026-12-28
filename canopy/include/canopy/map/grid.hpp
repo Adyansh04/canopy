@@ -174,6 +174,16 @@ remapLayer(const std::vector<T>& layer, const GridGeometry& from, const GridGeom
  */
 [[nodiscard]] cv::Mat settleEnclosedUnknown(const cv::Mat& cells, const cv::Mat& furniture = {});
 
+/**
+ * @brief A map as a scan shows it: walls and furniture by their surfaces, unknown behind them.
+ * @details An occupied cell that touches no free one, corners included, becomes unknown. Furniture
+ * filled in would let a localiser slide into it, every cell of it as good a match for the scan as
+ * its edge.
+ *
+ * @param cells Cell classes, CV_8UC1.
+ */
+[[nodiscard]] cv::Mat surfacesOnly(const cv::Mat& cells);
+
 /// How far completeMap() carries solid across unknown, in cells.
 struct PlanGaps
 {

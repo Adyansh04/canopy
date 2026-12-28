@@ -91,6 +91,13 @@ WorldModelNode::toMessage(const WorldSnapshot& world, const MappedObject& object
     {
         out.may_be.push_back(objectId(id));
     }
+    if (object.look.stamp > 0.0)
+    {
+        out.looked_at   = detail::stampOf(object.look.stamp);
+        out.look_shown  = object.look.shown;
+        out.look_hidden = object.look.hidden;
+        out.hidden_by   = object.look.behind > 0 ? objectId(object.look.behind) : std::string{};
+    }
     if (const ExpectedPlace* guess = object.guess())
     {
         out.expected.push_back(toMessage(world, *guess, out.existence));

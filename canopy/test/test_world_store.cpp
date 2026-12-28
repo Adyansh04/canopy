@@ -126,7 +126,7 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     const cv::Mat other = (cv::Mat_<std::uint8_t>(1, 3) << kOccupied, kOccupied, kFree);
     EXPECT_TRUE(worldFits(*loaded, same, snapshot.geometry));
     EXPECT_FALSE(worldFits(*loaded, other, snapshot.geometry));
-    // Its floor plan, as map_server serves map.pgm back, fits as well.
+    // Its floor plan, which worlds from before floor_plan.pgm have in map.pgm, fits as well.
     const cv::Mat served = (cv::Mat_<std::uint8_t>(1, 3) << kFree, kOccupied, kOccupied);
     EXPECT_TRUE(worldFits(*loaded, served, snapshot.geometry));
     EXPECT_EQ(loaded->next_room, 4);
@@ -393,9 +393,9 @@ TEST(WorldStore, SavesTheMapAsMapServerReadsIt)
         (cv::Mat_<std::uint8_t>(2, 3) << kFree, kOccupied, kUnknown, kUnknown, kFree, kOccupied);
     const std::string directory =
         (std::filesystem::temp_directory_path() / "canopy_map_save").string();
-    ASSERT_EQ(saveOccupancy(directory, cells, geometry), "");
+    ASSERT_EQ(saveOccupancy(directory, "floor_plan", cells, geometry), "");
 
-    std::ifstream pgm(directory + "/map.pgm", std::ios::binary);
+    std::ifstream pgm(directory + "/floor_plan.pgm", std::ios::binary);
     const std::string bytes((std::istreambuf_iterator<char>(pgm)), std::istreambuf_iterator<char>());
     // Closed before the directory goes: on NFS an open file cannot be removed.
     pgm.close();
@@ -410,14 +410,31 @@ TEST(WorldStore, SavesTheMapAsMapServerReadsIt)
     EXPECT_EQ(static_cast<unsigned char>(bytes[header.size() + 4]), 0);
     EXPECT_EQ(static_cast<unsigned char>(bytes[header.size() + 5]), 205);
 
-    std::ifstream     yaml_file(directory + "/map.yaml");
+    std::ifstream     yaml_file(directory + "/floor_plan.yaml");
     const std::string yaml(
         (std::istreambuf_iterator<char>(yaml_file)),
         std::istreambuf_iterator<char>());
     yaml_file.close();
+    EXPECT_THAT(yaml, ::testing::HasSubstr("image: floor_plan.pgm"));
     EXPECT_THAT(yaml, ::testing::HasSubstr("origin: [-1, 2, 0]"));
     EXPECT_THAT(yaml, ::testing::HasSubstr("free_thresh: 0.196"));
     std::filesystem::remove_all(directory);
+}
+
+TEST(WorldStore, FitsAMapThatIsFilledInBehindTheSameSurfaces)
+{
+    // A 20 x 20 floor with an 8 x 8 cupboard, drawn solid when the world was built.
+    const GridGeometry geometry{ 0.05, 0.0, 0.0, 20, 20 };
+    cv::Mat            solid(20, 20, CV_8UC1, cv::Scalar(kFree));
+    solid(cv::Rect(6, 6, 8, 8)).setTo(kOccupied);
+    SavedWorld world;
+    world.geometry = geometry;
+    world.cells.assign(solid.datastart, solid.dataend);
+    EXPECT_TRUE(worldFits(world, surfacesOnly(solid), geometry));
+    // Moved by three cells it is another map.
+    cv::Mat moved(20, 20, CV_8UC1, cv::Scalar(kFree));
+    moved(cv::Rect(9, 9, 8, 8)).setTo(kOccupied);
+    EXPECT_FALSE(worldFits(world, moved, geometry));
 }
 
 TEST(WorldStore, KeepsOneCropFilePerObjectThatHasACrop)

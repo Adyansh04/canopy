@@ -131,14 +131,15 @@ bool worldFits(
     {
         return false;
     }
-    const auto* now        = cells.ptr<std::uint8_t>(0);
-    const auto  agree_with = [&](const std::vector<std::uint8_t>& saved) {
-        std::size_t agree = 0;
-        for (std::size_t index = 0; index < saved.size(); ++index)
-        {
-            agree += static_cast<std::size_t>(saved[index] == now[index]);
-        }
-        return static_cast<double>(agree) >= min_agreement * static_cast<double>(saved.size());
+    const cv::Mat now        = surfacesOnly(cells);
+    const auto    agree_with = [&](const std::vector<std::uint8_t>& classes) {
+        const cv::Mat then(
+            geometry.height,
+            geometry.width,
+            CV_8UC1,
+            const_cast<std::uint8_t*>(classes.data()));  // Read only, as cv::Mat cannot say.
+        return cv::countNonZero(surfacesOnly(then) == now) >=
+               min_agreement * static_cast<double>(classes.size());
     };
     return agree_with(world.cells) ||
            (world.plan.size() == world.cells.size() && agree_with(world.plan));
@@ -260,6 +261,13 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
                 });
                 object.colour = colour;
             }
+            if (const YAML::Node look = node["look"])
+            {
+                object.look = { .stamp  = look["t"].as<double>(0.0),
+                                .shown  = look["shown"].as<float>(0.0F),
+                                .hidden = look["hidden"].as<float>(0.0F),
+                                .behind = look["behind"].as<int>(0) };
+            }
             for (const YAML::Node& place : node["expected"])
             {
                 if (auto read = placeFrom(place))
@@ -301,6 +309,10 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
                 }
             }
             world.told.push_back(std::move(thing));
+        }
+        for (const YAML::Node& pair : yaml["told_apart"])
+        {
+            world.told_apart.emplace(pair[0].as<int>(), pair[1].as<int>());
         }
         for (const YAML::Node& node : yaml["events"])
         {

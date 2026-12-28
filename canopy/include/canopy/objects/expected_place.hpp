@@ -37,7 +37,7 @@ struct ExpectedPlace
     double      z_max   = 0.0;
     int         support = 0;  ///< Id of the object it would stand on there, 0 for none known.
     std::string room;         ///< The room's id, when nobody said where in it.
-    double      since = 0.0;  ///< When the reason came about, s.
+    double      since = 0.0;  ///< When the reason came about, or it was last seen there, s.
     int         times = 1;    ///< How often it has stood there.
     /// When a look last found the place empty, s.
     double      last_empty = -std::numeric_limits<double>::infinity();

@@ -152,10 +152,9 @@
     # rooms below unlikely_share; done when a look leaves a match believed above found_belief within
     # verify_max_range_m, or, with nothing left to search, on a believed match it could never stand
     # near).
-    # reverify patrols a long session: objects believed below verify_below, or not detected for
-    # verify_unseen_s, looked at again, then rooms whose floor was seen within coverage.max_age_s
-    # on less than fresh_floor_share of it looked around with look_headings headings from their
-    # most open spot.
+    # reverify patrols a long session: each look goes where a change is likeliest for the seconds it
+    # takes, then rooms whose floor was seen within coverage.max_age_s on less than
+    # fresh_floor_share of it are looked around with look_headings headings from their most open spot.
     strategies: ["room_by_room", "two_pass", "frontier", "coverage", "target_search", "reverify"]
     default_strategy: "room_by_room"
     # Several robots sharing this world model: robots, such as ["a", "b"], each with
@@ -196,13 +195,24 @@
         look_cost_m: 3.0
         least_share: 0.05
       reverify:
-        # Between objects.existence's stale_below (0.3) and certain: a look settles it early.
+        # What gets a look: objects believed below verify_below (between objects.existence's
+        # stale_below, 0.3, and certain: a look settles it early), those whose like has turned up
+        # elsewhere since, the places a missing one may be at, and tops where something was likely
+        # put down since they were seen, one thing in additions_mean_h, h, on each.
         verify_below: 0.5
+        additions_mean_h: 24.0
         # Objects not detected for this long are looked at too, s; 0 looks only at doubtful ones.
         # A patrol after furniture may have moved needs it: an old place seen empty is what lets
         # the object found elsewhere keep its id.
         verify_unseen_s: 0.0
-        verify_standoff_m: 0.8
+        # Farthest a look tells anything from, m: within objects.miss_range.
+        look_range_m: 3.0
+        # What a change of an object matters, by label, against 1 for all others: two lists of one
+        # length, such as important_labels: ["laptop", "medicine"], importance: [3.0, 10.0].
+        # important_labels: []
+        # importance: []
+        # The patrol ends after this long, s; 0 when nothing is left to look at.
+        budget_s: 0.0
         fresh_floor_share: 0.5
         look_headings: 4
     source:

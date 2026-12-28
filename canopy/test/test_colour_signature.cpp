@@ -11,6 +11,7 @@
 #include <numeric>
 #include <vector>
 
+#include "canopy/observations/camera_lift.hpp"
 #include "canopy/observations/colour_signature.hpp"
 
 namespace canopy

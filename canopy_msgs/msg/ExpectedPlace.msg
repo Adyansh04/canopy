@@ -25,8 +25,8 @@ string support_id
 # takes it to 0, and time gives it back.
 float32 share
 
-# When the reason came about, how often the object has stood here, and the robot that put it down, the
-# person who said so or the id of the picture (SavedView).
+# When the reason came about (stood_here: when it was last seen here), how often the object has stood
+# here, and the robot that put it down, the person who said so or the id of the picture (SavedView).
 builtin_interfaces/Time since
 uint32 times
 string detail

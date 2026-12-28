@@ -57,7 +57,7 @@ int ObjectMap::pickUp(const Grasp& grasp)
         object    = std::move(*known);
         held.from = object.box_centre;
         objects_.erase(known);
-        rememberPlace(object, grasp.stamp);
+        rememberPlace(object);
         settlePlaces(object.expected, grasp.stamp);
     }
     else

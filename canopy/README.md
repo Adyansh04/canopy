@@ -177,6 +177,28 @@ outlook from standstill, with its depth and the camera's pose, in `views/` under
   `~/forget_views` deletes those of a room or a time, with the objects' crops. `views.enabled: false`
   keeps none.
 
+### What has changed (`change_report`, `~/change_report`)
+
+A report since a moment, or since a saved world was resumed, names each object once with what became
+of it, room by room, with a picture of its place from before and from after:
+
+| Change | When |
+|---|---|
+| `moved` | It stands elsewhere, or is in a robot's hand. |
+| `missing` | Looks past its place found it gone. |
+| `replaced` | The same, and something that came later stands there; or something that fills its place whole does. |
+| `new` | It appeared since, and which missing object it may be. |
+| `unseen` | Nobody knows: its place was not looked at, was hidden (and by what), shows something no detector called by this name, or was seen past only once. |
+
+- A look counts how much of an object's place it showed and how much something nearer hid. Too little
+  in view is no absence: the object stays believed, and the look is kept with it
+  (`WorldObject.look_shown`, `look_hidden`, `hidden_by`).
+- Two things of one size that were swapped are told apart when what stands there is called something
+  the object never was and looks nothing like it, by its embedding or colours. Another name alone is
+  the same thing, taken for something else.
+- `~/judge_change` takes a person's word on a change: still there, gone, no such thing, or not the same
+  one. It counts until the next look, but two things a person has told apart are never one again.
+
 ### Finding things (`query`, `object_search`)
 
 - A query matches an object's id (`O12`), or its label or name in the room table's words: full
@@ -269,6 +291,7 @@ multi-threaded`, or the queries wait for fusion.
 | Srv | `~/look_now` | `canopy_msgs/LookNow`: looks at what the cameras show now and answers once it is in the world, with what changed and the objects it saw |
 | Srv | `~/set_pace` | `canopy_msgs/SetPace`: holds how often canopy looks, for a while |
 | Srv | `~/report_handling` | `canopy_msgs/ReportHandling`: a robot's hand has picked, placed or lost an object, which keeps its id through it |
+| Srv | `~/change_report`, `~/judge_change` | `canopy_msgs/ChangeReport`, `JudgeChange`: what is different since a moment and what could not be checked, with pictures, and a person's word on it |
 | Srv | `~/search_views`, `~/get_view`, `~/forget_views` | `canopy_msgs/SearchViews`, `GetView`, `ForgetViews`: the pictures kept, looked through for any words, shown, and deleted |
 | Srv | `~/tell_place` | `canopy_msgs/TellPlace`: where something is on a person's word, which a search looks at first and the next sighting settles |
 | Srv | `~/save` | `std_srvs/Trigger`: writes the world to `world_dir` (it also saves every minute while something changes), unless someone else changed it on disk since |
@@ -293,8 +316,9 @@ multi-threaded`, or the queries wait for fusion.
 
 | File | What it is |
 |---|---|
-| `map.pgm`, `map.yaml` | The floor plan, as `map_saver` writes it: SLAM's map with every room closed and furniture solid. |
-| `semantic_map.png` | That plan with rooms tinted and named, and every object's box and label. |
+| `map.pgm`, `map.yaml` | The map a robot localises on when it resumes this world: the one it was built on, as `map_saver` writes it, by its surfaces. What lies behind one is unknown, as a scan leaves it; filled in, it would draw a localiser into the furniture. |
+| `floor_plan.pgm`, `floor_plan.yaml` | The floor plan for people and the map editor: that map with every room closed and furniture solid. |
+| `semantic_map.png` | The plan with rooms tinted and named, and every object's box and label. |
 | `world.yaml` | Rooms and objects in plain text: ids, names, types, boxes, what rests on what, the newest `max_events` of what happened to them, and the words tasks had detectors look for. |
 | `objects.bin`, `coverage.bin`, `crops/` | Object voxels, what the camera has seen with the map SLAM made and when, and each object's best view. |
 | `wall_hits.png` | The LiDAR's returns at wall height, to rebuild the floor plan offline. |
@@ -373,11 +397,18 @@ within `verify_max_range_m` sees one and leaves it believed above `found_belief`
 to search, with a believed match no close look saw again (the answer says so); otherwise with no
 `target_id`.
 
-`reverify` patrols a long session: it looks again at each object believed below `verify_below`,
-or, with `verify_unseen_s` above 0, not detected for that long, nearest first; a look that sees
-through an object's old place lets one found elsewhere keep its id. Then it looks around each room whose floor was seen within `coverage.max_age_s` on
-less than `fresh_floor_share` of it, from the room's most open spot. It answers done once nothing
-is left in doubt; the next request starts another patrol.
+`reverify` patrols a long session. Each look goes to the stand and heading that show the most worth
+looking at for the seconds of walking and looking: how likely a change is there, times what it matters
+(`importance`, by label). Worth a look are
+
+- objects believed below `verify_below`, not detected for `verify_unseen_s` (when that is set), or
+  whose like has turned up elsewhere since they were seen;
+- the places a missing object may be at;
+- tops on which something was likely put down since they were last seen (`additions_mean_h`).
+
+One stand looks at all that stands together, and a thing the first look did not settle gets one more
+from elsewhere. Then it looks around each room whose floor the cameras saw too long ago. It ends when
+nothing is left, or after `budget_s`.
 
 Each viewpoint says what it is for in `kind`: `frontier`, `coverage`, `look_around`, `verify` or
 `reverify` (with the object in `target_id` when it is about one).

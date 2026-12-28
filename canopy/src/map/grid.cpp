@@ -120,6 +120,15 @@ double dominantAxis(const cv::Mat& cells)
     return std::fmod(fine + quarter, quarter);
 }
 
+cv::Mat surfacesOnly(const cv::Mat& cells)
+{
+    cv::Mat beside_free;
+    cv::dilate(cells == kFree, beside_free, cv::Mat::ones(3, 3, CV_8UC1));
+    cv::Mat out = cells.clone();
+    out.setTo(kUnknown, (cells == kOccupied) & ~beside_free);
+    return out;
+}
+
 cv::Mat settleEnclosedUnknown(const cv::Mat& cells, const cv::Mat& furniture)
 {
     cv::Mat   labels;

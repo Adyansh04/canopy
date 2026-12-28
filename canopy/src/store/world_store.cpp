@@ -72,6 +72,8 @@ std::string setAsideWorld(const std::string& directory, std::string& aside)
                               "coverage.bin",
                               "map.pgm",
                               "map.yaml",
+                              "floor_plan.pgm",
+                              "floor_plan.yaml",
                               "semantic_map.png",
                               "wall_hits.png",
                               "scene_graph.json",

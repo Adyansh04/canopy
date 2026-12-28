@@ -82,7 +82,7 @@ class MirrorsCanopyTest(unittest.TestCase):
 class EditorTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(tempfile.mkdtemp(prefix="canopy_editor_test_"))
-        for name in ("world.yaml", "objects.bin", "map.pgm", "map.yaml"):
+        for name in ("world.yaml", "objects.bin", "floor_plan.pgm", "floor_plan.yaml"):
             shutil.copy(EXAMPLE / name, self.directory / name)
         self.world = edits.World(self.directory)
 
@@ -315,11 +315,19 @@ class EditorTest(unittest.TestCase):
         (self.directory / "world.yaml").unlink()
         self.assertTrue(self.world.view()["objects"])
 
+    def test_reads_the_plan_of_a_world_from_before_floor_plan_yaml(self):
+        size = self.world.view()["map"]["width"]
+        for suffix in ("pgm", "yaml"):
+            (self.directory / f"floor_plan.{suffix}").rename(self.directory / f"map.{suffix}")
+        meta = self.directory / "map.yaml"
+        meta.write_text(meta.read_text().replace("floor_plan.pgm", "map.pgm"))
+        self.assertEqual(edits.World(self.directory).view()["map"]["width"], size)
+
     def test_a_new_floor_plan_has_another_crc(self):
         crc = self.world.view()["map"]["crc"]
-        plan = bytearray((self.directory / "map.pgm").read_bytes())
+        plan = bytearray((self.directory / "floor_plan.pgm").read_bytes())
         plan[-1] ^= 0xFF
-        (self.directory / "map.pgm").write_bytes(bytes(plan))
+        (self.directory / "floor_plan.pgm").write_bytes(bytes(plan))
         edits.World(self.directory).save()
         self.assertNotEqual(self.world.view()["map"]["crc"], crc)
 

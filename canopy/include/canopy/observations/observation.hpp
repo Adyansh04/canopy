@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "canopy/map/coverage_map.hpp"
+#include "canopy/observations/colour_signature.hpp"
 
 namespace canopy
 {
@@ -76,6 +77,7 @@ struct Observation
     std::optional<OrientedBox>       box;           ///< When the source measures one.
     std::span<const float>           embedding;     ///< Empty, or L2-normalised; held by the batch.
     std::optional<CropView>          crop;          ///< When an image shows it.
+    std::optional<ColourSignature>   colour;        ///< When a sharp one shows it in colour.
     /// Whether the view went past its top, when the source can tell; else read from the points.
     std::optional<bool>            top_seen;
     Eigen::Vector3f                sensor_origin = Eigen::Vector3f::Zero();  ///< Map frame, m.

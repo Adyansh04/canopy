@@ -16,7 +16,9 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "canopy/objects/object_map.hpp"
@@ -28,16 +30,17 @@ namespace canopy
 /// Everything a saved world holds, as saveWorld() writes it and loadWorld() reads it.
 struct SavedWorld
 {
-    GridGeometry               geometry;
-    std::vector<std::uint8_t>  cells;  ///< Cell classes of the map it was built on.
-    std::vector<std::uint8_t>  plan;   ///< The floor plan saved as map.pgm; empty from old saves.
-    int                        next_room   = 1;
-    int                        next_object = 1;    ///< Ids are never reused, nor their crops.
-    double                     voxel       = 0.0;  ///< Objects' voxel edge, m; 0 from old saves.
-    std::vector<RoomRecord>    rooms;
-    std::vector<MappedObject>  objects;
-    std::vector<ObjectEvent>   events;  ///< What happened to the objects; empty from old saves.
-    std::vector<ToldThing>     told;    ///< Where people said things are that are not on the map.
+    GridGeometry                  geometry;
+    std::vector<std::uint8_t>     cells;  ///< Cell classes of the map it was built on.
+    std::vector<std::uint8_t>     plan;  ///< Its floor plan (floor_plan.pgm); empty from old saves.
+    int                           next_room   = 1;
+    int                           next_object = 1;    ///< Ids are never reused, nor their crops.
+    double                        voxel       = 0.0;  ///< Objects' voxel edge, m; 0 from old saves.
+    std::vector<RoomRecord>       rooms;
+    std::vector<MappedObject>     objects;
+    std::vector<ObjectEvent>      events;  ///< What happened to the objects; empty from old saves.
+    std::vector<ToldThing>        told;  ///< Where people said things are that are not on the map.
+    std::set<std::pair<int, int>> told_apart;  ///< Objects a person said are not one.
     std::vector<std::string>   words;  ///< What tasks had detectors look for; empty from old saves.
     std::vector<std::uint8_t>  quality;
     std::vector<std::uint8_t>  surface_quality;
@@ -77,8 +80,9 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world);
 
 /**
  * @brief Whether a saved world belongs on this map: same grid within a centimetre, and nearly
- * every cell classed alike, as the map it was built on or as its floor plan (map.pgm, which is
- * what map_server serves back). A new map does not fit.
+ * every cell classed alike, as the map it was built on or as its floor plan, which worlds from
+ * before floor_plan.pgm have in map.pgm. What lies behind a surface counts for nothing
+ * (surfacesOnly()). A new map does not fit.
  *
  * @param world      The saved world.
  * @param cells         Cell classes of the current map on @p geometry, CV_8UC1.
@@ -90,14 +94,16 @@ bool worldFits(
     double min_agreement = 0.97);
 
 /**
- * @brief Writes a map as map.pgm and map.yaml, as map_saver would, so the map the world was built
- * on is kept beside it and map_server can serve it back.
+ * @brief Writes a map as <name>.pgm and <name>.yaml, as map_saver would and map_server reads them.
  *
+ * @param name  `map` for the map a robot localises on when the world is resumed, `floor_plan` for
+ * the closed plan people and the map editor look at.
  * @param cells Cell classes on @p geometry, CV_8UC1.
  * @return An empty string on success, else what failed.
  */
-std::string
-saveOccupancy(const std::string& directory, const cv::Mat& cells, const GridGeometry& geometry);
+std::string saveOccupancy(
+    const std::string& directory, const std::string& name, const cv::Mat& cells,
+    const GridGeometry& geometry);
 
 /// Which write of world.yaml is on disk: every save renames a new file into place.
 struct WorldStamp

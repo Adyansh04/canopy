@@ -14,10 +14,10 @@
 #include <cstdint>
 #include <optional>
 
-#include "canopy/observations/camera_lift.hpp"
-
 namespace canopy
 {
+
+struct MaskInput;
 
 inline constexpr std::size_t kHueBins  = 12;
 inline constexpr std::size_t kGreyBins = 4;

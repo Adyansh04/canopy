@@ -25,6 +25,13 @@ namespace
 /// The index of no object: a detection that joined none.
 constexpr std::size_t kNoObject = std::numeric_limits<std::size_t>::max();
 
+/// Two sightings of one thing are hardly ever less alike than this, by embedding and by colours.
+constexpr double kUnlikeLooks   = 0.7;
+constexpr double kUnlikeColours = 0.5;
+
+/// Sightings that settle what an object is called and looks like.
+constexpr int kEstablished = 3;
+
 }  // namespace
 
 double ObjectMap::overlap(
@@ -192,6 +199,7 @@ void ObjectMap::absorb(
         object.words.clear();
     }
     settlePlaces(object.expected, observation.stamp);
+    object.look = {};
     std::vector<std::uint64_t> merged;
     merged.reserve(object.voxels.size() + detection.voxels.size());
     std::set_union(
@@ -294,8 +302,28 @@ void ObjectMap::absorbView(
     if (view_score > object.best_view_score)
     {
         object.best_view_score = view_score;
+        object.colour          = observation.colour ? observation.colour : object.colour;
         outcome.best_view      = true;
     }
+}
+
+bool ObjectMap::contradicts(const Observation& seen, const MappedObject& object) const
+{
+    if (object.observations < kEstablished || object.touchedByOperator() ||
+        object.guess() != nullptr || detail::labelShare(object, std::string(seen.label)) > 0.0)
+    {
+        return false;
+    }
+    const bool looks   = !seen.embedding.empty() && !object.embedding.empty();
+    const bool colours = seen.colour && object.colour;
+    double     likest  = similarity(seen.embedding, object.embedding);
+    for (const Embedding& view : object.views)
+    {
+        likest = std::max(likest, similarity(seen.embedding, view));
+    }
+    // By the name alone it may be the same thing, taken for something else.
+    return (looks || colours) && (!looks || likest < kUnlikeLooks) &&
+           (!colours || colourLikeness(*seen.colour, *object.colour) < kUnlikeColours);
 }
 
 std::vector<std::size_t>
@@ -326,7 +354,8 @@ ObjectMap::match(std::span<const Observation> observations, const std::vector<bo
                 continue;
             }
             const double reach = params_.match_radius + (0.5 * object.box_size.maxCoeff());
-            if ((object.centroid - detection.centroid).head<2>().norm() > reach)
+            if ((object.centroid - detection.centroid).head<2>().norm() > reach ||
+                contradicts(seen, object))
             {
                 continue;
             }

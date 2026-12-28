@@ -22,7 +22,8 @@ string room_id
 # stood on.
 string other_id
 
-# removed: why, such as "clean-up: floor". told: who said so.
+# removed: why, such as "clean-up: floor". told: who said so; appeared and missing: the same, where a
+# person's word and no look made it so.
 string detail
 
 # moved, placed and rode_along: where it stood before, map frame; z unused.

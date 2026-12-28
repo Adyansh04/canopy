@@ -49,7 +49,8 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
         world.objects.push_back(held.object);
     }
     world.events.assign(objects_.events().begin(), objects_.events().end());
-    world.told = objects_.told();
+    world.told       = objects_.told();
+    world.told_apart = objects_.toldApart();
     world.words.assign(words_.begin(), words_.end());
     for (MappedObject& object : world.objects)
     {
@@ -116,15 +117,26 @@ WorldModelNode::SaveOutcome WorldModelNode::writeSave(const SaveJob& job) const
     last_write_                           = { job.stamp_read, outcome.stamp };
     const std::filesystem::path directory = world_dir_;
     outcome.failure                       = saveCrops(world_dir_, job.crops);
-    // The floor plan as map.pgm and map.yaml, and a picture of the semantic map, beside it.
+    // The map to localise on, the floor plan, and a picture of the semantic map.
+    const GridGeometry& geometry = job.world.geometry;
     if (outcome.failure.empty())
     {
-        outcome.failure = saveOccupancy(world_dir_, job.plan, job.world.geometry);
+        const cv::Mat cells(
+            geometry.height,
+            geometry.width,
+            CV_8UC1,
+            const_cast<std::uint8_t*>(
+                job.world.cells.data()));  // Read only, as cv::Mat cannot say.
+        outcome.failure = saveOccupancy(world_dir_, "map", surfacesOnly(cells), geometry);
+    }
+    if (outcome.failure.empty())
+    {
+        outcome.failure = saveOccupancy(world_dir_, "floor_plan", job.plan, geometry);
     }
     if (outcome.failure.empty() &&
         !cv::imwrite(
             (directory / "semantic_map.png").string(),
-            renderWorld(job.plan, job.world.geometry, job.room_labels, job.rooms, job.objects)))
+            renderWorld(job.plan, geometry, job.room_labels, job.rooms, job.objects)))
     {
         outcome.failure = "cannot write semantic_map.png";
     }

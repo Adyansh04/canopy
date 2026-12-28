@@ -25,10 +25,12 @@
 #include <canopy_msgs/msg/object_event.hpp>
 #include <canopy_msgs/msg/room_array.hpp>
 #include <canopy_msgs/msg/world_object_array.hpp>
+#include <canopy_msgs/srv/change_report.hpp>
 #include <canopy_msgs/srv/find_objects.hpp>
 #include <canopy_msgs/srv/forget_views.hpp>
 #include <canopy_msgs/srv/get_approach_pose.hpp>
 #include <canopy_msgs/srv/get_view.hpp>
+#include <canopy_msgs/srv/judge_change.hpp>
 #include <canopy_msgs/srv/look_now.hpp>
 #include <canopy_msgs/srv/next_viewpoint.hpp>
 #include <canopy_msgs/srv/object_history.hpp>
@@ -85,6 +87,7 @@
 #include "canopy/planning/second_look.hpp"
 #include "canopy/planning/travel_field.hpp"
 #include "canopy/planning/viewpoint_planner.hpp"
+#include "canopy/query/change_report.hpp"
 #include "canopy/query/object_query.hpp"
 #include "canopy/rooms/room_model.hpp"
 #include "canopy/rooms/room_segmentation.hpp"
@@ -337,6 +340,14 @@ private:
     void onForgetViews(
         const canopy_msgs::srv::ForgetViews::Request::SharedPtr&  request,
         const canopy_msgs::srv::ForgetViews::Response::SharedPtr& response);
+    /// What has changed since a moment, and what nobody could check, with pictures.
+    void onChangeReport(
+        const canopy_msgs::srv::ChangeReport::Request::SharedPtr&  request,
+        const canopy_msgs::srv::ChangeReport::Response::SharedPtr& response) const;
+    /// Takes a person's word on a reported change.
+    void onJudgeChange(
+        const canopy_msgs::srv::JudgeChange::Request::SharedPtr&  request,
+        const canopy_msgs::srv::JudgeChange::Response::SharedPtr& response);
     /// The object a pick names: by its id, else the best match of its words within reach of the
     /// hand at @p at; 0 for none.
     [[nodiscard]] int pickedObject(
@@ -472,7 +483,7 @@ private:
     {
         SavedWorld                world;
         Crops                     crops;
-        cv::Mat                   plan;         // The floor plan, written as map.pgm.
+        cv::Mat                   plan;         // The floor plan.
         cv::Mat                   room_labels;  // The rooms on the plan, for the picture.
         std::vector<RenderRoom>   rooms;
         std::vector<RenderObject> objects;
@@ -661,6 +672,17 @@ private:
     /// The object the map has at @p point, map frame, other than a table or shelf; nullptr for
     /// none.
     [[nodiscard]] const MappedObject* objectAt(const Eigen::Vector3d& point) const;
+    /// A picture kept of a place, as messages have it.
+    struct Picture
+    {
+        canopy_msgs::msg::SavedView        view;
+        sensor_msgs::msg::RegionOfInterest roi;  // The place's pixels.
+    };
+    /// The best of @p views of a place from between two times, s: one in which nothing stands
+    /// before the place, unless @p hidden_too.
+    [[nodiscard]] std::optional<Picture> pictureOf(
+        std::span<const SavedView> views, double from_s, double to_s, const Spot& place,
+        bool hidden_too) const;
     /// Whether the depth of @p view reaches a box of the map, nothing standing before it.
     [[nodiscard]] bool
     reaches(const SavedView& view, const Footprint& box, double z_min, double z_max) const;
@@ -895,6 +917,8 @@ private:
     rclcpp::Service<canopy_msgs::srv::SearchViews>::SharedPtr     search_views_srv_;
     rclcpp::Service<canopy_msgs::srv::GetView>::SharedPtr         get_view_srv_;
     rclcpp::Service<canopy_msgs::srv::ForgetViews>::SharedPtr     forget_views_srv_;
+    rclcpp::Service<canopy_msgs::srv::ChangeReport>::SharedPtr    change_report_srv_;
+    rclcpp::Service<canopy_msgs::srv::JudgeChange>::SharedPtr     judge_change_srv_;
     rclcpp::Client<canopy_msgs::srv::Segment>::SharedPtr          segment_client_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            save_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            reload_srv_;
@@ -943,6 +967,9 @@ private:
     rclcpp::CallbackGroup::SharedPtr query_group_;
     // Set by the transitions, read by every callback, the queries' thread's included.
     std::atomic<bool> active_{ false };
+    // When a saved world was resumed, s; 0 when none was. What has changed since is new to whoever
+    // knew that world.
+    std::atomic<double> resumed_s_{ 0.0 };
     /// Paces repeated callback errors; steady, so a paused simulation clock cannot hold them back.
     rclcpp::Clock log_clock_{ RCL_STEADY_TIME };
 };

@@ -21,6 +21,16 @@ using detail::thinned;
 using detail::touching;
 using detail::trimmedRange;
 
+double MappedObject::standsSince() const
+{
+    double since = first_seen;
+    for (const ExpectedPlace& place : expected)
+    {
+        since = place.why == ExpectedPlace::Why::kStoodHere ? std::max(since, place.since) : since;
+    }
+    return since;
+}
+
 const std::string& MappedObject::label() const
 {
     static const std::string kNone;
@@ -75,14 +85,6 @@ SurvivalPrior ExistenceParams::priorFor(std::string_view label) const
         }
     }
     return { .mean_life_s = default_mean_life_s };
-}
-
-void ObjectMap::setColour(int id, const ColourSignature& colour)
-{
-    if (MappedObject* object = find(id))
-    {
-        object->colour = colour;
-    }
 }
 
 void ObjectMap::setReliabilities(std::vector<SensorReliability> reliabilities)

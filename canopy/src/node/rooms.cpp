@@ -119,9 +119,11 @@ bool WorldModelNode::applyRestore()
         std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count());
     shiftTimes(snapshot, shift);
     openViews(shift);
+    resumed_s_ = now().seconds();
     objects_.restore(std::move(snapshot.objects), snapshot.next_object);
     objects_.restoreEvents(std::move(snapshot.events));
     objects_.restoreTold(std::move(snapshot.told));
+    objects_.restoreToldApart(std::move(snapshot.told_apart));
     coverage_.restoreLayers(snapshot.quality, snapshot.surface_quality, snapshot.flags);
     // A world saved without the times counts what it saw as seen now.
     coverage_.restoreSeen(

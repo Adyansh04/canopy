@@ -43,6 +43,14 @@ string held_by
 # out. At most one, the first, says that the pose above is itself such a guess (put_down, rode_along).
 ExpectedPlace[] expected
 
+# The still look that showed most of its place since a camera last detected it: when (zero for none),
+# the share of it that was in view, the share something nearer hid, and what that is. Without it, or
+# with little in view, nobody knows whether the object is still there.
+builtin_interfaces/Time looked_at
+float32 look_shown
+float32 look_hidden
+string hidden_by
+
 # The ids of missing objects it may be, likeliest first, while nothing tells which: one of two like
 # mugs that were both moved. Empty for a thing known by its own id.
 string[] may_be

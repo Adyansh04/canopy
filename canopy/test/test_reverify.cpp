@@ -62,6 +62,17 @@ struct Patrol
         strategy = registry.make("reverify", Params("strategy.reverify", std::move(params)));
     }
 
+    /// One whose every room the cameras saw ten minutes ago.
+    [[nodiscard]] static Patrol fresh(std::map<std::string, ParamValue> params = {})
+    {
+        Patrol       patrol(std::move(params));
+        const double stamp_s = patrol.now_s - 600.0;
+        patrol.seeTheCorridor(stamp_s);
+        patrol.seeTheTableRoom(stamp_s);
+        patrol.seeTheOtherRoom(stamp_s);
+        return patrol;
+    }
+
     [[nodiscard]] StrategyPlan next()
     {
         PlanningContext context{ .world       = &snapshot,
@@ -121,17 +132,19 @@ struct Patrol
 };
 
 /// A confirmed object at (@p x, @p y), certain when first seen at @p seen_s.
-std::shared_ptr<const MappedObject> thing(int id, double x, double y, double seen_s)
+std::shared_ptr<const MappedObject>
+thing(int id, double x, double y, double seen_s, const std::string& label = "chair")
 {
-    auto object            = std::make_shared<MappedObject>();
-    object->id             = id;
-    object->votes["chair"] = 1.0F;
-    object->observations   = 3;
-    object->still_seen     = true;
-    object->box_centre     = { x, y };
-    object->box_size       = { 0.5, 0.5 };
-    object->existence      = ExistenceBelief(SurvivalPrior{}, seen_s);
-    object->last_seen      = seen_s;
+    auto object          = std::make_shared<MappedObject>();
+    object->id           = id;
+    object->votes[label] = 1.0F;
+    object->first_seen   = seen_s;
+    object->observations = 3;
+    object->still_seen   = true;
+    object->box_centre   = { x, y };
+    object->box_size     = { 0.5, 0.5 };
+    object->existence    = ExistenceBelief(SurvivalPrior{}, seen_s);
+    object->last_seen    = seen_s;
     return object;
 }
 
@@ -152,6 +165,15 @@ TEST(Reverify, LooksAgainAtAnObjectWhoseBeliefHasSunk)
     EXPECT_LE(std::hypot(look.plan.viewpoint.x - 8.5, look.plan.viewpoint.y - 6.0), 2.5);
     patrol.robot = { look.plan.viewpoint.x, look.plan.viewpoint.y, 0.0 };
 
+    // Not settled by it, the object gets one more, from elsewhere.
+    const StrategyPlan again = patrol.next();
+    ASSERT_EQ(again.plan.status, PlanStatus::kViewpoint) << again.plan.reason;
+    EXPECT_EQ(again.plan.viewpoint.target, 4);
+    EXPECT_GE(
+        std::hypot(
+            again.plan.viewpoint.x - look.plan.viewpoint.x,
+            again.plan.viewpoint.y - look.plan.viewpoint.y),
+        1.0);
     const StrategyPlan after = patrol.next();
     EXPECT_EQ(after.plan.status, PlanStatus::kDone) << after.plan.reason;  // Object 5 is fresh.
 }
@@ -167,7 +189,7 @@ TEST(Reverify, LooksAgainAtAnObjectNotSeenForAWhileWhenAsked)
         patrol.seeTheTableRoom(fresh);
         patrol.seeTheOtherRoom(fresh);
         patrol.snapshot.objects = { thing(4, 8.5, 6.0, patrol.now_s - 600.0),
-                                    thing(5, 6.0, 6.0, fresh) };
+                                    thing(5, 6.0, 6.0, fresh, "stool") };
 
         const StrategyPlan plan = patrol.next();
         if (unseen_s == 0.0)
@@ -179,6 +201,99 @@ TEST(Reverify, LooksAgainAtAnObjectNotSeenForAWhileWhenAsked)
         EXPECT_EQ(plan.plan.viewpoint.kind, ViewpointKind::kReverify);
         EXPECT_EQ(plan.plan.viewpoint.target, 4);  // Not 5, seen a minute ago.
     }
+}
+
+TEST(Reverify, OneStandLooksAtAllThatStandsTogether)
+{
+    Patrol patrol           = Patrol::fresh();
+    patrol.snapshot.objects = { thing(4, 8.5, 6.0, 0.0),
+                                thing(5, 8.0, 6.0, 0.0),
+                                thing(6, 7.5, 6.0, 0.0) };
+    const StrategyPlan look = patrol.next();
+    ASSERT_EQ(look.plan.status, PlanStatus::kViewpoint) << look.plan.reason;
+    EXPECT_THAT(look.plan.reason, ::testing::HasSubstr("and 2 more"));
+}
+
+TEST(Reverify, GoesWhereAChangeIsLikelierAndMattersMore)
+{
+    // One room each; the robot stands in the first.
+    for (const bool matters : { false, true })
+    {
+        std::map<std::string, ParamValue> params;
+        if (matters)
+        {
+            params = { { "important_labels", std::vector<std::string>{ "laptop" } },
+                       { "importance", std::vector<double>{ 20.0 } } };
+        }
+        Patrol patrol           = Patrol::fresh(std::move(params));
+        patrol.snapshot.objects = { thing(4, 1.0, 6.0, 0.0), thing(5, 8.5, 6.0, 0.0, "laptop") };
+        EXPECT_EQ(patrol.next().plan.viewpoint.target, matters ? 5 : 4);
+    }
+    // Of two as near, the one seen longer ago.
+    Patrol patrol           = Patrol::fresh({ { "verify_below", 0.9 } });
+    patrol.snapshot.objects = { thing(4, 1.0, 5.8, 1.5 * kDay), thing(5, 4.0, 5.8, 0.0) };
+    EXPECT_EQ(patrol.next().plan.viewpoint.target, 5);
+}
+
+TEST(Reverify, DoubtsAThingWhenItsLikeTurnsUpElsewhere)
+{
+    Patrol patrol           = Patrol::fresh();
+    patrol.snapshot.objects = { thing(4, 7.0, 6.0, patrol.now_s - 600.0) };
+    EXPECT_EQ(patrol.next().plan.status, PlanStatus::kDone);
+    // In the same room, first seen since.
+    patrol.snapshot.objects.push_back(thing(5, 8.5, 3.5, patrol.now_s - 60.0));
+    const StrategyPlan look = patrol.next();
+    ASSERT_EQ(look.plan.status, PlanStatus::kViewpoint) << look.plan.reason;
+    EXPECT_EQ(look.plan.viewpoint.target, 4);
+}
+
+TEST(Reverify, LooksWhereAMissingThingMayBe)
+{
+    Patrol patrol = Patrol::fresh();
+    auto   gone   = std::make_shared<MappedObject>(*thing(4, 1.0, 6.0, 0.0));
+    gone->state   = ObjectState::kRemoved;
+    gone->existence.observe(patrol.now_s - 900.0, false, {});
+    gone->expected          = { { .why   = ExpectedPlace::Why::kStoodHere,
+                                  .box   = { { 8.5, 6.0 }, { 0.5, 0.5 }, 0.0 },
+                                  .z_max = 0.8 } };
+    patrol.snapshot.objects = { gone };
+    const StrategyPlan look = patrol.next();
+    ASSERT_EQ(look.plan.status, PlanStatus::kViewpoint) << look.plan.reason;
+    EXPECT_THAT(look.plan.reason, ::testing::HasSubstr("a place O4 may be at"));
+    EXPECT_LE(std::hypot(look.plan.viewpoint.x - 8.5, look.plan.viewpoint.y - 6.0), 3.0);
+}
+
+TEST(Reverify, LooksAtATopNobodyHasSeenForLong)
+{
+    Patrol patrol = Patrol::fresh({ { "additions_mean_h", 24.0 } });
+    auto   table  = std::make_shared<MappedObject>(*thing(4, 8.5, 6.0, patrol.now_s - 60.0));
+    table->z_max = table->top = 0.7;
+    patrol.snapshot.objects   = { table };
+    // Registered, and never seen well: something may have been put on it.
+    patrol.coverage.setSurfaces(
+        { { .id        = 4,
+            .height    = 0.7,
+            .footprint = { { 8.2, 5.7 }, { 8.8, 5.7 }, { 8.8, 6.3 }, { 8.2, 6.3 } } } });
+    const StrategyPlan look = patrol.next();
+    ASSERT_EQ(look.plan.status, PlanStatus::kViewpoint) << look.plan.reason;
+    EXPECT_THAT(look.plan.reason, ::testing::HasSubstr("the top of O4"));
+}
+
+TEST(Reverify, EndsWhenItsTimeIsUp)
+{
+    Patrol patrol           = Patrol::fresh({ { "budget_s", 60.0 } });
+    patrol.snapshot.objects = { thing(4, 8.5, 6.0, 0.0), thing(5, 1.0, 6.0, 0.0) };
+    EXPECT_EQ(patrol.next().plan.status, PlanStatus::kViewpoint);
+    patrol.now_s += 61.0;
+    EXPECT_EQ(patrol.next().plan.status, PlanStatus::kDone);
+    // The next patrol has its own.
+    EXPECT_EQ(patrol.next().plan.status, PlanStatus::kViewpoint);
+}
+
+TEST(Reverify, RefusesSettingsThatCannotBe)
+{
+    EXPECT_THROW(Patrol({ { "look_range_m", 1.0 } }), ConfigError);
+    EXPECT_THROW(Patrol({ { "important_labels", std::vector<std::string>{ "mug" } } }), ConfigError);
 }
 
 TEST(Reverify, LooksAroundARoomSeenTooLongAgo)

@@ -20,6 +20,7 @@ colcon build --symlink-install --packages-select canopy_msgs
 | `SavedView` | `id`, `stamp`, `camera`, `robot`, `pose`, `room_ids` | A picture canopy has kept, with its depth and the pose it was taken with. |
 | `ToldThing` | `words`, `places` | Places to look for something canopy has not mapped: a person said so, or an old picture shows it. `WorldObjectArray` lists them beside the objects. |
 | `ViewFind` | `score`, `view`, `roi`, `position`, `size`, room, support, `object_id` | Something a saved view shows, where it stood then; `object_id` when the map has it there. |
+| `WorldChange` | `kind`, `object`, `stamp`, `belief`, `other_id`, `detail`, where from, a picture from before and after | What became of an object since a moment: `moved`, `missing`, `replaced`, `new`, or `unseen` when nobody can say. |
 | `WorldObject`, `WorldObjectArray` | id, label, describer name and caption, room, support, oriented box, sightings, `existence`, state, `robot`, `sources`, `held_by`, `expected` | Ids (`O12`) live as long as the world file. Stale and removed objects are kept, so a query can say where one used to be. `existence` is the belief it is still there, 0 to 1; `robot` the robot that saw it last (empty with one); `sources` the sources that have seen it; `held_by` the robot that holds it, its pose then the hand's; `expected` where else it may be; `may_be` the missing objects it may be, when nothing tells which. |
 | `ExpectedPlace` | `why`, pose and size, room, support, `share`, since when, how often, by whom | A place an object may be at that no camera has shown it at since: `put_down`, `rode_along`, `stood_here`, `told` or `seen_then`. |
 | `Observation3D`, `Observation3DArray` | label, score, points, an optional box, embedding, crop; the array's `source` and `robot` | What a 3D detector saw, in the header's frame at its stamp: canopy transforms and fuses it as it does a camera's masks. |
@@ -29,10 +30,12 @@ colcon build --symlink-install --packages-select canopy_msgs
 
 | Service | Notes |
 |---|---|
+| `ChangeReport` | A moment, and optionally a room, in; what is different since out, with what could not be checked and pictures of each. |
 | `FindObjects` | A label, name, synonym or free text, optionally in one room, near a point or object, `on`, `in` or `under` another, seen since a time, believed above `min_existence`, best first. With a `query_embedding` from the objects' embedding model, it also ranks by similarity. `found` false with a coverage figure means "not in what the camera has seen", not "absent". |
 | `ForgetViews` | Deletes the saved views and crops of a room, a time or all of them, files and all. |
 | `GetApproachPose` | An object id, room or label in; a reachable pose facing it out, ready for `NavigateToPose`. |
 | `GetView` | A saved view by its id, or the best one of an object, as a JPEG with the object's pixels. |
+| `JudgeChange` | A person's word on a change of a `ChangeReport`: whether it is so, which feeds canopy's belief. |
 | `LookNow` | Looks at what the cameras show now: for a task that stands at a table or has just put something down. Answers once what is in view is settled and saved, with what changed and the objects it saw. |
 | `NextViewpoint` | Where to stand and which headings to face next, by a `strategy` canopy is configured with (its default when empty), for a `target` when the strategy searches and for the `robot` asking when canopy serves several. The answer says what the viewpoint is for (`kind`) and which object it is about or a search found (`target_id`), or that canopy is done, cannot plan yet, is stuck, or refuses a request asking again cannot fix. Called in a loop by an exploration tree. |
 | `ObjectHistory` | What happened to the objects a query names since a time, oldest first, as `ObjectEvent`s. |

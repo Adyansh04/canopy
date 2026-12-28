@@ -278,6 +278,10 @@ void WorldModelNode::integrateMasks(
                                         .image_height = k.height,
                                         .cx           = static_cast<float>(k.cx),
                                         .cy           = static_cast<float>(k.cy) };
+        if (motion == FrameMotion::kStill && color != nullptr)
+        {
+            observation->colour = colourSignature(colourImage(*color), inputs[slot]);
+        }
         batch_.add(*observation);
         lifted_from.push_back(slot);
     }
@@ -294,9 +298,11 @@ void WorldModelNode::integrateMasks(
     {
         seen.map_from_camera = fused.shift * *pose;
         ++mask_tally_.realigned;
-        RCLCPP_DEBUG(
+        RCLCPP_INFO_THROTTLE(
             get_logger(),
-            "%s was %.2f m and %.1f deg beside where the things it saw are mapped",
+            *get_clock(),
+            5000,
+            "%s was %.2f m and %.1f deg beside where the things it saw are mapped: put right",
             camera.name.c_str(),
             (seen.map_from_camera.translation() - pose->translation()).norm(),
             Eigen::AngleAxisd(fused.shift.linear()).angle() * 180.0 / std::numbers::pi);
@@ -320,12 +326,7 @@ void WorldModelNode::integrateMasks(
             if (const MappedObject* object =
                     std::as_const(objects_).find(fused.outcomes[index].object))
             {
-                const MaskInput& mask = inputs[lifted_from[index]];
-                if (const auto colours = colourSignature(colourImage(*color), mask))
-                {
-                    objects_.setColour(object->id, *colours);
-                }
-                storeCrop(*object, *color, mask);
+                storeCrop(*object, *color, inputs[lifted_from[index]]);
             }
         }
     }

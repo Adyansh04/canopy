@@ -238,6 +238,17 @@ struct Embedding : std::vector<float>
 /// Embeddings of unlike views an object keeps.
 inline constexpr std::size_t kMaxViews = 4;
 
+/// What a still look at an object's place showed when no camera detected the object in it.
+struct PlaceLook
+{
+    double stamp  = 0.0;   ///< When, s; 0 for no such look.
+    float  shown  = 0.0F;  ///< The share of it that was in view: seen past, or something is there.
+    float  hidden = 0.0F;  ///< The share that something nearer hid.
+    int    behind = 0;     ///< The object that hid most of it, by id; 0 for none known.
+
+    friend bool operator==(const PlaceLook&, const PlaceLook&) = default;
+};
+
 struct MappedObject
 {
     int                          id = 0;
@@ -301,6 +312,8 @@ struct MappedObject
     std::string words;
     /// The ids of missing objects it may be, likeliest first, while nothing tells which.
     std::vector<int> may_be;
+    /// The look that showed most of its place since a camera last detected it.
+    PlaceLook look;
 
     /// The guess it stands here on, no camera having seen it here: where it is and its shape are a
     /// hand's word or what a moved table tells, until the next sighting gives both. nullptr once it
@@ -322,6 +335,9 @@ struct MappedObject
 
     /// Share of all votes the leading label holds, 0..1; 1 for an operator's label.
     [[nodiscard]] float confidence() const;
+
+    /// Since when it has stood where it does, as far as the map knows, s.
+    [[nodiscard]] double standsSince() const;
 
     [[nodiscard]] double height() const { return z_max - z_min; }
 
@@ -424,7 +440,9 @@ public:
      * `view_absence_gap_s`. Seen through, and seen past for removal, mean all of the voxel, also
      * if the pose is off by `still_pose_error_rad`, or `moving_pose_error_rad` for a moving view,
      * which removes no voxels. Occluded ones, with depth short of them, are left as they are.
-     * A still view also marks as empty the places objects are expected at that it sees through.
+     * A still view also marks as empty the places objects are expected at that it sees through,
+     * takes an object for absent where another that came later fills its very place, and notes of
+     * one it neither found nor missed how much of its place it showed (MappedObject::look).
      */
     void clearView(const DepthView& view, std::span<const int> matched);
 
@@ -456,9 +474,6 @@ public:
     {
         room_of_ = std::move(room_of);
     }
-
-    /// Takes the colours of object @p id, from its best view.
-    void setColour(int id, const ColourSignature& colour);
 
     /// What each source's detections and absences are worth, by SourceId; unlisted sources get
     /// the defaults.
@@ -536,6 +551,34 @@ public:
     /// under @p words until an object of that label appears, or forgetTold(). A person's word takes
     /// the place of an earlier one; what pictures show adds up.
     void tell(const std::string& words, ExpectedPlace place);
+
+    /**
+     * @brief Takes a person's word on whether object @p id stands where the map has it.
+     * @details It counts as a look would: there, it is believed again; gone, it is missing, and is
+     * found elsewhere as any moved object is.
+     *
+     * @param by Who said so, for the history.
+     * @return False for an object that stands nowhere: none of that id, or one in a hand.
+     */
+    bool confirm(int id, bool there, const std::string& by, double now);
+
+    /// Takes a person's word that there is no such thing as object @p id: it is removed, and
+    /// nothing is taken for it again. False for one the map does not have.
+    bool dismiss(int id, const std::string& by, double now);
+
+    /**
+     * @brief Takes a person's word that what was found at a new place is not object @p id, moved.
+     * @details The thing there gets an id of its own, and the object is missing again from where it
+     * last stood; the two are never taken for one from here on.
+     * @return The new thing's id; 0 when the map knows no place the object was moved from.
+     */
+    int partMove(int id, const std::string& by, double now);
+
+    /// Pairs of objects a person has told apart, the lower id first.
+    [[nodiscard]] const std::set<std::pair<int, int>>& toldApart() const { return told_apart_; }
+
+    /// Replaces them, as from a saved world.
+    void restoreToldApart(std::set<std::pair<int, int>> pairs);
 
     /// What tell() was told of that is not on the map.
     [[nodiscard]] const std::vector<ToldThing>& told() const { return told_; }
@@ -649,6 +692,11 @@ private:
         const std::vector<std::uint64_t>& from, const std::vector<std::uint64_t>& into,
         double enough = 0.0);
     [[nodiscard]] double proximity(const Detection& detection, const MappedObject& object) const;
+    /// Whether @p seen, at the place of @p object, is another thing: called what the object never
+    /// was, and looking nothing like it.
+    [[nodiscard]] bool contradicts(const Observation& seen, const MappedObject& object) const;
+    /// Whether @p other, which came later, fills the very place of @p object.
+    [[nodiscard]] bool replaces(const MappedObject& other, const MappedObject& object) const;
     /// The object each observation joins, by index, each object once; the largest index for none.
     [[nodiscard]] std::vector<std::size_t>
     match(std::span<const Observation> observations, const std::vector<bool>& usable) const;
@@ -703,7 +751,7 @@ private:
     offExpected(const MappedObject& old, const MappedObject& fresh, bool gone) const;
     /// Keeps where @p object stands as a place it may be found at again, before it is moved: not a
     /// spot a hand let go at that no camera has seen it at.
-    void rememberPlace(MappedObject& object, double now) const;
+    void rememberPlace(MappedObject& object) const;
     /// Whether what @p object stood on has been looked for in vain and neither found elsewhere nor
     /// given up: where that is will tell where @p object is.
     [[nodiscard]] bool awaitsItsSupport(const MappedObject& object) const;
@@ -746,6 +794,9 @@ private:
         Footprint   box;  // Where it last said the object was.
     };
 
+    /// Records what a person's word did to @p object, which the next noteChanges() leaves at that.
+    void noteWord(
+        const MappedObject& object, ObjectEvent::Kind kind, const std::string& detail, double now);
     void record(ObjectEvent event);
     void note(const MappedObject& object, double stamp);
     /// The id of a confirmed object of @p object's label taken for gone from its place, found
@@ -758,11 +809,12 @@ private:
         return std::max(params_.merge_gap, params_.position_tolerance);
     }
 
-    ObjectMapParams           params_;
-    std::vector<MappedObject> objects_;
-    std::vector<HeldObject>   held_;
-    std::vector<ToldThing>    told_;
-    std::vector<std::string>  dropped_;
+    ObjectMapParams               params_;
+    std::vector<MappedObject>     objects_;
+    std::vector<HeldObject>       held_;
+    std::vector<ToldThing>        told_;
+    std::set<std::pair<int, int>> told_apart_;
+    std::vector<std::string>      dropped_;
     /// A few frames settle whether two objects are one, however many said the other.
     static constexpr int kMostFrames = 3;
     /// By the two ids, the lower first: above 0 while frames show two objects there, not one.

@@ -487,6 +487,26 @@ bool WorldModelNode::reaches(
     return asked > 0 && reached >= kReachedShare * asked;
 }
 
+std::optional<WorldModelNode::Picture> WorldModelNode::pictureOf(
+    std::span<const SavedView> views, double from_s, double to_s, const Spot& place,
+    bool hidden_too) const
+{
+    const auto best = bestViewOf(
+        views,
+        { .room = {}, .from_s = from_s, .to_s = to_s },
+        place.box,
+        place.z_min,
+        place.z_max,
+        [&](const SavedView& view) {
+            return hidden_too || reaches(view, place.box, place.z_min, place.z_max);
+        });
+    if (!best)
+    {
+        return std::nullopt;
+    }
+    return Picture{ .view = viewMessage(views[best->first]), .roi = regionOf(best->second.area) };
+}
+
 void WorldModelNode::onGetView(
     const canopy_msgs::srv::GetView::Request::SharedPtr&  request,
     const canopy_msgs::srv::GetView::Response::SharedPtr& response) const
@@ -498,14 +518,14 @@ void WorldModelNode::onGetView(
         return;
     }
     const std::vector<SavedView> views = views_->views();
-    std::optional<std::size_t>   chosen;
-    cv::Rect                     area;
+    std::optional<Picture>       chosen;
     if (!request->view_id.empty())
     {
         const auto named = std::ranges::find(views, request->view_id, &SavedView::id);
         if (named != views.end())
         {
-            chosen = static_cast<std::size_t>(named - views.begin());
+            chosen.emplace();
+            chosen->view = viewMessage(*named);
         }
     }
     else
@@ -519,23 +539,16 @@ void WorldModelNode::onGetView(
             response->message = std::format("no object '{}'", request->object_id);
             return;
         }
-        const MappedObject& shown = **object;
-        const Footprint     box   = snapshot->footprintOf(shown);
-        const auto          best  = bestViewOf(
+        const ViewFilter when = filterOf(nullptr, request->since, request->until);
+        chosen                = pictureOf(
             views,
-            filterOf(nullptr, request->since, request->until),
-            box,
-            shown.z_min,
-            shown.z_max,
-            [&](const SavedView& view) { return reaches(view, box, shown.z_min, shown.z_max); });
-        if (best)
-        {
-            chosen = best->first;
-            area   = best->second.area;
-        }
+            when.from_s,
+            when.to_s,
+            { snapshot->footprintOf(**object), (*object)->z_min, (*object)->z_max },
+            false);
     }
     const std::vector<std::uint8_t> picture =
-        chosen ? views_->picture(views[*chosen].id) : std::vector<std::uint8_t>{};
+        chosen ? views_->picture(chosen->view.id) : std::vector<std::uint8_t>{};
     if (picture.empty())
     {
         response->message = request->view_id.empty() ?
@@ -544,11 +557,11 @@ void WorldModelNode::onGetView(
         return;
     }
     response->success            = true;
-    response->view               = viewMessage(views[*chosen]);
+    response->view               = chosen->view;
     response->image.header.stamp = response->view.stamp;
     response->image.format       = "jpeg";
     response->image.data         = picture;
-    response->roi                = regionOf(area);
+    response->roi                = chosen->roi;
 }
 
 void WorldModelNode::onForgetViews(

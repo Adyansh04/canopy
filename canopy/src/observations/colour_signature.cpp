@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "canopy/observations/camera_lift.hpp"
+
 namespace canopy
 {
 namespace

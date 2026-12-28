@@ -91,10 +91,14 @@ def read_config(config: Path) -> tuple[set[str], dict[str, str], list[str], floa
 
 
 def read_map(directory: Path) -> dict[str, Any]:
-    """map.yaml and map.pgm: resolution, origin, size, and the PNG the page draws with its CRC."""
-    with open(directory / "map.yaml") as stream:
+    """The floor plan: resolution, origin, size, and the PNG the page draws with its CRC.
+
+    A world from before floor_plan.yaml has its plan in map.yaml.
+    """
+    plan = directory / "floor_plan.yaml"
+    with open(plan if plan.exists() else directory / "map.yaml") as stream:
         meta = yaml.safe_load(stream)
-    data = (directory / meta.get("image", "map.pgm")).read_bytes()
+    data = (directory / meta["image"]).read_bytes()
     fields = []
     at = 0
     while len(fields) < 4:

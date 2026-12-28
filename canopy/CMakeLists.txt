@@ -49,6 +49,7 @@ add_library(canopy_core
   src/objects/object_map.cpp
   src/objects/object_moves.cpp
   src/objects/object_views.cpp
+  src/query/change_report.cpp
   src/query/object_query.cpp
   src/objects/object_search.cpp
   src/objects/object_telling.cpp
@@ -123,6 +124,7 @@ add_library(canopy_node
   src/node/sources/source_adapter.cpp
   src/node/structure.cpp
   src/node/viewpoints.cpp
+  src/node/changes.cpp
   src/node/views.cpp
   src/node/worker.cpp
   src/node/world_model_node.cpp
@@ -273,6 +275,8 @@ if(BUILD_TESTING)
   ament_add_gmock(test_ray_clearing test/test_ray_clearing.cpp)
   target_link_libraries(test_ray_clearing canopy_core)
 
+  ament_add_gmock(test_change_report test/test_change_report.cpp)
+  target_link_libraries(test_change_report canopy_core)
   ament_add_gmock(test_object_query test/test_object_query.cpp)
   target_link_libraries(test_object_query canopy_core)
 
@@ -378,6 +382,7 @@ if(BUILD_TESTING)
   # Objects a robot reports it picked, put down or lost, with the test as the detector and the hand.
   add_launch_test(test/test_handling.launch.py TARGET test_handling TIMEOUT 180)
   add_launch_test(test/test_saved_views.launch.py TARGET test_saved_views TIMEOUT 180)
+  add_launch_test(test/test_changes.launch.py TARGET test_changes TIMEOUT 180)
 
   canopy_add_lint_tests()
 endif()

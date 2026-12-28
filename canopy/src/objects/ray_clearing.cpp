@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <map>
 #include <numbers>
 #include <optional>
 #include <span>
@@ -92,6 +93,25 @@ public:
     [[nodiscard]] Eigen::Vector3d pointAt(int u, int v, double depth_m) const
     {
         return view_.map_from_camera * (depth_m * ray(u, v));
+    }
+
+    /// What the view shows where @p point, in the camera's frame, would be, map frame.
+    [[nodiscard]] std::optional<Eigen::Vector3d> shownAt(const Eigen::Vector3d& point) const
+    {
+        const Intrinsics& k = view_.intrinsics;
+        if (point.z() < limits_.min_depth)
+        {
+            return std::nullopt;
+        }
+        const int u = static_cast<int>(std::lround((k.fx * point.x() / point.z()) + k.cx));
+        const int v = static_cast<int>(std::lround((k.fy * point.y() / point.z()) + k.cy));
+        if (u < 0 || v < 0 || u >= k.width || v >= k.height)
+        {
+            return std::nullopt;
+        }
+        const float measured = view_.depth.at(u, v);
+        return std::isfinite(measured) && measured > 0.0F ? std::optional(pointAt(u, v, measured)) :
+                                                            std::nullopt;
     }
 
     /**
@@ -287,6 +307,53 @@ bool showsEmpty(const ViewedDepth& seen, const ExpectedPlace& place, const Objec
     return 2 * (past + there) >= along * across * up && mostlyPast(past, past + there);
 }
 
+/// Whether a look at a place is worth keeping over the one before it: it showed more of the place, or
+/// as much a while later. Each one kept makes another copy of the object in the world's snapshot.
+bool tellsMore(const PlaceLook& look, const PlaceLook& before)
+{
+    constexpr float  kMore  = 0.1F;
+    constexpr double kLater = 10.0;
+    return look.shown + look.hidden > 0.0F &&
+           (look.shown > before.shown + kMore || before.stamp <= 0.0 ||
+            (look.stamp - before.stamp > kLater && look.shown + kMore > before.shown));
+}
+
+/// The id of the one of @p objects that shows where most of the @p hidden points would be, in the
+/// camera's frame; 0 when none does for at least half of them.
+int hiderOf(
+    std::span<const Eigen::Vector3d> hidden, const ViewedDepth& seen,
+    std::span<const MappedObject> objects, double voxel)
+{
+    constexpr std::size_t kAsked = 16;
+    const std::size_t     step   = std::max<std::size_t>(1, hidden.size() / kAsked);
+    std::map<int, int>    shows;
+    int                   asked = 0;
+    for (std::size_t n = 0; n < hidden.size(); n += step)
+    {
+        const std::optional<Eigen::Vector3d> at = seen.shownAt(hidden[n]);
+        if (!at)
+        {
+            continue;
+        }
+        ++asked;
+        // The smallest it lies in: a cup on a table is in the table's box too.
+        const MappedObject* shown = nullptr;
+        for (const MappedObject& object : objects)
+        {
+            if (object.state != ObjectState::kRemoved && object.guess() == nullptr &&
+                at->z() >= object.z_min - voxel && at->z() <= object.z_max + voxel &&
+                detail::within(object.box(), at->head<2>(), voxel) &&
+                (shown == nullptr || object.box_size.prod() < shown->box_size.prod()))
+            {
+                shown = &object;
+            }
+        }
+        shows[shown == nullptr ? 0 : shown->id] += 1;
+    }
+    const auto most = std::ranges::max_element(shows, {}, &std::pair<const int, int>::second);
+    return most != shows.end() && 2 * most->second >= asked ? most->first : 0;
+}
+
 /// Marks the places @p object is expected at, other than the one it is taken to be at, that @p seen
 /// shows empty.
 void lookAtPlaces(MappedObject& object, const ViewedDepth& seen, const ObjectMapParams& params)
@@ -312,6 +379,16 @@ void lookAtPlaces(MappedObject& object, const ViewedDepth& seen, const ObjectMap
 }
 
 }  // namespace
+
+bool ObjectMap::replaces(const MappedObject& other, const MappedObject& object) const
+{
+    // Surface on surface, either way round: what merely stands there, on or around it, is no proof.
+    constexpr double kSamePlace = 0.6;
+    return other.id != object.id && confirmed(other) && !isSupport(other.label()) &&
+           !alike(other, object) && other.standsSince() > object.last_seen &&
+           overlap(object.voxels, other.voxels, kSamePlace) >= kSamePlace &&
+           overlap(other.voxels, object.voxels, kSamePlace) >= kSamePlace;
+}
 
 double ObjectMap::missMargin(const MappedObject& object) const
 {
@@ -344,7 +421,16 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
             standing.push_back(object.box());
         }
     }
-    std::vector<std::uint64_t> kept;
+    std::vector<const MappedObject*> found;
+    for (const int id : matched)
+    {
+        if (const MappedObject* object = std::as_const(*this).find(id); object != nullptr)
+        {
+            found.push_back(object);
+        }
+    }
+    std::vector<std::uint64_t>   kept;
+    std::vector<Eigen::Vector3d> behind;  // Where the object's hidden voxels are, for its hider.
     for (MappedObject& object : objects_)
     {
         if (can_clear)
@@ -392,6 +478,7 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
         int through = 0;
         int present = 0;
         kept.clear();
+        behind.clear();
         for (const std::uint64_t key : object.voxels)
         {
             const Eigen::Vector3d voxel = centreOf(key);
@@ -403,6 +490,10 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
                                     seen.at(point, margin, ground, past);
             through += sight == Sight::kPast ? 1 : 0;
             present += sight == Sight::kThere ? 1 : 0;
+            if (sight == Sight::kHidden)
+            {
+                behind.push_back(point);
+            }
             // Free space needs the full margin: a voxel at an object's silhouette sees what stands
             // just behind it.
             if (!can_clear || sight != Sight::kPast || past <= point.z() + params_.miss_margin)
@@ -417,7 +508,10 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
         const int needed = std::max(3, std::min(counted, 24) / 2);
         // Mostly seen through, it is gone from here, or what the view shows of it is: its voxels
         // stay, or what remained would read as present. Seen well enough, that is an absence.
-        if (!detected && through > 0 && mostlyPast(through, evidence))
+        const bool past = !detected && through > 0 && mostlyPast(through, evidence);
+        if (past || (!detected && can_clear && std::ranges::any_of(found, [&](const auto* other) {
+                return replaces(*other, object);
+            })))
         {
             if (evidence >= needed &&
                 view.stamp - object.existence.lastAbsent() >= params_.view_absence_gap_s)
@@ -436,6 +530,19 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
                 }
             }
             continue;
+        }
+        if (!detected && can_clear && view.stamp > object.existence.lastDetected())
+        {
+            const auto      whole = static_cast<float>(counted);
+            const PlaceLook look{ .stamp  = view.stamp,
+                                  .shown  = static_cast<float>(evidence) / whole,
+                                  .hidden = static_cast<float>(behind.size()) / whole,
+                                  .behind = 0 };
+            if (tellsMore(look, object.look))
+            {
+                object.look        = look;
+                object.look.behind = hiderOf(behind, seen, objects_, params_.voxel);
+            }
         }
         if (kept.size() != object.voxels.size() &&
             static_cast<int>(kept.size()) >= params_.min_voxels)

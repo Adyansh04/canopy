@@ -4,6 +4,7 @@
  */
 
 #include <algorithm>
+#include <limits>
 #include <utility>
 
 #include "canopy/objects/detail/object_support.hpp"
@@ -81,6 +82,124 @@ void ObjectMap::tell(const std::string& words, ExpectedPlace place)
     {
         told_.erase(told_.begin());
     }
+}
+
+bool ObjectMap::confirm(int id, bool there, const std::string& by, double now)
+{
+    MappedObject* object = find(id);
+    if (object == nullptr)
+    {
+        return false;
+    }
+    ExistenceBelief::State belief = object->existence.state();
+    belief.updated                = now;
+    if (there)
+    {
+        belief.probability =
+            std::max(object->existence.probability(now), params_.expectation.belief);
+        belief.last_detected = std::max(belief.last_detected, now);
+        object->state        = ObjectState::kActive;
+        object->removed_by.clear();
+        object->look = {};
+    }
+    else
+    {
+        belief.probability =
+            std::min(object->existence.probability(now), params_.expectation.doubted);
+        belief.last_absent = std::max(belief.last_absent, now);
+    }
+    object->existence = ExistenceBelief::restored(object->existence.prior(), belief);
+    settle(*object, now);
+    std::erase_if(object->expected, [](const ExpectedPlace& place) {
+        return place.why == ExpectedPlace::Why::kTold;
+    });
+    noteWord(*object, there ? ObjectEvent::Kind::kTold : ObjectEvent::Kind::kMissing, by, now);
+    return true;
+}
+
+bool ObjectMap::dismiss(int id, const std::string& by, double now)
+{
+    MappedObject* object = find(id);
+    if (object == nullptr)
+    {
+        return false;
+    }
+    object->state      = ObjectState::kRemoved;
+    object->removed_by = by.empty() ? "told: no such thing" : "told: no such thing, by " + by;
+    noteWord(*object, ObjectEvent::Kind::kRemoved, object->removed_by, now);
+    relateSupports();
+    return true;
+}
+
+int ObjectMap::partMove(int id, const std::string& by, double now)
+{
+    const MappedObject* moved = std::as_const(*this).find(id);
+    if (moved == nullptr)
+    {
+        return 0;
+    }
+    const auto stood_here = [](const ExpectedPlace& place) {
+        return place.why == ExpectedPlace::Why::kStoodHere;
+    };
+    const auto stood =
+        std::ranges::max_element(moved->expected, {}, [&](const ExpectedPlace& place) {
+            return stood_here(place) ? place.since : -std::numeric_limits<double>::infinity();
+        });
+    if (stood == moved->expected.end() || !stood_here(*stood))
+    {
+        return 0;
+    }
+    const ExpectedPlace before = *stood;
+    MappedObject        found  = *moved;
+    found.id                   = next_id_++;
+    found.first_seen =
+        found.sighting_stamps.empty() ? found.last_seen : found.sighting_stamps.front();
+    found.expected.clear();
+    found.may_be.clear();
+    objects_.push_back(std::move(found));
+
+    MappedObject& old = *find(id);
+    relocate(
+        old,
+        Eigen::Translation3d(before.box.centre.x(), before.box.centre.y(), before.z_min - old.z_min) *
+            Eigen::AngleAxisd(before.box.yaw - old.box_yaw, Eigen::Vector3d::UnitZ()) *
+            Eigen::Translation3d(-old.box_centre.x(), -old.box_centre.y(), 0.0));
+    old.last_seen = before.since;
+    old.existence = ExistenceBelief::restored(
+        old.existence.prior(),
+        { .probability   = params_.expectation.doubted,
+          .updated       = now,
+          .last_detected = before.since,
+          .last_absent   = now,
+          .first_absent  = now });
+    std::erase(old.expected, before);
+    settle(old, now);
+    told_apart_.emplace(std::min(id, objects_.back().id), std::max(id, objects_.back().id));
+    noteWord(old, ObjectEvent::Kind::kMissing, by, now);
+    noteWord(objects_.back(), ObjectEvent::Kind::kAppeared, by, now);
+    relateSupports();
+    return objects_.back().id;
+}
+
+void ObjectMap::noteWord(
+    const MappedObject& object, ObjectEvent::Kind kind, const std::string& detail, double now)
+{
+    record({ .stamp  = now,
+             .id     = object.id,
+             .kind   = kind,
+             .label  = object.label(),
+             .at     = object.box_centre,
+             .other  = 0,
+             .detail = detail,
+             .from   = std::nullopt,
+             .source = kNoSource });
+    noted_[object.id] = Noted{ object.state, object.box() };
+}
+
+void ObjectMap::restoreToldApart(std::set<std::pair<int, int>> pairs)
+{
+    ++version_;
+    told_apart_ = std::move(pairs);
 }
 
 void ObjectMap::forgetTold(std::string_view words)
