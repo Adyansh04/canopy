@@ -86,5 +86,22 @@ TEST(TargetTracker, AnOlderFrameChangesNothing)
     EXPECT_NEAR(tracker.at()->x(), 2.0, 1e-9);
 }
 
+TEST(TargetTracker, TwoCamerasAtOnceDoNotMakeItFast)
+{
+    const Eigen::Vector2d viewer = Eigen::Vector2d::Zero();
+    TargetTracker         tracker{ TargetTrackerParams{} };
+    const auto            sees = [&](double stamp_s, double x) {
+        const Sighting sighting{ .at = { x, 0.0 }, .colour = std::nullopt };
+        return tracker.take(stamp_s, std::span(&sighting, 1), viewer).has_value();
+    };
+    ASSERT_TRUE(sees(1.0, 2.0));
+    // The other camera's frame of the same moment shows another side of it.
+    ASSERT_TRUE(sees(1.0001, 2.1));
+    EXPECT_LT(tracker.velocity().norm(), 0.2);
+    // Unseen for a while, it is where it is seen, not where its speed took it.
+    ASSERT_TRUE(sees(3.5, 2.6));
+    EXPECT_NEAR(tracker.at()->x(), 2.6, 0.02);
+}
+
 }  // namespace
 }  // namespace canopy

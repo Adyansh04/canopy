@@ -17,6 +17,12 @@ namespace
 constexpr double kPlaceGain = 0.7;
 constexpr double kSpeedGain = 0.3;
 
+/// How much more its place takes for each second it was not seen: a speed soon says nothing.
+constexpr double kPlaceGainPerS = 0.3;
+
+/// Sightings nearer in time than this, as two cameras' may be, say nothing more of its speed, s.
+constexpr double kLeastStep = 0.2;
+
 /// What colours with nothing in common weigh, against a sighting at the edge of the gate.
 constexpr double kColourWeight = 1.0;
 
@@ -89,8 +95,8 @@ void TargetTracker::moveTo(double stamp_s, const Sighting& sighting)
     {
         const Eigen::Vector2d expected = *at_ + (since_s * velocity_);
         const Eigen::Vector2d off      = sighting.at - expected;
-        at_                            = expected + (kPlaceGain * off);
-        velocity_ += (kSpeedGain / since_s) * off;
+        at_ = expected + (std::min(1.0, kPlaceGain + (kPlaceGainPerS * since_s)) * off);
+        velocity_ += (kSpeedGain / std::max(since_s, kLeastStep)) * off;
         if (const double speed = velocity_.norm(); speed > params_.top_speed)
         {
             velocity_ *= params_.top_speed / speed;
