@@ -192,6 +192,10 @@ private:
     void integrateScan(const ScanView& scan);
     /// Creates the subscriptions, each camera's topics among them.
     void subscribe();
+    void subscribeToMap();
+    /// Subscribes to the map again when one is published and none has come: the middleware may
+    /// lose a latched message sent while both ends still start, and nothing works without the map.
+    void awaitMap();
     /// Drops every subscription: nothing arrives while canopy is not active.
     void unsubscribe();
     /// Creates the publishers and the services.
@@ -998,7 +1002,8 @@ private:
     tf2_ros::Buffer            tf_buffer_;
     tf2_ros::TransformListener tf_listener_;
 
-    rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr  map_sub_;
+    rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr map_sub_;
+    std::chrono::steady_clock::time_point map_due_;  // When a published map is overdue.
     rclcpp::Subscription<canopy_msgs::msg::Description>::SharedPtr description_sub_;
 
     rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::RoomArray>::SharedPtr rooms_pub_;

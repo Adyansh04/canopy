@@ -32,6 +32,9 @@ rclcpp::QoS latchedQos() { return rclcpp::QoS(rclcpp::KeepLast(1)).reliable().tr
 constexpr std::size_t kPlannerQueue = 64;
 /// Saves and JPEG encodes that may wait for the saver's thread; more is refused.
 constexpr std::size_t kSaverQueue = 64;
+/// How long a published map may take to come before canopy subscribes again; SLAM needs some
+/// seconds for its first.
+constexpr std::chrono::seconds kMapWait{ 10 };
 
 }  // namespace
 
@@ -232,7 +235,7 @@ void WorldModelNode::createCameraFeeds()
     }
 }
 
-void WorldModelNode::subscribe()
+void WorldModelNode::subscribeToMap()
 {
     map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
         "map",
@@ -240,6 +243,33 @@ void WorldModelNode::subscribe()
         [this](const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& map) {
             guard("map", [&] { onMap(map); });
         });
+    map_due_ = std::chrono::steady_clock::now() + kMapWait;
+}
+
+void WorldModelNode::awaitMap()
+{
+    if (!cells_.empty())
+    {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (map_sub_->get_publisher_count() == 0)
+    {
+        map_due_ = now + kMapWait;
+    }
+    else if (now >= map_due_)
+    {
+        RCLCPP_WARN(
+            get_logger(),
+            "%s has a publisher, but no map came: subscribing again",
+            map_sub_->get_topic_name());
+        subscribeToMap();
+    }
+}
+
+void WorldModelNode::subscribe()
+{
+    subscribeToMap();
     if (!keepout_topic_.empty())
     {
         keepout_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
@@ -508,6 +538,7 @@ void WorldModelNode::startTimers()
         });
     publish_timer_  = create_wall_timer(std::chrono::duration<double>(publish_period_s_), [this] {
         guard("publish", [this] {
+            awaitMap();
             notePaces();
             const auto started = std::chrono::steady_clock::now();
             publishState();
