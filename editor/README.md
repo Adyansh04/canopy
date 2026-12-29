@@ -36,17 +36,19 @@ ros2 service call /canopy/reload std_srvs/srv/Trigger  # if canopy is still runn
 ## What it does
 
 - **Objects:** set what it is and its name; mark it checked; delete it; merge it with another; split
-  a part off by drawing a box; move, turn or resize its box; add one the models missed.
-  The one you click says what else it is called, and shows on the map where else canopy looks for it
-  (it stood there before, rode along with a table, or somebody said so) and which other object it may
-  be when nothing tells the two apart.
+  a part off by drawing a box; move, turn or resize its box; add one the models missed. The one you
+  click says what else it is called, and shows on the map where else canopy looks for it (it stood
+  there before, rode along with a table, or somebody said so) and which other object it may be when
+  nothing tells the two apart.
 - **Rooms:** set the type and the name; mark it checked. Clearing a type hands the room back to
   canopy's typer.
-- **Floor plan:** load the building's plan, any picture the browser draws, and click three corners on
-  it and on the map. The page moves it onto the walls, finds its rooms between their doors, and takes
-  the names an SVG has written in them; type the others. Rooms the map bears out are taken with their
-  outline, name and type in one edit. Where the two differ, the wall one of them lacks is marked red
-  and the room is left out unless you tick it. The map's walls and the plan's may be up to 0.45 m apart.
+- **Floor plan:** load the building's plan, any picture the browser draws, and click three corners
+  on it and on the map. The page moves it onto the walls, finds its rooms between their doors, and
+  takes the names an SVG has written in them; type the others. Rooms the map bears out are taken
+  with their outline, name and type in one edit: a "corridor" is a hallway, by the `room_words` in
+  canopy's `config/room_types.yaml`. Where the two differ, the wall one of them lacks is marked red
+  and the room is left out unless you tick it. The map's walls and the plan's may be up to 0.45 m
+  apart.
 - **Review:** each object and room that looks wrong, and why: a weakly seen phantom, the floor
   itself, the describer disagreeing with the label, a split vote, a piece inside something much
   stronger, a room typed with low confidence. Checking an item takes it off the list. **Remove the

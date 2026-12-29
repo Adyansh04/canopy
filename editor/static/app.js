@@ -1,7 +1,7 @@
 // canopy map editor: draws the saved world and turns clicks and drags into /api/edit calls.
 // Everything the page shows comes from /api/world; every change goes through the API, so a
 // different client (another UI, an agent) sees and makes the same edits.
-import { FLOOR, UNKNOWN, WALL, readPlan, toMap, toPlan } from "./floor_plan.js";
+import { FLOOR, UNKNOWN, WALL, readPlan, toMap, toPlan, typeIn } from "./floor_plan.js";
 
 const canvas = document.getElementById("map");
 const ctx = canvas.getContext("2d");
@@ -588,9 +588,7 @@ function renameOnPlan(room, name) {
 
 function takePlan() {
   const rooms = plan.result.rooms.filter(isTaken).map(({ name, outline }) => {
-    // "bedroom 2" is a bedroom; of several types in a name the longest says most.
-    const words = ` ${name.toLowerCase()} `;
-    const [type] = world.room_types.filter((kind) => words.includes(` ${kind} `)).sort((one, other) => other.length - one.length);
+    const type = typeIn(name, world.room_types, world.room_words);
     return { name, outline, ...(type && { type }) };
   });
   edit({ op: "plan", rooms }, `took ${rooms.length} rooms from the plan`).then((done) => done && closePlan());

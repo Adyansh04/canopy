@@ -56,6 +56,18 @@ room_types:
     objects: { "reception counter": 0.9, "desktop computer": 0.6, monitor: 0.6, chair: 0.6,
                sofa: 0.4, "potted plant": 0.5, clock: 0.4 }
 
+# Other words for a room's type, as floor plans have them: the map editor makes a room that a plan
+# calls "corridor" a hallway.
+room_words:
+  bathroom: [bath, toilet, wc, washroom, restroom, "shower room"]
+  hallway: [corridor, hall, passage, landing]
+  kitchen: [kitchenette]
+  "living room": [lounge, "sitting room", "family room"]
+  office: [study]
+  reception: [lobby, foyer]
+  "storage room": [storage, pantry, closet, "utility room", cellar]
+  workshop: [laboratory, lab, garage]
+
 synonyms:
   refrigerator: [fridge]
   countertop: [counter, kitchen counter]

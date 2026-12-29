@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { FLOOR, SLACK, UNKNOWN, WALL, alignment, readPlan, toMap, toPlan } from "./static/floor_plan.js";
+import { FLOOR, SLACK, UNKNOWN, WALL, alignment, readPlan, toMap, toPlan, typeIn } from "./static/floor_plan.js";
 
 const PIXELS = 40; // A metre of the drawing.
 const EDGE = 0.6; // Paper round the building, m.
@@ -163,4 +163,15 @@ test("passes over letters on the plan, and says which name stands in no room", (
 test("allows a wall as far from its line as canopy does", () => {
   const config = readFileSync(new URL("../canopy/config/canopy.yaml", import.meta.url), "utf8");
   assert.equal(SLACK, Number(/drawn_slack: ([\d.]+)/.exec(config)[1]));
+});
+
+test("a room's name says its type, in the plan's own words", () => {
+  const types = ["bathroom", "bedroom", "dining room", "hallway", "living room", "office"];
+  const words = { corridor: "hallway", hall: "hallway", study: "office", wc: "bathroom" };
+  const typed = { "Bedroom 2": "bedroom", "Entrance hall": "hallway", "corridor": "hallway", "WC (guests)": "bathroom", "living-room": "living room", "Study alcove": "office" };
+  for (const [name, type] of Object.entries(typed)) {
+    assert.equal(typeIn(name, types, words), type, name);
+  }
+  assert.equal(typeIn("Room 7", types, words), undefined);
+  assert.equal(typeIn("hallmark", types, words), undefined); // A word, not a part of one.
 });

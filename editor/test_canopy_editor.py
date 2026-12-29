@@ -110,6 +110,11 @@ class EditorTest(unittest.TestCase):
         self.assertEqual(again.rooms.keys(), self.world.rooms.keys())
         self.assertEqual(again.map["width"], self.world.map["width"])
 
+    def test_tells_the_page_the_words_for_a_rooms_type(self):
+        view = self.world.view()
+        self.assertEqual(view["room_words"]["corridor"], "hallway")
+        self.assertLessEqual(set(view["room_words"].values()), set(view["room_types"]))
+
     def test_shows_where_else_an_object_may_be_and_keeps_it(self):
         place = {
             "why": "stood_here",

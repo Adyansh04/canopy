@@ -552,6 +552,15 @@ function wallsAcross(cells, map, away, rooms) {
   return pieces(map.width, map.height, parts).filter((piece) => extent(piece, map.width) * map.resolution >= LEAST_ACROSS);
 }
 
+// The type a room's name says it is of, by the types' own names and other `words` for them: "bedroom 2"
+// is a bedroom, "corridor" a hallway. Of several in one name the longest says most; undefined for none.
+export function typeIn(name, types, words) {
+  const said = ` ${name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ")} `;
+  const known = [...types.map((type) => [type, type]), ...Object.entries(words)];
+  const [found] = known.filter(([word]) => said.includes(` ${word} `)).sort(([one], [other]) => other.length - one.length);
+  return found?.[1];
+}
+
 /**
  * Places a plan on the map and reads its rooms off it.
  * @param {{width: number, height: number, dark: Uint8Array}} plan

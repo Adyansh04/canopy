@@ -127,7 +127,13 @@ class World:
         self.history = []  # (before, after) images of what each edit touched, since the save.
         self.future = []
         self.edits = []  # This session's ops since the save, appended to edits.log by it.
-        self.labels, self.synonyms, self.room_types, self.default_voxel = read_config(Path(config))
+        (
+            self.labels,
+            self.synonyms,
+            self.room_types,
+            self.room_words,
+            self.default_voxel,
+        ) = read_config(Path(config))
         self.load()
 
     def load(self) -> None:
@@ -652,6 +658,7 @@ class World:
                 "suggestions": suggestions(self),
                 "labels": sorted(self.labels | {o["label"] for o in objects}),
                 "room_types": self.room_types,
+                "room_words": self.room_words,
                 "can_undo": bool(self.history),
                 "can_redo": bool(self.future),
                 "unsaved": len(self.edits),

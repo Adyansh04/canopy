@@ -99,8 +99,8 @@ With a drawing of the building, its rooms and their names need not be found one 
    not, and says why: the map is open where the plan has a wall, has a wall across it, or has not
    seen enough of its floor. The wall that is missing on one side is marked red.
 4. Correct the names, or type them where the plan is a picture without text. Click the map to name a
-   part of a room, such as the kitchen end of a living room: a room with two names is parted where it
-   is narrowest between them, or halfway. If pale lines are taken for walls, or walls are missed,
+   part of a room, such as the kitchen end of a living room: a room with two names is parted where
+   it is narrowest between them, or halfway. If pale lines are taken for walls, or walls are missed,
    move the slider.
 5. **Take the rooms.** They keep their outline from then on, up to the walls the map really has. A
    name with a room type in it, such as "bedroom 2", sets the type as well; canopy types the others
