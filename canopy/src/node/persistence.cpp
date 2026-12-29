@@ -76,6 +76,14 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
     {
         std::string text = room.id + " " + (room.type.empty() ? room.name : room.type);
         job.rooms.push_back({ std::move(text), room.region.centroid_x, room.region.centroid_y });
+        const auto speed = route_speeds_.find(room.type);
+        const auto label = static_cast<std::size_t>(room.region.label);
+        job.route_rooms.resize(std::max(job.route_rooms.size(), label));
+        job.route_rooms[label - 1] = {
+            .id            = room.id,
+            .type          = room.type,
+            .speed_percent = speed != route_speeds_.end() ? speed->second : 0.0,
+        };
     }
     for (const MappedObject& object : objects_.objects())
     {
@@ -145,6 +153,13 @@ WorldModelNode::SaveOutcome WorldModelNode::writeSave(const SaveJob& job) const
     {
         outcome.failure = writeSceneGraph(directory, job.scene_graph);
     }
+    if (outcome.failure.empty())
+    {
+        const RouteGraph  routes = layRoutes(job.plan, geometry, route_params_);
+        const std::string json =
+            routeGraphJson(routes, job.room_labels, geometry, job.route_rooms, map_frame_);
+        outcome.failure = writeRouteGraph(directory, json, outcome.new_routes);
+    }
     return outcome;
 }
 
@@ -159,7 +174,40 @@ void WorldModelNode::finishSave(const SaveOutcome& outcome)
     {
         markChanged();
     }
+    if (outcome.new_routes)
+    {
+        routes_kept_    = true;
+        routes_offered_ = false;
+    }
     trace::saveDone(outcome.failure.empty());
+}
+
+void WorldModelNode::offerRoutes()
+{
+    if (!route_client_ || !route_client_->service_is_ready())
+    {
+        routes_offered_ = false;  // One that starts again has none, or an older one.
+        return;
+    }
+    const auto graph = std::filesystem::path(world_dir_) / kRouteGraphFile;
+    if (routes_offered_ || !routes_kept_ || !std::filesystem::exists(graph))
+    {
+        return;
+    }
+    routes_offered_         = true;
+    auto request            = std::make_shared<nav2_msgs::srv::SetRouteGraph::Request>();
+    request->graph_filepath = graph.string();
+    using Reply             = rclcpp::Client<nav2_msgs::srv::SetRouteGraph>::SharedFuture;
+    route_client_->async_send_request(
+        request,
+        // rclcpp takes only callbacks that take the future by value.
+        // NOLINTNEXTLINE(performance-unnecessary-value-param)
+        [this](Reply reply) {
+            if (!reply.get()->success)
+            {
+                RCLCPP_WARN(get_logger(), "the route server did not take the new route graph");
+            }
+        });
 }
 
 void WorldModelNode::requestSave(const std::function<void(const std::string&)>& done)

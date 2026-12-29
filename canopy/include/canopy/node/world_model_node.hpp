@@ -50,6 +50,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <nav2_msgs/srv/set_route_graph.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
@@ -85,6 +86,7 @@
 #include "canopy/objects/object_map.hpp"
 #include "canopy/objects/object_search.hpp"
 #include "canopy/planning/approach_pose.hpp"
+#include "canopy/planning/route_graph.hpp"
 #include "canopy/planning/second_look.hpp"
 #include "canopy/planning/travel_field.hpp"
 #include "canopy/planning/viewpoint_planner.hpp"
@@ -93,6 +95,7 @@
 #include "canopy/rooms/room_model.hpp"
 #include "canopy/rooms/room_segmentation.hpp"
 #include "canopy/rooms/room_typing.hpp"
+#include "canopy/store/route_graph_file.hpp"
 #include "canopy/store/view_store.hpp"
 #include "canopy/store/world_render.hpp"
 #include "canopy/store/world_store.hpp"
@@ -489,6 +492,7 @@ private:
         cv::Mat                   plan;         // The floor plan.
         cv::Mat                   room_labels;  // The rooms on the plan, for the picture.
         std::vector<RenderRoom>   rooms;
+        std::vector<RouteRoom>    route_rooms;  // By room label, from 1.
         std::vector<RenderObject> objects;
         cv::Mat                   wall_hits;       // North up, as map.pgm.
         std::string               scene_graph;     // Written as scene_graph.json.
@@ -501,6 +505,7 @@ private:
         std::string               failure;
         std::optional<WorldStamp> stamp;
         bool                      wrote_world = false;  // world.yaml was written: stamp is new.
+        bool                      new_routes  = false;  // The route graph is another than before.
     };
     /// Copies what a save writes; nullopt, with @p failure set, when there is nothing to save.
     [[nodiscard]] std::optional<SaveJob> prepareSave(std::string& failure);
@@ -508,6 +513,9 @@ private:
     [[nodiscard]] SaveOutcome writeSave(const SaveJob& job) const;
     /// Takes a written save's result on the fusing thread.
     void finishSave(const SaveOutcome& outcome);
+    /// Has the route server load the saved route graph, once for each that it has not had: when it
+    /// comes up and after a save that changed it.
+    void offerRoutes();
     /**
      * @brief Saves on the saver's thread.
      * @param done Runs on the fusing thread once the save is written, with why it failed, empty
@@ -763,8 +771,14 @@ private:
     RoomSegmentationParams segmentation_params_;
     RoomUseParams          room_uses_;
     ApproachParams         approach_params_;
-    RoomTypeTable          room_types_;
-    MapFitParams           map_fit_params_;
+    RouteGraphParams       route_params_;
+    // Of the robot's top speed, %, by the type of the room a lane runs through.
+    std::map<std::string, double, std::less<>> route_speeds_;
+    std::string                                route_server_;  // Its node's name; empty for none.
+    bool          routes_kept_    = false;  // The saved route graph is of the world as it stands.
+    bool          routes_offered_ = false;  // The route server that is up has been given it.
+    RoomTypeTable room_types_;
+    MapFitParams  map_fit_params_;
 
     cv::Mat cells_;
     cv::Mat plan_cells_;  // cells_, the keep-out mask's cells occupied
@@ -926,6 +940,7 @@ private:
     rclcpp::Service<canopy_msgs::srv::ChangeReport>::SharedPtr    change_report_srv_;
     rclcpp::Service<canopy_msgs::srv::JudgeChange>::SharedPtr     judge_change_srv_;
     rclcpp::Client<canopy_msgs::srv::Segment>::SharedPtr          segment_client_;
+    rclcpp::Client<nav2_msgs::srv::SetRouteGraph>::SharedPtr      route_client_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            save_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            reload_srv_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr            clean_up_srv_;

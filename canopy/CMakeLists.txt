@@ -10,6 +10,7 @@ find_package(canopy_perception REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
 find_package(lifecycle_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(nav2_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(nlohmann_json REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
@@ -67,6 +68,7 @@ add_library(canopy_core
   src/planning/frontier_pass.cpp
   src/planning/gain.cpp
   src/planning/pocket_looks.cpp
+  src/planning/route_graph.cpp
   src/planning/second_look.cpp
   src/planning/tour.cpp
   src/planning/travel_field.cpp
@@ -82,7 +84,9 @@ add_library(canopy_core
   src/rooms/room_segmentation.cpp
   src/rooms/room_typing.cpp
   src/rooms/room_uses.cpp
+  src/store/route_graph_file.cpp
   src/store/view_store.cpp
+  src/store/whole_file.cpp
   src/store/world_load.cpp
   src/store/scene_graph.cpp
   src/store/world_render.cpp
@@ -105,7 +109,7 @@ target_link_libraries(canopy_core PUBLIC
   opencv_imgproc
   yaml-cpp
 )
-# The scene graph's JSON stays inside canopy_core.
+# The scene graph's and the route graph's JSON stay inside canopy_core.
 target_link_libraries(canopy_core PRIVATE nlohmann_json::nlohmann_json)
 
 add_library(canopy_node
@@ -145,6 +149,7 @@ target_link_libraries(canopy_node PUBLIC
   ${diagnostic_msgs_TARGETS}
   ${geometry_msgs_TARGETS}
   ${lifecycle_msgs_TARGETS}
+  ${nav2_msgs_TARGETS}
   ${nav_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
   ${vision_msgs_TARGETS}
@@ -170,9 +175,15 @@ add_executable(world_model src/node/world_model_main.cpp)
 canopy_target_defaults(world_model)
 target_link_libraries(world_model PUBLIC canopy_node)
 
+add_executable(make_route_graph tools/make_route_graph.cpp)
+canopy_target_defaults(make_route_graph)
+target_link_libraries(make_route_graph PRIVATE canopy_core)
+
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY config launch schema DESTINATION share/${PROJECT_NAME})
 install(TARGETS canopy_core canopy_node EXPORT export_${PROJECT_NAME} DESTINATION lib)
+# Exported, so another package's build can lay the lanes of the maps it ships.
+install(TARGETS make_route_graph EXPORT export_${PROJECT_NAME} DESTINATION lib/${PROJECT_NAME})
 install(TARGETS world_model DESTINATION lib/${PROJECT_NAME})
 install(
   PROGRAMS
@@ -332,6 +343,9 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_travel_field test/test_travel_field.cpp TIMEOUT 60)
   target_link_libraries(test_travel_field canopy_core)
+
+  ament_add_gmock(test_route_graph test/test_route_graph.cpp TIMEOUT 60)
+  target_link_libraries(test_route_graph canopy_core nlohmann_json::nlohmann_json)
 
   ament_add_gmock(test_viewpoint_planner test/test_viewpoint_planner.cpp TIMEOUT 300)
   target_link_libraries(test_viewpoint_planner canopy_core)

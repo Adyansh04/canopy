@@ -6,15 +6,14 @@
 #include "canopy/store/scene_graph.hpp"
 
 #include <algorithm>
-#include <fstream>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <set>
 #include <string>
-#include <system_error>
 #include <vector>
 
 #include "canopy/objects/object_search.hpp"
+#include "canopy/store/detail/whole_file.hpp"
 
 namespace canopy
 {
@@ -151,19 +150,7 @@ std::string sceneGraphJson(const WorldSnapshot& world, double now_s, std::string
 
 std::string writeSceneGraph(const std::filesystem::path& directory, std::string_view json)
 {
-    const std::filesystem::path path = directory / "scene_graph.json";
-    const std::filesystem::path part = directory / "scene_graph.json.part";
-    {
-        std::ofstream file(part, std::ios::binary | std::ios::trunc);
-        file.write(json.data(), static_cast<std::streamsize>(json.size()));
-        if (!file)
-        {
-            return "cannot write " + part.string();
-        }
-    }
-    std::error_code error;
-    std::filesystem::rename(part, path, error);
-    return error ? "cannot write " + path.string() + ": " + error.message() : std::string();
+    return detail::writeWhole(directory / "scene_graph.json", json);
 }
 
 }  // namespace canopy

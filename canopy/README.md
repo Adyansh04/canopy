@@ -223,6 +223,25 @@ of it, room by room, with a picture of its place from before and from after:
   (resting on it), `in` (its centre inside the other's box) or `under` (below the other's top,
   within its footprint).
 
+### Lanes for a route server (`route_graph`)
+
+Nav2's route server walks fixed lanes, which people draw by hand. canopy lays them on its floor plan
+with every save, in `route_graph.geojson`:
+
+- Places lie along the middle of the free floor, `route_graph.spacing` apart, and lanes join those
+  that see each other with room to spare beside the robot (`route_graph.margin`).
+- Two rooms are joined through the widest way between them, as near the middle of a doorway as it
+  goes. Where `planner.robot_radius` does not fit there is no lane, and floor that no lane can reach
+  has none.
+- Each place and lane carries its room (`room`), the room's type (`class`), and each lane its
+  narrowest `clearance`, m. Lanes through rooms of the types in `route_graph.slow_types` carry a
+  `speed_limit`, %. Nav2's `SemanticScorer` and `AdjustSpeedLimit` read `class` and `speed_limit`.
+- With `route_graph.server` set, the route server gets the graph when it comes up and each time it
+  changed (`<server>/set_route_graph`).
+
+`ros2 run canopy make_route_graph <map.yaml> <out.geojson> [robot radius]` lays the same lanes over
+any map on disk, without rooms.
+
 ### How often it looks (`frames/pace`, `frames/look`)
 
 canopy is meant to run all the time: while a robot explores, and while it works.
@@ -330,6 +349,7 @@ multi-threaded`, or the queries wait for fusion.
 | `world.yaml` | Rooms and objects in plain text: ids, names, types, boxes, what rests on what, the newest `max_events` of what happened to them, and the words tasks had detectors look for. |
 | `objects.bin`, `coverage.bin`, `crops/` | Object voxels, what the camera has seen with the map SLAM made and when, and each object's best view. |
 | `wall_hits.png` | The LiDAR's returns at wall height, to rebuild the floor plan offline. |
+| `route_graph.geojson` | Lanes for Nav2's route server, [below](#lanes-for-a-route-server-route_graph). |
 | `scene_graph.json` | The building as a scene graph for tools outside ROS: rooms with outlines, doorways and neighbours, and the objects canopy shows, with their rooms, boxes, beliefs, last sightings and what each rests on. `schema/scene_graph.schema.json` (installed in the package's share) defines it as `canopy.scene_graph/1`. |
 
 A later run with the same `world_dir` on the same map picks all of it up and carries on. What an

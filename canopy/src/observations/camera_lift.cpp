@@ -10,9 +10,9 @@
 #include <cmath>
 #include <limits>
 #include <memory_resource>
-#include <numeric>
 #include <utility>
 
+#include "canopy/detail/disjoint_sets.hpp"
 #include "canopy/observations/voxel_keys.hpp"
 
 namespace canopy
@@ -130,17 +130,7 @@ std::optional<Observation> liftMask(
     }
 
     // Largest 26-connected cluster: whatever the mask caught behind the object falls away.
-    std::pmr::vector<int> parent(keys.size(), scratch);
-    std::iota(parent.begin(), parent.end(), 0);
-    const auto find = [&parent](int node) {
-        while (parent[static_cast<std::size_t>(node)] != node)
-        {
-            auto& up = parent[static_cast<std::size_t>(node)];
-            up       = parent[static_cast<std::size_t>(up)];
-            node     = up;
-        }
-        return node;
-    };
+    detail::DisjointSets clusters(keys.size(), scratch);
     for (std::size_t i = 0; i < keys.size(); ++i)
     {
         for (int dx = -1; dx <= 1; ++dx)
@@ -157,29 +147,27 @@ std::optional<Observation> liftMask(
                     const auto found = std::lower_bound(keys.begin(), keys.end(), neighbour);
                     if (found != keys.end() && *found == neighbour)
                     {
-                        const int a = find(static_cast<int>(i));
-                        const int b = find(static_cast<int>(found - keys.begin()));
-                        parent[static_cast<std::size_t>(std::max(a, b))] = std::min(a, b);
+                        clusters.join(i, static_cast<std::size_t>(found - keys.begin()));
                     }
                 }
             }
         }
     }
     std::pmr::vector<int> size(keys.size(), 0, scratch);
-    int                   largest = 0;
+    std::size_t           largest = 0;
     for (std::size_t i = 0; i < keys.size(); ++i)
     {
-        const int root = find(static_cast<int>(i));
-        if (++size[static_cast<std::size_t>(root)] > size[static_cast<std::size_t>(largest)])
+        const std::size_t cluster = clusters.of(i);
+        if (++size[cluster] > size[largest])
         {
-            largest = root;
+            largest = cluster;
         }
     }
     std::pmr::vector<std::uint64_t> cluster(scratch);
-    cluster.reserve(static_cast<std::size_t>(size[static_cast<std::size_t>(largest)]));
+    cluster.reserve(static_cast<std::size_t>(size[largest]));
     for (std::size_t i = 0; i < keys.size(); ++i)
     {
-        if (find(static_cast<int>(i)) == largest)
+        if (clusters.of(i) == largest)
         {
             cluster.push_back(keys[i]);
         }

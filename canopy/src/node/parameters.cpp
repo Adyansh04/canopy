@@ -340,6 +340,34 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "approach.margin", approach_params_.margin);
     declareInto(*this, "approach.off_middle_weight", approach_params_.off_middle_weight);
 
+    route_params_.robot_radius = planner_params_.robot_radius;
+    declareInto(*this, "route_graph.margin", route_params_.margin);
+    declareInto(*this, "route_graph.spacing", route_params_.spacing);
+    declareInto(*this, "route_graph.reach", route_params_.reach);
+    if (!(route_params_.margin >= 0.0 && route_params_.spacing > 0.0 &&
+          route_params_.reach > route_params_.spacing))
+    {
+        throw std::invalid_argument(
+            "route_graph.margin must be at least 0 and route_graph.reach more than "
+            "route_graph.spacing, which must be positive");
+    }
+    std::vector<std::string> slow_types;
+    std::vector<double>      slow_percent;
+    declareInto(*this, "route_graph.slow_types", slow_types);
+    declareInto(*this, "route_graph.slow_percent", slow_percent);
+    if (slow_types.size() != slow_percent.size() ||
+        std::ranges::any_of(slow_percent, [](double p) { return !(p > 0.0 && p <= 100.0); }))
+    {
+        throw std::invalid_argument(
+            "route_graph.slow_types and route_graph.slow_percent must be of one length, each "
+            "percentage above 0 and at most 100");
+    }
+    for (std::size_t n = 0; n < slow_types.size(); ++n)
+    {
+        route_speeds_[slow_types[n]] = slow_percent[n];
+    }
+    declareInto(*this, "route_graph.server", route_server_);
+
     const std::string types = declare_parameter<std::string>("room_types_file", "");
     if (!types.empty())
     {

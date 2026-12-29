@@ -402,7 +402,12 @@ void WorldModelNode::advertise()
             const canopy_msgs::srv::ForgetViews::Response::SharedPtr& response) {
             serve("forget_views", *response, [&] { onForgetViews(request, response); });
         });
-    segment_client_    = create_client<canopy_msgs::srv::Segment>(views_segmenter_);
+    segment_client_ = create_client<canopy_msgs::srv::Segment>(views_segmenter_);
+    if (!route_server_.empty())
+    {
+        route_client_ =
+            create_client<nav2_msgs::srv::SetRouteGraph>(route_server_ + "/set_route_graph");
+    }
     change_report_srv_ = create_service<canopy_msgs::srv::ChangeReport>(
         "~/change_report",
         [this](
@@ -488,6 +493,7 @@ void WorldModelNode::startTimers()
             notePaces();
             const auto started = std::chrono::steady_clock::now();
             publishState();
+            offerRoutes();
             state_timing_.record(std::chrono::steady_clock::now() - started);
         });
     });
@@ -589,6 +595,7 @@ void WorldModelNode::release()
     change_report_srv_.reset();
     judge_change_srv_.reset();
     segment_client_.reset();
+    route_client_.reset();
     view_search_.reset();
     save_srv_.reset();
     reload_srv_.reset();

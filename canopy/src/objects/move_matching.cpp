@@ -7,8 +7,9 @@
 
 #include <algorithm>
 #include <limits>
-#include <numeric>
 #include <utility>
+
+#include "canopy/detail/disjoint_sets.hpp"
 
 namespace canopy
 {
@@ -165,21 +166,13 @@ weighMoves(std::size_t gone, std::size_t found, std::span<const MovePair> pairs,
 {
     Worths worths(gone, found);
     // Things that share no pair, not even through others, are told apart on their own.
-    std::vector<std::size_t> group(gone + found);
-    std::iota(group.begin(), group.end(), std::size_t{ 0 });
-    const auto root = [&group](std::size_t one) {
-        while (group[one] != one)
-        {
-            one = group[one] = group[group[one]];
-        }
-        return one;
-    };
+    detail::DisjointSets groups(gone + found);
     for (const MovePair& pair : pairs)
     {
         if (pair.worth > 0.0)
         {
             worths.at(pair.gone, pair.found) = pair.worth;
-            group[root(pair.gone)]           = root(gone + pair.found);
+            groups.join(pair.gone, gone + pair.found);
         }
     }
     std::vector<MoveVerdict> verdicts(found);
@@ -189,7 +182,7 @@ weighMoves(std::size_t gone, std::size_t found, std::span<const MovePair> pairs,
         std::vector<std::size_t> found_here;
         for (std::size_t one = 0; one < gone + found; ++one)
         {
-            if (root(one) == root(gone + on))
+            if (groups.of(one) == groups.of(gone + on))
             {
                 (one < gone ? gone_here : found_here).push_back(one < gone ? one : one - gone);
             }

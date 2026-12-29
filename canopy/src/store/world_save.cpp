@@ -13,6 +13,7 @@
 #include <sstream>
 
 #include "canopy/objects/object_search.hpp"
+#include "canopy/store/detail/whole_file.hpp"
 #include "canopy/store/detail/world_format.hpp"
 #include "canopy/store/world_store.hpp"
 
@@ -22,6 +23,7 @@ namespace canopy
 using detail::kCoverageVersion;
 using detail::kMagic;
 using detail::kVersion;
+using detail::writeWhole;
 
 namespace
 {
@@ -85,28 +87,6 @@ void putPlace(YAML::Emitter& yaml, const ExpectedPlace& place)
     }
     yaml << YAML::Key << "detail" << YAML::Value << YAML::DoubleQuoted << place.detail;
     yaml << YAML::EndMap;
-}
-
-/// Writes through a temporary file and renames it over @p path, so a crash leaves the old file.
-std::string writeAtomically(
-    const std::filesystem::path& path, const std::string& contents, std::ios::openmode mode)
-{
-    const std::filesystem::path temporary = path.string() + ".tmp";
-    {
-        std::ofstream out(temporary, mode | std::ios::trunc);
-        if (!out)
-        {
-            return "cannot write " + temporary.string();
-        }
-        out << contents;
-        if (!out)
-        {
-            return "failed writing " + temporary.string();
-        }
-    }
-    std::error_code error;
-    std::filesystem::rename(temporary, path, error);
-    return error ? "cannot replace " + path.string() + ": " + error.message() : std::string{};
 }
 
 }  // namespace
@@ -367,17 +347,14 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
 
     // world.yaml last: it names the objects, so a save cut short leaves the old names over new
     // voxels rather than names with none.
-    std::string failure =
-        writeAtomically(root / "objects.bin", objects.str(), std::ios::out | std::ios::binary);
+    std::string failure = writeWhole(root / "objects.bin", objects.str());
     if (failure.empty())
     {
-        failure =
-            writeAtomically(root / "coverage.bin", coverage.str(), std::ios::out | std::ios::binary);
+        failure = writeWhole(root / "coverage.bin", coverage.str());
     }
     if (failure.empty())
     {
-        failure =
-            writeAtomically(root / "world.yaml", std::string(yaml.c_str()) + "\n", std::ios::out);
+        failure = writeWhole(root / "world.yaml", std::string(yaml.c_str()) + "\n");
     }
     return failure;
 }
@@ -414,8 +391,7 @@ std::string saveOccupancy(
                 static_cast<char>(cell[x] == kFree ? 254 : (cell[x] == kOccupied ? 0 : 205));
         }
     }
-    std::string failure =
-        writeAtomically(root / (name + ".pgm"), image, std::ios::out | std::ios::binary);
+    std::string failure = writeWhole(root / (name + ".pgm"), image);
     if (!failure.empty())
     {
         return failure;
@@ -428,7 +404,7 @@ std::string saveOccupancy(
         << ", 0]\nnegate: 0\n"
         // 205 reads back as occupancy 0.196; a free threshold above it would serve unknown as free.
         << "occupied_thresh: 0.65\nfree_thresh: 0.196\n";
-    return writeAtomically(root / (name + ".yaml"), yaml.str(), std::ios::out);
+    return writeWhole(root / (name + ".yaml"), yaml.str());
 }
 
 std::string saveCrops(const std::string& directory, const Crops& crops)

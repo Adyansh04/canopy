@@ -579,6 +579,22 @@
       margin: 0.10
       off_middle_weight: 3.0
 
+    # Lanes for Nav2's route server, written as route_graph.geojson with each save: along the middle
+    # of the free floor and through every doorway that planner.robot_radius fits.
+    route_graph:
+      # Room to spare beside a lane where the floor is open, m: a controller stops short of one that
+      # grazes an obstacle's inflation.
+      margin: 0.20
+      # Between the places where lanes meet, and the longest lane, m.
+      spacing: 0.80
+      reach: 1.60
+      # Lanes through rooms of these types carry a speed limit, % of the robot's top speed: two lists
+      # of one length, such as slow_types: ["corridor"], slow_percent: [60.0].
+      # slow_types: []
+      # slow_percent: []
+      # The route server's node, which gets each new graph; empty for none.
+      server: ""
+
     # Ask a describer (canopy_perception's object_describer) to name objects from their best crop.
     describe: false
     describe_after: 3

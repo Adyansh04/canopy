@@ -6,6 +6,7 @@ deletes another and retypes a room on disk: the node must refuse to save over th
 ~/reload, publish it, and keep it through its own next save.
 """
 
+import json
 import os
 import shutil
 import sys
@@ -19,6 +20,7 @@ import rclpy
 import yaml
 from launch import LaunchDescription
 from launch_ros.actions import LifecycleNode
+from nav2_msgs.srv import SetRouteGraph
 from nav_msgs.msg import OccupancyGrid
 from rclpy.node import Node as RclpyNode
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
@@ -57,7 +59,11 @@ def generate_test_description():
         parameters=[
             os.path.join(PACKAGE, "config", "canopy.yaml"),
             # Only the saves the test asks for.
-            {"world_dir": WORLD_DIR, "autosave_period_s": 0.0},
+            {
+                "world_dir": WORLD_DIR,
+                "autosave_period_s": 0.0,
+                "route_graph.server": "/route_server",
+            },
         ],
     )
     return LaunchDescription([world_model, launch_testing.actions.ReadyToTest()])
@@ -74,6 +80,10 @@ class WorldEditTest(unittest.TestCase):
         cls.node.create_subscription(RoomArray, "/canopy/rooms", cls._rooms, LATCHED)
         cls.map_pub = cls.node.create_publisher(OccupancyGrid, "/map", LATCHED)
         cls.map_pub.publish(occupancy_grid(WORLD_DIR))
+        cls.routes = []
+        cls.route_server = cls.node.create_service(
+            SetRouteGraph, "/route_server/set_route_graph", cls._routes
+        )
         cls.save = cls.node.create_client(Trigger, "/canopy/save")
         cls.reload = cls.node.create_client(Trigger, "/canopy/reload")
 
@@ -90,6 +100,12 @@ class WorldEditTest(unittest.TestCase):
     @classmethod
     def _rooms(cls, msg):
         cls.rooms = msg
+
+    @classmethod
+    def _routes(cls, request, response):
+        cls.routes.append(request.graph_filepath)
+        response.success = True
+        return response
 
     def spin_until(self, condition, timeout_s):
         deadline = time.time() + timeout_s
@@ -121,6 +137,26 @@ class WorldEditTest(unittest.TestCase):
             self.assertTrue(
                 answer.message.startswith(f"{len(inside)} objects in {room}"), answer.message
             )
+
+    def test_a_route_server_gets_the_saved_worlds_lanes_and_again_when_it_restarts(self):
+        self.assertTrue(
+            self.spin_until(lambda: self.objects is not None and self.objects.objects, 60.0),
+            "the world model never resumed the example world",
+        )
+        self.assertTrue(self.call(self.save).success)
+        self.assertTrue(self.spin_until(lambda: self.routes, 10.0), "no graph offered")
+        graph = os.path.join(WORLD_DIR, "route_graph.geojson")
+        self.assertEqual(self.routes, [graph])
+        with open(graph) as handle:
+            self.assertGreater(len(json.load(handle)["features"]), 100)
+
+        self.node.destroy_service(self.route_server)
+        self.spin_until(lambda: False, 3.0)
+        type(self).route_server = self.node.create_service(
+            SetRouteGraph, "/route_server/set_route_graph", self._routes
+        )
+        self.assertTrue(self.spin_until(lambda: len(self.routes) > 1, 10.0), "not offered again")
+        self.assertEqual(self.routes, [graph, graph])
 
     def test_saves_asked_together_all_succeed(self):
         self.assertTrue(

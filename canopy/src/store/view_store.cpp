@@ -13,9 +13,11 @@
 #include <opencv2/imgcodecs.hpp>
 #include <set>
 #include <sstream>
+#include <string_view>
 #include <utility>
 
 #include "canopy/frames/keyframes.hpp"
+#include "canopy/store/detail/whole_file.hpp"
 
 namespace canopy
 {
@@ -113,23 +115,10 @@ std::optional<SavedView> viewFrom(const std::string& row)
     }
 }
 
-/// Writes through a temporary file, so that a crash leaves a whole file or none.
-bool writeWhole(const std::filesystem::path& path, std::span<const std::uint8_t> bytes)
+/// Bytes as the text a file is written from.
+std::string_view textOf(std::span<const std::uint8_t> bytes)
 {
-    const std::filesystem::path temporary = path.string() + ".tmp";
-    {
-        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-        out.write(
-            reinterpret_cast<const char*>(bytes.data()),
-            static_cast<std::streamsize>(bytes.size()));
-        if (!out)
-        {
-            return false;
-        }
-    }
-    std::error_code error;
-    std::filesystem::rename(temporary, path, error);
-    return !error;
+    return { reinterpret_cast<const char*>(bytes.data()), bytes.size() };
 }
 
 std::vector<std::uint8_t> readWhole(const std::filesystem::path& path)
@@ -164,10 +153,7 @@ std::string ViewStore::writeIndex() const
     {
         text += rowOf(view);
     }
-    const std::filesystem::path path = directory_ / kIndex;
-    const auto* const           data = reinterpret_cast<const std::uint8_t*>(text.data());
-    return writeWhole(path, { data, text.size() }) ? std::string{} :
-                                                     "cannot write " + path.string();
+    return detail::writeWhole(directory_ / kIndex, text);
 }
 
 std::string ViewStore::open(double shift_s)
@@ -247,8 +233,8 @@ std::string ViewStore::add(SavedView view, const cv::Mat& colour, const cv::Mat&
     view.bytes = picture.size() + distances.size();
     std::error_code error;
     std::filesystem::create_directories(directory_, error);
-    if (error || !writeWhole(fileOf(view.id, kPicture), picture) ||
-        !writeWhole(fileOf(view.id, kDepth), distances))
+    if (error || !detail::writeWhole(fileOf(view.id, kPicture), textOf(picture)).empty() ||
+        !detail::writeWhole(fileOf(view.id, kDepth), textOf(distances)).empty())
     {
         erase(view);
         return "cannot write a view into " + directory_.string();

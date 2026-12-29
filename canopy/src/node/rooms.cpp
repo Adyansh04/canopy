@@ -120,7 +120,12 @@ bool WorldModelNode::applyRestore()
         std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count());
     shiftTimes(snapshot, shift);
     openViews(shift);
-    resumed_s_ = now().seconds();
+    resumed_s_   = now().seconds();
+    routes_kept_ = true;
+    if (!std::filesystem::exists(std::filesystem::path(world_dir_) / kRouteGraphFile))
+    {
+        markChanged();  // One saved without lanes gets them with the next save.
+    }
     objects_.restore(std::move(snapshot.objects), snapshot.next_object);
     objects_.restoreEvents(std::move(snapshot.events));
     objects_.restoreTold(std::move(snapshot.told));
