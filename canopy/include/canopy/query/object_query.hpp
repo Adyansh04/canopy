@@ -33,6 +33,19 @@ enum class Relation : std::uint8_t
 /// The relation a request names ("on", "in", "under"); nullopt for a word that is none of them.
 [[nodiscard]] std::optional<Relation> relationNamed(std::string_view word);
 
+/**
+ * @brief What @p query looks for beside @p relation, which it may say a second time.
+ * @details "mug on the dining table", asked `on` that table, is "mug", and "on O5" is every thing
+ * there, so empty.
+ *
+ * @param query    The words asked for.
+ * @param relation The word of the relation asked for, "on", "in" or "under".
+ * @param other    The object it is asked to.
+ * @return The words before that relation to @p other, or the whole query where it does not say it.
+ */
+[[nodiscard]] std::string
+thingAsked(std::string_view query, std::string_view relation, const MappedObject& other);
+
 /// A question about the objects, validated where it entered. Filters left at their defaults
 /// let everything through.
 struct ObjectQuery

@@ -38,20 +38,6 @@ bool sameLetter(char a, char b)
            std::tolower(static_cast<unsigned char>(b));
 }
 
-/// The words of @p text, in lower case, split wherever it holds no letter or digit.
-std::vector<std::string> wordsOf(std::string_view text)
-{
-    std::string spaced = lowered(text);
-    std::ranges::replace_if(spaced, [](unsigned char c) { return std::isalnum(c) == 0; }, ' ');
-    std::istringstream       tokens(spaced);
-    std::vector<std::string> words;
-    for (std::string token; tokens >> token;)
-    {
-        words.push_back(std::move(token));
-    }
-    return words;
-}
-
 /// Up to 0.1 for the words of @p asked, distinct, beyond the first that the object's label, name
 /// or caption holds: among cubes, all matched by their label, "green cube" puts the one described
 /// green first. Under the 0.2 between the scores it is added to, it never lifts a match past one.
@@ -86,6 +72,19 @@ bool equalsIgnoringCase(std::string_view a, std::string_view b)
 bool containsWord(std::string_view haystack, std::string_view needle)
 {
     return !needle.empty() && !std::ranges::search(haystack, needle, sameLetter).empty();
+}
+
+std::vector<std::string> wordsOf(std::string_view text)
+{
+    std::string spaced = lowered(text);
+    std::ranges::replace_if(spaced, [](unsigned char c) { return std::isalnum(c) == 0; }, ' ');
+    std::istringstream       tokens(spaced);
+    std::vector<std::string> words;
+    for (std::string token; tokens >> token;)
+    {
+        words.push_back(std::move(token));
+    }
+    return words;
 }
 
 bool namesNothing(std::string_view query, const std::vector<std::string>& words)

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 namespace canopy
 {
@@ -46,6 +47,30 @@ std::optional<Relation> relationNamed(std::string_view word)
         return Relation::kUnder;
     }
     return std::nullopt;
+}
+
+std::string thingAsked(std::string_view query, std::string_view relation, const MappedObject& other)
+{
+    const auto names_other = [&other](std::string_view said) {
+        const std::vector<std::string> names =
+            wordsOf(objectId(other.id) + " " + other.label() + " " + other.name + " the");
+        return std::ranges::all_of(wordsOf(said), [&names](const std::string& word) {
+            return std::ranges::find(names, word) != names.end();
+        });
+    };
+    for (std::size_t begin = 0; begin < query.size();)
+    {
+        const std::size_t end = std::min(query.find(' ', begin), query.size());
+        if (equalsIgnoringCase(query.substr(begin, end - begin), relation) &&
+            names_other(query.substr(end)))
+        {
+            std::string thing(query.substr(0, begin));
+            thing.erase(thing.find_last_not_of(' ') + 1);
+            return thing;
+        }
+        begin = end + 1;
+    }
+    return std::string(query);
 }
 
 bool relates(const MappedObject& object, Relation relation, const MappedObject& other)

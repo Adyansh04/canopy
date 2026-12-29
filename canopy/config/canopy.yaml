@@ -151,8 +151,8 @@
     # match stands or is expected at looked at from verify_standoff_m, its glimpses looked at again,
     # then the rooms it is likely in by room_types.yaml or as a person said, then frontiers, then the
     # rooms below unlikely_share; done when a look leaves a match believed above found_belief within
-    # verify_max_range_m, or, with nothing left to search, on a believed match it could never stand
-    # near).
+    # verify_max_range_m, or, with nothing left to search, on a believed match no close look has seen
+    # again).
     # reverify patrols a long session: each look goes where a change is likeliest for the seconds it
     # takes, what was seen only once first, then rooms whose floor was seen within coverage.max_age_s,
     # and within verify_unseen_s when that is set, on less than fresh_floor_share of it are looked
@@ -361,7 +361,7 @@
       found_score: 0.5
       # A query of only these words ("all the objects") names no thing: it lists every object.
       everything_words: [object, objects, thing, things, item, items, stuff, anything, everything,
-                         all, any, every, the, a]
+                         all, any, every, the, a, what, is, are]
 
     objects:
       voxel: 0.04

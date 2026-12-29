@@ -48,6 +48,9 @@ struct SearchMatch
 /// Whether @p haystack holds @p needle, whatever the case of either; an empty needle is never held.
 [[nodiscard]] bool containsWord(std::string_view haystack, std::string_view needle);
 
+/// The words of @p text, in lower case, split wherever it holds no letter or digit.
+[[nodiscard]] std::vector<std::string> wordsOf(std::string_view text);
+
 /// Whether @p query names nothing in particular: it is empty, or holds only @p words, as "all the
 /// objects" does, whatever its case and punctuation.
 [[nodiscard]] bool namesNothing(std::string_view query, const std::vector<std::string>& words);

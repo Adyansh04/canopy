@@ -102,6 +102,17 @@ TEST(ObjectQuery, FindsWhatRestsOnWhatStandsInAndWhatIsUnder)
     EXPECT_TRUE(kitchen.ids(related("", Relation::kOn, 99)).empty());
 }
 
+TEST(ObjectQuery, LeavesOutWhatSaysItsRelationAgain)
+{
+    const MappedObject table = object(5, "dining table", { 2.0, 1.0 }, 0.0, 0.75);
+    EXPECT_EQ(thingAsked("mug on the dining table", "on", table), "mug");
+    EXPECT_EQ(thingAsked("on O5", "on", table), "");
+    EXPECT_EQ(thingAsked("ON the table", "on", table), "");
+    EXPECT_EQ(thingAsked("lamp on wheels on the table", "on", table), "lamp on wheels");
+    EXPECT_EQ(thingAsked("mug on a tray", "on", table), "mug on a tray");
+    EXPECT_EQ(thingAsked("mug_4", "on", table), "mug_4");
+}
+
 TEST(ObjectQuery, FiltersByDistanceTimeBeliefAndStaleness)
 {
     Kitchen     kitchen;

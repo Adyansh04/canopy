@@ -115,6 +115,11 @@ std::optional<ObjectQuery> WorldModelNode::queryOf(
             return std::nullopt;
         }
         query.relation_object = other->id;
+        query.text            = thingAsked(request.query, request.relation, *other);
+        if (query.text != request.query)
+        {
+            query.embedding.clear();  // Of words that are no longer asked for.
+        }
     }
     return query;
 }
@@ -142,8 +147,8 @@ void WorldModelNode::onFindObjects(
     response->found = !matches.empty() && matches.front().score >= search_.found_score;
     for (const ToldThing& thing : *snapshot->told)
     {
-        if (!request->query.empty() && (containsWord(request->query, thing.words) ||
-                                        containsWord(thing.words, request->query)))
+        if (!query->text.empty() &&
+            (containsWord(query->text, thing.words) || containsWord(thing.words, query->text)))
         {
             std::ranges::move(
                 toldMessages(*snapshot, thing, query->now_s),
@@ -175,7 +180,7 @@ void WorldModelNode::onFindObjects(
     {
         response->message = "no room called '" + request->room + "'";
     }
-    else if (request->query_embedding.empty() && namesNothing(request->query, search_.everything_words))
+    else if (query->embedding.empty() && namesNothing(query->text, search_.everything_words))
     {
         // Asked for everything, the count is the answer, whatever the list is cut to.
         response->message = std::format(
@@ -184,7 +189,7 @@ void WorldModelNode::onFindObjects(
             request->room.empty() ? "" : " in " + request->room,
             matches.size() > limit ? std::format("; the first {} listed", limit) : "");
     }
-    else if (const auto passing = whoPasses(*snapshot, request->query))
+    else if (const auto passing = whoPasses(*snapshot, query->text))
     {
         response->message = *passing;
     }

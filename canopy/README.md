@@ -224,7 +224,8 @@ of it, room by room, with a picture of its place from before and from after:
 - A query embedding scores by cosine (`search.embedding_*`); the better of the two counts.
 - A stale object scores half, and one struck off after looks a quarter: that one is listed only when
   the query names it and there are other places it may be at. A query of only words such as "all the
-  objects" lists everything that is there.
+  objects" lists everything that is there, and so does one that only says its relation again: "on the
+  table", asked `on` that table.
 - Filters run before the scoring: the room, how recently it was seen, the belief that it is still
   there, a distance from a point or another object, and a relation to another object: `on`
   (resting on it), `in` (its centre inside the other's box) or `under` (below the other's top,
