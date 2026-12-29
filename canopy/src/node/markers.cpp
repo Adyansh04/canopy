@@ -126,7 +126,7 @@ void WorldModelNode::publishMarkers(const std::vector<CoverageTally>& tallies)
         text.pose.position.z = 1.2;
         text.scale.z         = 0.4;
         paint(text, { 1.0F, 1.0F, 1.0F }, 1.0F);
-        text.text = room.id + ": " + (room.type.empty() ? room.name : room.type) + "\n" +
+        text.text = room.id + ": " + roomWord(room.name, room.type) + "\n" +
                     std::to_string((100 * seen) / total) + "% seen";
         markers.markers.push_back(text);
 
