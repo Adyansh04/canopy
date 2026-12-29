@@ -105,8 +105,8 @@ std::vector<SearchMatch> runQuery(
         const MappedObject& object = *held;
         if (!listed(object) || object.last_seen < query.seen_after_s ||
             (!query.include_stale && object.state == ObjectState::kStale) ||
-            object.existence.probability(query.now_s) < query.min_existence ||
             (query.near && (object.box_centre - *query.near).squaredNorm() > near_squared) ||
+            object.existence.probability(query.now_s) < query.min_existence ||
             (other != nullptr && !relates(object, query.relation, *other)) ||
             (query.room != nullptr &&
              world.roomAt(object.box_centre.x(), object.box_centre.y()) != query.room))

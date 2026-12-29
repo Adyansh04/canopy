@@ -77,8 +77,15 @@ std::shared_ptr<const WorldSnapshot> SnapshotBuilder::build(const WorldLayers& l
         const std::vector<MappedObject>& objects = layers.objects->objects();
         const std::vector<HeldObject>&   held    = layers.objects->held();
         next->objects.reserve(objects.size() + held.size());
-        const auto share = [&](const MappedObject& object) {
-            const std::shared_ptr<const MappedObject>* copy = lastCopy(object.id);
+        // Most stand in the list where they stood before; the others are looked for by their ids.
+        bool       in_place = last_ != nullptr;
+        const auto share    = [&](const MappedObject& object) {
+            const std::size_t slot = next->objects.size();
+            const bool        there =
+                last_ && slot < last_->objects.size() && last_->objects[slot]->id == object.id;
+            in_place = in_place && there;
+            const std::shared_ptr<const MappedObject>* copy =
+                there ? &last_->objects[slot] : lastCopy(object.id);
             next->objects.push_back(
                 copy != nullptr && **copy == object ? *copy :
                                                       std::make_shared<const MappedObject>(object));
@@ -92,12 +99,15 @@ std::shared_ptr<const WorldSnapshot> SnapshotBuilder::build(const WorldLayers& l
         next->told = last_ && *last_->told == layers.objects->told() ?
                          last_->told :
                          std::make_shared<const std::vector<ToldThing>>(layers.objects->told());
-        by_id_.clear();
-        for (std::uint32_t index = 0; index < next->objects.size(); ++index)
+        if (!in_place || next->objects.size() != last_->objects.size())
         {
-            by_id_.emplace_back(next->objects[index]->id, index);
+            by_id_.clear();
+            for (std::uint32_t index = 0; index < next->objects.size(); ++index)
+            {
+                by_id_.emplace_back(next->objects[index]->id, index);
+            }
+            std::ranges::sort(by_id_);
         }
-        std::ranges::sort(by_id_);
     }
     last_     = std::move(next);
     versions_ = now;

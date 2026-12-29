@@ -141,14 +141,15 @@ void WorldModelNode::keepView(
     view.intrinsics      = seen.intrinsics;
     view.map_from_camera = seen.map_from_camera;
     view.rooms           = roomsShown(depth, seen.intrinsics, seen.map_from_camera);
-    cv::Mat millimetres(depth.height, depth.width, CV_16U);
-    for (int v = 0; v < depth.height; ++v)
-    {
-        const float* const row = depth.data + (static_cast<std::ptrdiff_t>(v) * depth.row_stride);
-        std::transform(row, row + depth.width, millimetres.ptr<std::uint16_t>(v), [](float metres) {
-            return cv::saturate_cast<std::uint16_t>(metres * 1e3F);
-        });
-    }
+    // No depth, NaN, becomes 0. OpenCV takes no pointer to const, and only reads through this one.
+    const cv::Mat metric(
+        depth.height,
+        depth.width,
+        CV_32F,
+        const_cast<float*>(depth.data),  // NOLINT(cppcoreguidelines-pro-type-const-cast)
+        static_cast<std::size_t>(depth.row_stride) * sizeof(float));
+    cv::Mat millimetres;
+    metric.convertTo(millimetres, CV_16U, 1e3);
     // Encoded and written on the saver's thread; a full queue drops this view.
     std::ignore = saver_worker_->post([this, view = std::move(view), color, millimetres, hidden] {
         cv::Mat picture = bgrImage(*color);
@@ -416,8 +417,8 @@ void WorldModelNode::finishViewSearch()
             std::format("no '{}' in them: {}", search.request->query, looked) :
             std::format("'{}' {}, unconfirmed since; {}", search.request->query, where, looked);
     RCLCPP_INFO(get_logger(), "searched the pictures: %s", response.message.c_str());
-    publishSnapshot();  // Whoever has the answer may ask for what it added at
-                        // once.
+    // Whoever has the answer may ask at once for what it added.
+    publishSnapshot();
     search_views_srv_->send_response(*search.header, response);
 }
 

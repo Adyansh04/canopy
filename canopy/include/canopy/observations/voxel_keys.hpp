@@ -9,7 +9,9 @@
 #include <Eigen/Core>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace canopy
 {
@@ -51,15 +53,11 @@ public:
         return { axis(key >> 42U), axis(key >> 21U), axis(key) };
     }
 
-    /// The key of the voxel @p dx, @p dy, @p dz voxels from @p key's.
-    [[nodiscard]] static std::uint64_t shifted(std::uint64_t key, int dx, int dy, int dz)
+    /// What added to a voxel's key gives that of the voxel @p dx and @p dy beside it, as high up;
+    /// the ones below and above any voxel have the keys next to its own.
+    [[nodiscard]] static constexpr std::uint64_t beside(int dx, int dy)
     {
-        const auto step = [](std::uint64_t bits, int delta) {
-            return static_cast<std::uint64_t>(
-                       static_cast<std::int64_t>(bits & kVoxelKeyMask) + delta) &
-                   kVoxelKeyMask;
-        };
-        return (step(key >> 42U, dx) << 42U) | (step(key >> 21U, dy) << 21U) | step(key, dz);
+        return (static_cast<std::uint64_t>(dx) << 42U) + (static_cast<std::uint64_t>(dy) << 21U);
     }
 
     /// The voxels' edge, m.
@@ -68,6 +66,28 @@ public:
 private:
     double voxel_;
 };
+
+/**
+ * @brief The index of the first of @p keys that is not below @p target.
+ * @details For targets in rising order, each search goes on from where the last one ended.
+ *
+ * @param keys   Sorted.
+ * @param from   No key before this index is as high as @p target.
+ * @return The index; the number of keys when all are below.
+ */
+[[nodiscard]] inline std::size_t
+boundFrom(std::span<const std::uint64_t> keys, std::size_t from, std::uint64_t target)
+{
+    std::size_t step = 1;
+    while (from + step < keys.size() && keys[from + step] < target)
+    {
+        from += step;
+        step *= 2;
+    }
+    const auto within = keys.subspan(from, std::min(step + 1, keys.size() - from));
+    return from +
+           static_cast<std::size_t>(std::ranges::lower_bound(within, target) - within.begin());
+}
 
 }  // namespace canopy
 

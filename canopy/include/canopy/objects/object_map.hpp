@@ -681,10 +681,10 @@ private:
         bool                       top_seen = false;  // See MappedObject::top_seen.
     };
 
-    /// Fills @p detection from @p observation, its points moved by @p shift; false when too few
-    /// voxels remain.
+    /// Fills @p detection from @p observation, its points moved by @p shift, null to leave them
+    /// where they are; false when too few voxels remain.
     bool voxelise(
-        const Observation& observation, const Eigen::Isometry3d& shift, Detection& detection) const;
+        const Observation& observation, const Eigen::Isometry3d* shift, Detection& detection) const;
     /// Puts the camera frame of @p batch right when its pose is off from where the things in it are
     /// mapped: moves the detections that are @p usable, and returns what moved them. Identity when
     /// the pose fits, or too few things tell.

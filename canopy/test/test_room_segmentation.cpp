@@ -6,6 +6,7 @@
 #include <gmock/gmock.h>
 
 #include <algorithm>
+#include <limits>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <set>
@@ -372,6 +373,51 @@ const Region* filling(const Segmentation& rooms, std::size_t slot)
         return region.drawn == slot;
     });
     return found == rooms.regions.end() ? nullptr : &*found;
+}
+
+TEST(RoomSegmentation, TheLabelNearAPointIsTheNearestOne)
+{
+    const GridGeometry geometry{ .resolution = 0.1, .width = 60, .height = 40 };
+    cv::Mat            labels = cv::Mat::zeros(geometry.height, geometry.width, CV_32S);
+    cv::RNG            random(7);
+    for (int label = 1; label <= 25; ++label)
+    {
+        labels.at<int>(random.uniform(0, geometry.height), random.uniform(0, geometry.width)) =
+            label;
+    }
+    constexpr double kReachM = 1.2;
+    const int        reach   = geometry.cellsFor(kReachM);
+    for (int y = -3; y < geometry.height + 3; ++y)
+    {
+        for (int x = -3; x < geometry.width + 3; ++x)
+        {
+            int nearest = std::numeric_limits<int>::max();
+            for (int row = std::max(0, y - reach); row <= std::min(geometry.height - 1, y + reach);
+                 ++row)
+            {
+                for (int column = std::max(0, x - reach);
+                     column <= std::min(geometry.width - 1, x + reach);
+                     ++column)
+                {
+                    const int away = ((column - x) * (column - x)) + ((row - y) * (row - y));
+                    nearest = labels.at<int>(row, column) > 0 ? std::min(nearest, away) : nearest;
+                }
+            }
+            const int label =
+                labelNear(labels, geometry, { geometry.centreX(x), geometry.centreY(y) }, kReachM);
+            if (nearest == std::numeric_limits<int>::max())
+            {
+                EXPECT_EQ(label, 0) << x << ", " << y;
+                continue;
+            }
+            cv::Mat is = labels == label;
+            cv::Mat at;
+            cv::findNonZero(is, at);
+            ASSERT_EQ(at.total(), 1U) << x << ", " << y;
+            const auto found = at.at<cv::Point>(0) - cv::Point(x, y);
+            EXPECT_EQ((found.x * found.x) + (found.y * found.y), nearest) << x << ", " << y;
+        }
+    }
 }
 
 TEST(DrawnRooms, PartAnOpenRoomAtTheLine)

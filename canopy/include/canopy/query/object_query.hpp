@@ -52,7 +52,7 @@ struct ObjectQuery
 
 /**
  * @brief Answers @p query over the objects a snapshot shows, best match first.
- * @details The cheap filters run first: room, time, belief, distance and relation. What passes
+ * @details The cheap filters run first: time, distance, belief, relation and room. What passes
  * is scored as searchObjects() scores it, a stale object at half, and one struck off after looks at
  * a quarter: the last only where the query names it and there are other places it may be at.
  *

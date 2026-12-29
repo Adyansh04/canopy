@@ -6,6 +6,7 @@
  */
 
 #include <memory>
+#include <opencv2/core/utility.hpp>
 #include <rclcpp/executors/multi_threaded_executor.hpp>
 #include <rclcpp/rclcpp.hpp>
 
@@ -13,6 +14,9 @@
 
 int main(int argc, char** argv)
 {
+    // On maps and pictures this small OpenCV's own threads save nothing, and between calls they
+    // spin: the same work takes several times the processor time.
+    cv::setNumThreads(1);
     rclcpp::init(argc, argv);
     auto node = std::make_shared<canopy::WorldModelNode>();
     {

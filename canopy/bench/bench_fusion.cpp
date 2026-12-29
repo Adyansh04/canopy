@@ -314,14 +314,16 @@ void snapshotAfterABatch(benchmark::State& state)
     const RoomModel rooms;
     ObjectMap       map;
     map.restore(std::move(objects), count + 1);
-    const auto        fitted = std::make_shared<const FittedBoxes>();
+    const auto        fitted  = std::make_shared<const FittedBoxes>();
+    const auto        passers = std::make_shared<const std::vector<Passer>>();
     const WorldLayers layers{ .geometry = &geometry,
                               .cells    = &cells,
                               .plan     = &cells,
                               .coverage = &coverage,
                               .rooms    = &rooms,
                               .fitted   = &fitted,
-                              .objects  = &map };
+                              .objects  = &map,
+                              .passers  = &passers };
     SnapshotBuilder   builder;
     benchmark::DoNotOptimize(builder.build(layers));
     int round = 0;

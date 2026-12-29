@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <opencv2/imgproc.hpp>
 #include <unordered_map>
@@ -80,18 +81,22 @@ int labelNear(
     const int       reach  = geometry.cellsFor(reach_m);
     int             label  = 0;
     int             least  = std::numeric_limits<int>::max();
-    for (int y = std::max(0, middle.y - reach); y <= std::min(labels.rows - 1, middle.y + reach);
-         ++y)
+    // Outwards, a square of cells at a time: none on a square is nearer than its half side.
+    for (int half = 0; half <= reach && half * half < least; ++half)
     {
-        for (int x = std::max(0, middle.x - reach);
-             x <= std::min(labels.cols - 1, middle.x + reach);
-             ++x)
+        for (int dy = -half; dy <= half; ++dy)
         {
-            const int away = ((x - middle.x) * (x - middle.x)) + ((y - middle.y) * (y - middle.y));
-            if (away < least && labels.at<int>(y, x) > 0)
+            // The whole of its upper and lower sides, and between them its two ends.
+            const int step = std::abs(dy) == half ? 1 : 2 * half;
+            for (int dx = -half; dx <= half; dx += step)
             {
-                label = labels.at<int>(y, x);
-                least = away;
+                const CellIndex cell{ middle.x + dx, middle.y + dy };
+                const int       away = (dx * dx) + (dy * dy);
+                if (away < least && geometry.contains(cell) && labels.at<int>(cell.y, cell.x) > 0)
+                {
+                    label = labels.at<int>(cell.y, cell.x);
+                    least = away;
+                }
             }
         }
     }

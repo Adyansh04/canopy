@@ -1,12 +1,17 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "canopy/observations/voxel_keys.hpp"
 #include "object_scene.hpp"
 
 namespace canopy
@@ -86,6 +91,43 @@ TEST(CameraLift, LiftsTheSceneAsRecorded)
         EXPECT_NEAR(lifted[i].z_min, expected.z_min, 1e-6);
         EXPECT_NEAR(lifted[i].z_max, expected.z_max, 1e-6);
     }
+}
+
+TEST(VoxelKeys, BesideLeadsToTheVoxelsAroundOne)
+{
+    const VoxelGrid     grid(0.04);
+    const std::uint64_t key = grid.key({ -0.5, 0.01, 0.7 });
+    for (const auto& [dx, dy] : { std::pair{ 0, 0 }, { 1, 0 }, { -1, 1 }, { 1, -1 }, { -1, -1 } })
+    {
+        const Eigen::Vector3d there = grid.centre(key) + Eigen::Vector3d(0.04 * dx, 0.04 * dy, 0.0);
+        EXPECT_EQ(key + VoxelGrid::beside(dx, dy), grid.key(there)) << dx << ", " << dy;
+        EXPECT_EQ(
+            key + VoxelGrid::beside(dx, dy) + 1,
+            grid.key(there + Eigen::Vector3d(0.0, 0.0, 0.04)));
+    }
+}
+
+TEST(VoxelKeys, ABoundSearchedFromTheLastOneIsTheLowerBound)
+{
+    std::mt19937               random(3);
+    std::vector<std::uint64_t> keys;
+    keys.reserve(500);
+    for (int n = 0; n < 500; ++n)
+    {
+        // Close together here and far apart there.
+        keys.push_back((keys.empty() ? 0 : keys.back()) + (random() % (n < 250 ? 3 : 1000)));
+    }
+    for (const std::uint64_t step : { 1U, 40U, 9000U })
+    {
+        std::size_t from = 0;
+        for (std::uint64_t target = 0; target < keys.back() + (3 * step); target += step)
+        {
+            from             = boundFrom(keys, from, target);
+            const auto bound = std::ranges::lower_bound(keys, target);
+            ASSERT_EQ(from, static_cast<std::size_t>(bound - keys.begin())) << target;
+        }
+    }
+    EXPECT_EQ(boundFrom({}, 0, 7), 0U);
 }
 
 TEST(CoveredShare, CountsThePixelsOfOneMaskUnderAnother)

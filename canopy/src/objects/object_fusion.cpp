@@ -4,7 +4,9 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <utility>
@@ -45,22 +47,22 @@ double ObjectMap::overlap(
     const std::vector<std::uint64_t> sample = thinned(from, 600);
     const auto                       count  = static_cast<double>(sample.size());
     std::size_t                      near   = sample.size();  // Counting on those to come.
+    // The columns of three voxels in and around a sample, its own first: most samples of a match
+    // are in it.
+    constexpr std::array<std::uint64_t, 9> kColumns{
+        VoxelGrid::beside(0, 0),  VoxelGrid::beside(0, -1), VoxelGrid::beside(0, 1),
+        VoxelGrid::beside(-1, 0), VoxelGrid::beside(1, 0),  VoxelGrid::beside(-1, -1),
+        VoxelGrid::beside(-1, 1), VoxelGrid::beside(1, -1), VoxelGrid::beside(1, 1)
+    };
+    std::array<std::size_t, kColumns.size()> at{};
     for (const std::uint64_t key : sample)
     {
-        // Its own voxel first: most samples of a match are in it.
-        bool found = std::binary_search(into.begin(), into.end(), key);
-        for (int dx = -1; dx <= 1 && !found; ++dx)
+        bool found = false;
+        for (std::size_t column = 0; column < kColumns.size() && !found; ++column)
         {
-            for (int dy = -1; dy <= 1 && !found; ++dy)
-            {
-                for (int dz = -1; dz <= 1 && !found; ++dz)
-                {
-                    found = std::binary_search(
-                        into.begin(),
-                        into.end(),
-                        VoxelGrid::shifted(key, dx, dy, dz));
-                }
-            }
+            const std::uint64_t middle = key + kColumns[column];
+            at[column]                 = boundFrom(into, at[column], middle - 1);
+            found                      = at[column] < into.size() && into[at[column]] <= middle + 1;
         }
         if (!found && static_cast<double>(--near) / count < enough)
         {
@@ -92,24 +94,35 @@ double ObjectMap::similarity(std::span<const float> a, std::span<const float> b)
     {
         return -1.0;
     }
-    double dot = 0.0;
-    for (std::size_t i = 0; i < a.size(); ++i)
-    {
-        dot += static_cast<double>(a[i]) * b[i];
-    }
-    return dot;
+    const auto size = static_cast<Eigen::Index>(a.size());
+    return Eigen::Map<const Eigen::VectorXf>(a.data(), size)
+        .dot(Eigen::Map<const Eigen::VectorXf>(b.data(), size));
 }
 
 bool ObjectMap::voxelise(
-    const Observation& observation, const Eigen::Isometry3d& shift, Detection& detection) const
+    const Observation& observation, const Eigen::Isometry3d* shift, Detection& detection) const
 {
     const VoxelGrid grid(params_.voxel);
     detection.voxels.clear();
-    for (const Eigen::Vector3f& point : observation.points)
+    const auto take = [&](const auto& moved) {
+        for (const Eigen::Vector3f& point : observation.points)
+        {
+            detection.voxels.push_back(grid.key(moved(point.cast<double>())));
+        }
+    };
+    if (shift != nullptr)
     {
-        detection.voxels.push_back(grid.key(shift * point.cast<double>()));
+        take([shift](const Eigen::Vector3d& point) -> Eigen::Vector3d { return *shift * point; });
     }
-    std::ranges::sort(detection.voxels);
+    else
+    {
+        take([](const Eigen::Vector3d& point) -> const Eigen::Vector3d& { return point; });
+    }
+    // What a camera lifted comes in the voxels' own order, unless it was moved.
+    if (!std::ranges::is_sorted(detection.voxels))
+    {
+        std::ranges::sort(detection.voxels);
+    }
     detection.voxels.erase(
         std::unique(detection.voxels.begin(), detection.voxels.end()),
         detection.voxels.end());
@@ -461,8 +474,8 @@ ObjectMap::match(std::span<const Observation> observations, const std::vector<bo
 
 Eigen::Isometry3d ObjectMap::alignFrame(const ObservationBatch& batch, std::vector<bool>& usable)
 {
-    // A big thing seen in part has its middle elsewhere than it is mapped: only things seen whole
-    // tell a decimetre. Farther off than kSearchM, or with two that would do, one tells nothing.
+    // A big thing seen in part has its middle elsewhere than it is mapped: only small things tell
+    // a decimetre. Farther off than kSearchM, or with two that would do, one tells nothing.
     constexpr double kLargestM = 0.8;
     constexpr double kSearchM  = 0.8;
     // A shift is taken only when it lays the things on their mapped places by so much more, as a
@@ -524,18 +537,18 @@ Eigen::Isometry3d ObjectMap::alignFrame(const ObservationBatch& batch, std::vect
         }
         return share;
     };
-    const auto move_all = [&](const Eigen::Isometry3d& by) {
+    const auto move_all = [&](const Eigen::Isometry3d* by) {
         for (std::size_t m = 0; m < observations.size(); ++m)
         {
             usable[m] = usable[m] && voxelise(observations[m], by, detections_[m]);
         }
     };
     const double before = lie_on();
-    move_all(shift);
+    move_all(&shift);
     if (lie_on() < before + kLeastGain)
     {
         shift = Eigen::Isometry3d::Identity();
-        move_all(shift);
+        move_all(nullptr);
     }
     return shift;
 }
@@ -556,7 +569,7 @@ FusionOutcome ObjectMap::integrate(const ObservationBatch& batch, double now)
     // What a hand holds, or held when a late frame was taken, is no new object and none on the map.
     for (std::size_t m = 0; m < observations.size(); ++m)
     {
-        usable[m] = voxelise(observations[m], fused.shift, detections_[m]);
+        usable[m] = voxelise(observations[m], nullptr, detections_[m]);
         if (!usable[m])
         {
             continue;
