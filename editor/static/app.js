@@ -347,6 +347,9 @@ function draw() {
     if (view.scale >= 0.9 || chosen) {
       tag(ctx, object.label, ...toScreen(...box.centre), stroke);
     }
+    if (chosen) {
+      drawExpected(object, stroke);
+    }
   }
 
   if (drawn) {
@@ -365,6 +368,23 @@ function draw() {
       drawPlanBeside();
     }
   }
+}
+
+// Where else canopy looks for an object, numbered as in the panel.
+function drawExpected(object, stroke) {
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = stroke;
+  object.expected.forEach((place, n) => {
+    ctx.setLineDash([2, 4]);
+    ctx.beginPath();
+    ctx.moveTo(...toScreen(...object.centre));
+    ctx.lineTo(...toScreen(...place.centre));
+    corners(place).map(([x, y]) => toScreen(x, y)).forEach(([sx, sy], i) => (i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy)));
+    ctx.closePath();
+    ctx.stroke();
+    ctx.setLineDash([]);
+    tag(ctx, `${n + 1}`, ...toScreen(...place.centre), stroke);
+  });
 }
 
 // A floor plan being placed on the map, or null: its picture, how light it is, the names on it, the
@@ -757,8 +777,22 @@ function renderPanel() {
   return room ? renderRoom(room) : clearSelection();
 }
 
+// Why canopy looks for an object somewhere else than where it is drawn.
+function reasonOf(place) {
+  const on = place.support ? ` on O${place.support}` : "";
+  const why = {
+    put_down: `a hand let go of it here${on}`,
+    rode_along: `it rode along${on}`,
+    stood_here: `it stood here${place.times > 1 ? ` ${place.times} times` : " before"}${on}`,
+    told: `somebody said so${on}`,
+    seen_then: `an old picture shows it here${on}`,
+  }[place.why] || place.why;
+  return `${why}${place.empty ? ", found empty since" : ""}`;
+}
+
 function renderObject(object) {
   const reasons = suspicion("object", object.id);
+  const twins = object.may_be.filter(objectById);
   const label = el("input", { list: "labels", value: object.label });
   const name = el("input", { value: object.name, placeholder: "no name yet" });
   const votes = Object.entries(object.votes)
@@ -779,6 +813,9 @@ function renderObject(object) {
     object.crop ? el("img", { class: "crop", src: `/api/crops/O${object.id}.jpg`, alt: `what the camera saw of O${object.id}` }) : null,
     reasons ? el("ul", { class: "reasons" }, reasons.reasons.map((r) => el("li", {}, r))) : null,
     object.removed_by ? el("ul", { class: "reasons" }, el("li", {}, object.removed_by)) : null,
+    twins.length ? el("ul", { class: "reasons" }, el("li", {}, "may be ",
+      twins.flatMap((id, n) => [n ? " or " : "", el("button", { class: "link", onclick: () => goTo({ kind: "object", id }) }, `O${id}`)]),
+      ", moved here: nothing tells them apart")) : null,
     field("What it is", label),
     el("div", { class: "row" },
       el("button", { onclick: () => edit({ op: "label", id: object.id, label: label.value }, `O${object.id} is now ${label.value}`) }, "Set label"),
@@ -791,9 +828,11 @@ function renderObject(object) {
     el("dl", { class: "facts" },
       el("dt", {}, "votes"), el("dd", {}, votes || "none"),
       el("dt", {}, "describer"), el("dd", {}, object.caption || "no caption"),
+      object.other_names.length ? [el("dt", {}, "also called"), el("dd", {}, object.other_names.join(", "))] : null,
       el("dt", {}, "sightings"), el("dd", {}, `${object.observations}, vote weight ${object.weight.toFixed(1)}`),
       el("dt", {}, "size"), el("dd", {}, `${object.size[0].toFixed(2)} × ${object.size[1].toFixed(2)} m, ${object.z_min.toFixed(2)}–${object.z_max.toFixed(2)} m high`),
       el("dt", {}, "voxels"), el("dd", {}, object.voxels),
+      object.expected.length ? [el("dt", {}, "may be at"), el("dd", {}, object.expected.map((place, n) => el("div", {}, `${n + 1}. ${reasonOf(place)}`)))] : null,
     ),
     el("div", { class: "row" },
       object.state === "removed" ? el("button", { class: "primary", onclick: () => edit({ op: "restore", ids: [object.id] }, `O${object.id} restored, and checked`) }, "Restore") : null,

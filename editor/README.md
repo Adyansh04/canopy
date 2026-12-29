@@ -37,6 +37,9 @@ ros2 service call /canopy/reload std_srvs/srv/Trigger  # if canopy is still runn
 
 - **Objects:** set what it is and its name; mark it checked; delete it; merge it with another; split
   a part off by drawing a box; move, turn or resize its box; add one the models missed.
+  The one you click says what else it is called, and shows on the map where else canopy looks for it
+  (it stood there before, rode along with a table, or somebody said so) and which other object it may
+  be when nothing tells the two apart.
 - **Rooms:** set the type and the name; mark it checked. Clearing a type hands the room back to
   canopy's typer.
 - **Floor plan:** load the building's plan, any picture the browser draws, and click three corners on

@@ -669,6 +669,20 @@ class World:
             "name": record["name"],
             "caption": record["caption"],
             "other_names": record["other_names"] or [],
+            "may_be": record.get("may_be") or [],
+            "expected": [
+                {
+                    "why": place["why"],
+                    "centre": place["centre"],
+                    "size": place["size"],
+                    "yaw": place["yaw"],
+                    "support": place.get("support") or 0,
+                    "times": place.get("times", 1),
+                    "detail": text(place.get("detail")),
+                    "empty": place.get("last_empty", -math.inf) > place["since"],
+                }
+                for place in record.get("expected") or []
+            ],
             "votes": dict(sorted(votes.items(), key=lambda kv: -kv[1])),
             "weight": sum(votes.values()),
             "observations": record["observations"],

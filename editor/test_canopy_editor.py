@@ -110,6 +110,28 @@ class EditorTest(unittest.TestCase):
         self.assertEqual(again.rooms.keys(), self.world.rooms.keys())
         self.assertEqual(again.map["width"], self.world.map["width"])
 
+    def test_shows_where_else_an_object_may_be_and_keeps_it(self):
+        place = {
+            "why": "stood_here",
+            "centre": [1.5, 2.5],
+            "size": [0.4, 0.3],
+            "yaw": 0.5,
+            "z": [0.7, 0.9],
+            "since": 100.0,
+            "times": 2,
+            "last_empty": 90.0,
+        }
+        record = self.an_object("bowl")
+        record["expected"] = [place, {**place, "why": "told", "support": 3, "last_empty": 101.0}]
+        record["may_be"] = [17, 18]
+        again = self.reopened()
+        shown = next(o for o in again.view()["objects"] if o["id"] == record["id"])
+        self.assertEqual(shown["may_be"], [17, 18])
+        before, told = shown["expected"]
+        self.assertEqual((before["why"], before["times"], before["support"]), ("stood_here", 2, 0))
+        self.assertEqual((before["empty"], told["empty"]), (False, True))
+        self.assertEqual(again.objects[record["id"]]["expected"], record["expected"])
+
     def test_keys_round_trip_the_way_canopy_makes_them(self):
         key = geometry.key_of(-3.21, 7.5, 0.83, 0.04)
         x, y, z = geometry.centre_of(key, 0.04)

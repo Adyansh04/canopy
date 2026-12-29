@@ -191,6 +191,14 @@ label.field span {
 
 .row input { flex: 1; }
 
+button.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-decoration: underline;
+}
+
 .facts {
   display: grid;
   grid-template-columns: auto 1fr;
