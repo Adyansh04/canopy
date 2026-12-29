@@ -228,6 +228,10 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
             }
             yaml << YAML::EndSeq;
         }
+        if (!object.may_be.empty())
+        {
+            yaml << YAML::Key << "may_be" << YAML::Value << YAML::Flow << object.may_be;
+        }
         if (object.look.stamp > 0.0)
         {
             yaml << YAML::Key << "look" << YAML::Value << YAML::Flow << YAML::BeginMap;

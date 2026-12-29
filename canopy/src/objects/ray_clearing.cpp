@@ -30,8 +30,22 @@ constexpr double kMissedBeside = 0.5;
 /// And the frames of one stop all miss it the same way: they count once in this long, s.
 constexpr double kGuessLookS = 5.0;
 
-/// Whether a view that sees past @p past of the @p shown parts of a place it shows finds it empty.
-bool mostlyPast(int past, int shown) { return past >= (7 * shown) / 10; }
+/// What a view shows of the parts of a place, by how many of them.
+struct PlaceSight
+{
+    int past   = 0;  ///< Seen past.
+    int there  = 0;  ///< Something shows about there.
+    int behind = 0;  ///< Of those, how many show what lies behind the whole place: offBox().
+
+    [[nodiscard]] int shown() const { return past + there; }
+
+    /// Whether the view finds the place empty: it sees past most of what could tell, which is half
+    /// of all it shows.
+    [[nodiscard]] bool empty() const
+    {
+        return past > 0 && past >= (7 * (shown() - behind)) / 10 && 2 * past >= shown();
+    }
+};
 
 /// How far behind what is @p extent m across, or that high if it is lower, a view must see to see
 /// past it, m.
@@ -39,6 +53,10 @@ double marginBehind(double extent, const ObjectMapParams& params)
 {
     return std::clamp(0.25 * extent, 0.75 * params.voxel, params.miss_margin);
 }
+
+/// A view must see at least this many voxels past a thing for what shows off its box to be no part
+/// of it: a smaller thing may show there as well, in a view whose pose is a little off.
+constexpr double kSureMargin = 2.0;
 
 /// What shows above the top an object stands on by less than this is that top, m: depth is that
 /// rough a few metres away, and hardly anything worth mapping is thinner.
@@ -274,6 +292,24 @@ std::optional<double> topAround(
     return heights_shown[count / 2];
 }
 
+/**
+ * @brief How many of @p points, in the camera's frame, show what lies behind all of the space over
+ * @p box from @p z_min to @p z_max that they are parts of, as the wall that a thing stood against.
+ * @details It is too near to see past a point there, and yet no sign of what filled the space.
+ */
+int offBox(
+    const ViewedDepth& seen, std::span<const Eigen::Vector3d> points, const Footprint& box,
+    double z_min, double z_max, double voxel)
+{
+    const double grow = 0.5 * voxel;
+    return static_cast<int>(std::ranges::count_if(points, [&](const Eigen::Vector3d& point) {
+        const std::optional<Eigen::Vector3d> at = seen.shownAt(point);
+        return at && seen.inCamera(*at).z() > point.z() &&
+               !(at->z() >= z_min - grow && at->z() <= z_max + grow &&
+                 detail::within(box, at->head<2>(), grow));
+    }));
+}
+
 /// Whether @p seen shows @p place empty: at least half of it, and most of that seen past.
 bool showsEmpty(const ViewedDepth& seen, const ExpectedPlace& place, const ObjectMapParams& params)
 {
@@ -291,8 +327,8 @@ bool showsEmpty(const ViewedDepth& seen, const ExpectedPlace& place, const Objec
     const int                up     = steps(place.z_max - bottom, 1, 4);
     const Eigen::Rotation2Dd turned(place.box.yaw);
     const auto               no_ground = [] { return -std::numeric_limits<double>::infinity(); };
-    int                      past      = 0;
-    int                      there     = 0;
+    PlaceSight               shows;
+    std::vector<Eigen::Vector3d> there;
     for (int n = 0; n < along * across * up; ++n)
     {
         const int             layer = n / (along * across);
@@ -302,12 +338,21 @@ bool showsEmpty(const ViewedDepth& seen, const ExpectedPlace& place, const Objec
         const double          level  = (layer + 0.5) / up;
         Eigen::Vector3d       point;
         point << place.box.centre + (turned * offset), bottom + (level * (place.z_max - bottom));
+        point              = seen.inCamera(point);
         float       beyond = 0.0F;
-        const Sight sight  = seen.at(seen.inCamera(point), margin, no_ground, beyond);
-        past += sight == Sight::kPast ? 1 : 0;
-        there += sight == Sight::kThere ? 1 : 0;
+        const Sight sight  = seen.at(point, margin, no_ground, beyond);
+        shows.past += sight == Sight::kPast ? 1 : 0;
+        if (sight == Sight::kThere)
+        {
+            there.push_back(point);
+        }
     }
-    return 2 * (past + there) >= along * across * up && mostlyPast(past, past + there);
+    shows.there = static_cast<int>(there.size());
+    if (margin >= kSureMargin * params.voxel)
+    {
+        shows.behind = offBox(seen, there, place.box, place.z_min, place.z_max, params.voxel);
+    }
+    return 2 * shows.shown() >= along * across * up && shows.empty();
 }
 
 /// Whether a look at a place is worth keeping over the one before it: it showed more of the place, or
@@ -433,7 +478,8 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
         }
     }
     std::vector<std::uint64_t>   kept;
-    std::vector<Eigen::Vector3d> behind;  // Where the object's hidden voxels are, for its hider.
+    std::vector<Eigen::Vector3d> hidden;  // Where the object's hidden voxels are, for its hider.
+    std::vector<Eigen::Vector3d> there;   // And those that show something about there.
     for (MappedObject& object : objects_)
     {
         if (can_clear)
@@ -478,10 +524,10 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
             }
             return *measured_ground;
         };
-        int through = 0;
-        int present = 0;
+        PlaceSight shows;
         kept.clear();
-        behind.clear();
+        hidden.clear();
+        there.clear();
         for (const std::uint64_t key : object.voxels)
         {
             const Eigen::Vector3d voxel = centreOf(key);
@@ -491,11 +537,14 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
             const Sight sight = above > 0 && voxel.z() <= bottom ?
                                     Sight::kUnseen :
                                     seen.at(point, margin, ground, past);
-            through += sight == Sight::kPast ? 1 : 0;
-            present += sight == Sight::kThere ? 1 : 0;
-            if (sight == Sight::kHidden)
+            shows.past += sight == Sight::kPast ? 1 : 0;
+            if (sight == Sight::kThere)
             {
-                behind.push_back(point);
+                there.push_back(point);
+            }
+            else if (sight == Sight::kHidden)
+            {
+                hidden.push_back(point);
             }
             // Free space needs the full margin: a voxel at an object's silhouette sees what stands
             // just behind it.
@@ -504,14 +553,20 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
                 kept.push_back(key);
             }
         }
-        const int evidence = through + present;
+        shows.there        = static_cast<int>(there.size());
+        const int evidence = shows.shown();
         const int counted  = above > 0 ? above : static_cast<int>(object.voxels.size());
         // Half of a small object, and of a large one as much: the rim of one in a corner of the
         // picture, which is all that a camera close above its neighbour has of it, tells nothing.
         const int needed = std::max(3, std::min(counted, 24) / 2);
         // Mostly seen through, it is gone from here, or what the view shows of it is: its voxels
         // stay, or what remained would read as present. Seen well enough, that is an absence.
-        const bool past = !detected && through > 0 && mostlyPast(through, evidence);
+        if (!detected && shows.past > 0 && margin >= kSureMargin * params_.voxel)
+        {
+            shows.behind =
+                offBox(seen, there, object.box(), object.z_min, object.top, params_.voxel);
+        }
+        const bool past = !detected && shows.empty();
         if (past || (!detected && can_clear && std::ranges::any_of(found, [&](const auto* other) {
                 return replaces(*other, object);
             })))
@@ -542,12 +597,12 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
             const auto      whole = static_cast<float>(counted);
             const PlaceLook look{ .stamp  = view.stamp,
                                   .shown  = static_cast<float>(evidence) / whole,
-                                  .hidden = static_cast<float>(behind.size()) / whole,
+                                  .hidden = static_cast<float>(hidden.size()) / whole,
                                   .behind = 0 };
             if (tellsMore(look, object.look))
             {
                 object.look        = look;
-                object.look.behind = hiderOf(behind, seen, objects_, params_.voxel);
+                object.look.behind = hiderOf(hidden, seen, objects_, params_.voxel);
             }
         }
         if (kept.size() != object.voxels.size() &&
@@ -638,8 +693,7 @@ void ObjectMap::clearScan(const ScanView& scan)
             static_cast<int>(std::ranges::count_if(object.voxels, [&](std::uint64_t key) {
                 return centreOf(key).z() > bottom;
             }));
-        int through = 0;
-        int present = 0;
+        PlaceSight shows;
         for (const std::uint64_t key : object.voxels)
         {
             const Eigen::Vector3d voxel = centreOf(key);
@@ -661,19 +715,18 @@ void ObjectMap::clearScan(const ScanView& scan)
             }
             if (nearest > range + margin)
             {
-                through += all_past(at, around, range + margin) ? 1 : 0;
+                shows.past += all_past(at, around, range + margin) ? 1 : 0;
                 continue;
             }
             // Its near side hides its far one from the scan: that is the object too.
             const Eigen::Vector3d hit = origin + (offset * (nearest / range));
             const bool own = hit.z() >= object.z_min && hit.z() <= object.z_max + margin &&
                              detail::within(object.box(), hit.head<2>(), margin);
-            present += own ? 1 : 0;
+            shows.there += own ? 1 : 0;
         }
-        const int evidence = through + present;
-        const int counted  = above > 0 ? above : static_cast<int>(object.voxels.size());
-        const int needed   = std::min(6, std::max(3, std::min(counted, 24) / 2));
-        if (evidence >= needed && mostlyPast(through, evidence))
+        const int counted = above > 0 ? above : static_cast<int>(object.voxels.size());
+        const int needed  = std::min(6, std::max(3, std::min(counted, 24) / 2));
+        if (shows.shown() >= needed && shows.empty())
         {
             object.existence.observe(scan.stamp, false, reliabilityOf(scan.source));
             object.touched_by = scan.source;

@@ -96,6 +96,76 @@ TEST(RayClearing, AnObjectBehindAnotherKeepsItsVoxelsAndItsBelief)
     EXPECT_GT(table->existence.probability(5.0), 0.9);
 }
 
+// Between a bed and the corner of a room, with something right behind each side but its front.
+const Box kCabinet{ "cabinet", { 1.0, 2.56, 0.0 }, { 1.56, 2.98, 0.7 } };
+const Box kSideWall{ "wall", { 1.58, -3.0, 0.0 }, { 1.8, 3.2, 2.5 } };
+const Box kBed{ "bed", { -0.5, 0.95, 0.0 }, { 0.98, 2.98, 0.6 } };
+
+/// The view of the corner from @p x, @p y, by a camera as a robot's chest has it.
+std::pair<Camera, Eigen::Isometry3d> towardsTheCorner(double x, double y, double yaw_off = 0.0)
+{
+    Camera camera;
+    camera.height = 1.03;
+    camera.pitch  = 0.349;
+    return { camera, camera.pose(x, y, std::atan2(2.8 - y, 1.28 - x) + yaw_off) };
+}
+
+/// A map that holds the cabinet in its corner, seen from two sides.
+ObjectMap mapWithTheCabinet()
+{
+    ObjectMap map;
+    double    stamp = 1.0;
+    for (const auto& [x, y] : { std::pair{ 0.4, 0.3 }, std::pair{ 1.3, 0.8 } })
+    {
+        const auto [camera, pose] = towardsTheCorner(x, y);
+        for (int look = 0; look < 2; ++look)
+        {
+            fuse(
+                map,
+                render(camera, pose, { kCabinet, kBed, kBackWall, kSideWall }, { kCabinet }, stamp));
+            stamp += 1.0;
+        }
+    }
+    return map;
+}
+
+TEST(RayClearing, AThingTakenFromAgainstAWallIsNoticed)
+{
+    // From across the bed, a third of what shows about where it stood is the walls and the bed.
+    for (const auto& [x, y] : { std::pair{ -0.3, 0.6 }, std::pair{ -0.8, 1.6 } })
+    {
+        ObjectMap map             = mapWithTheCabinet();
+        const int id              = byLabel(map, "cabinet")->id;
+        const auto [camera, pose] = towardsTheCorner(x, y);
+        for (int stamp = 10; stamp < 18; ++stamp)
+        {
+            fuse(map, render(camera, pose, { kBed, kBackWall, kSideWall }, {}, stamp));
+        }
+        const MappedObject* left = std::as_const(map).find(id);
+        EXPECT_TRUE(left == nullptr || left->state != ObjectState::kActive)
+            << "from " << x << ", " << y;
+    }
+}
+
+TEST(RayClearing, AThingAgainstAWallThatTheDetectorMissesStays)
+{
+    ObjectMap map   = mapWithTheCabinet();
+    const int id    = byLabel(map, "cabinet")->id;
+    double    stamp = 10.0;
+    for (const double yaw_off : { -0.026, 0.0, 0.026 })
+    {
+        for (const double off : { -0.04, 0.0, 0.04 })
+        {
+            const auto [camera, pose] = towardsTheCorner(-0.3, 0.6);
+            Frame frame = render(camera, pose, { kCabinet, kBed, kBackWall, kSideWall }, {}, stamp);
+            frame.input.map_from_camera = towardsTheCorner(-0.3 + off, 0.6 - off, yaw_off).second;
+            fuse(map, frame);
+            stamp += 1.0;
+        }
+    }
+    EXPECT_GT(std::as_const(map).find(id)->existence.probability(stamp), 0.9);
+}
+
 const Box kCube{ "cube", { 2.50, 1.30, 0.75 }, { 2.55, 1.35, 0.80 } };
 const Box kCan{ "can", { 2.51, 1.32, 0.75 }, { 2.59, 1.40, 0.87 } };
 

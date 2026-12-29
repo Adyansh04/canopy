@@ -275,6 +275,7 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
                                 .hidden = look["hidden"].as<float>(0.0F),
                                 .behind = look["behind"].as<int>(0) };
             }
+            object.may_be = node["may_be"].as<std::vector<int>>(std::vector<int>{});
             for (const YAML::Node& place : node["expected"])
             {
                 if (auto read = placeFrom(place))

@@ -76,6 +76,7 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     object.checked         = true;
     object.box_pinned      = true;
     object.removed_by      = "clean-up: the floor";
+    object.may_be          = { 3, 7 };
     object.box_centre      = { 1.0, 2.0 };
     object.box_size        = { 0.3, 0.4 };
     object.box_yaw         = 0.5;
@@ -146,6 +147,7 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     EXPECT_TRUE(back.checked);
     EXPECT_TRUE(back.box_pinned);
     EXPECT_EQ(back.removed_by, object.removed_by);
+    EXPECT_EQ(back.may_be, object.may_be);
     EXPECT_DOUBLE_EQ(back.box_centre.y(), 2.0);
     EXPECT_DOUBLE_EQ(back.box_size.y(), 0.4);
     EXPECT_DOUBLE_EQ(back.box_yaw, 0.5);
