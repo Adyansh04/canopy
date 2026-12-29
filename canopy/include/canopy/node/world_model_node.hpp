@@ -166,8 +166,9 @@ private:
     void createSources();
     /**
      * @brief Sets up the robots the world model serves: the robots parameter's, each with
-     *        robot.<id>.base_frame and odom_topic, and claims on rooms among them; or, with none
-     *        listed, one robot on base_frame and odom.
+     *        robot.<id>.base_frame, odom_topic and planner.* and approach.* values of its own, and
+     *        claims on rooms among them; or, with none listed, one robot on base_frame and odom.
+     *        Each has a planner of its own.
      * @throws ConfigError On an empty or repeated id, or a key nothing reads.
      */
     void createRobots();
@@ -511,9 +512,9 @@ private:
     /// Integrates queued depth frames and masks old enough for their transform to exist.
     void integratePending();
     /// Stops forcing a keyframe at a second look's spot.
-    void endSecondLook();
+    void endSecondLook(std::size_t robot);
     /// Whether the base stood at the second look being walked to when @p stamp.
-    [[nodiscard]] bool atSecondLook(double stamp) const;
+    [[nodiscard]] bool atSecondLook(std::size_t robot, double stamp) const;
     /// Publishes the colour frames up to @p horizon that are keyframes, and keeps them.
     void takeKeyframes(CameraFeed& camera, double horizon);
     /// Notes the still frame @p camera kept at @p stamp, and says since when each of its robot's
@@ -544,8 +545,8 @@ private:
     /// The run so far: viewpoints in order, glimpses, and where the camera looks.
     void appendRunMarkers(
         visualization_msgs::msg::MarkerArray& markers, const rclcpp::Time& stamp, int& id) const;
-    /// Adds the robot's pose to ~/trail once it has moved on.
-    void extendTrail();
+    /// Adds each robot's pose to its trail once it has moved on.
+    void extendTrails();
     void requestDescriptions();
     /// A save the fusing thread prepared: everything the saver's thread writes, copied.
     struct SaveJob
@@ -614,13 +615,15 @@ private:
     cameraStill(const CameraFeed& camera, const std::string& frame, double stamp) const;
     [[nodiscard]] std::optional<Eigen::Isometry3d>
     mapFrom(const std::string& frame, const builtin_interfaces::msg::Time& stamp) const;
-    /// Robot @p robot's base on the map, from TF; the first robot's by default.
-    [[nodiscard]] std::optional<Pose2D> robotPose(std::size_t robot = 0) const;
+    /// Robot @p robot's base on the map, from TF.
+    [[nodiscard]] std::optional<Pose2D> robotPose(std::size_t robot) const;
     /// The index of the robot a request names; empty names the first. Nothing for an unknown one.
     [[nodiscard]] std::optional<std::size_t> robotNamed(std::string_view id) const;
-    [[nodiscard]] std::vector<SearchMatch>   matchObjects(
-          const WorldSnapshot& world, const std::string& query, const std::string& room,
-          const std::vector<float>& query_embedding) const;
+    /// What to answer a request that names a robot canopy does not serve.
+    [[nodiscard]] std::string              noRobot(std::string_view id) const;
+    [[nodiscard]] std::vector<SearchMatch> matchObjects(
+        const WorldSnapshot& world, const std::string& query, const std::string& room,
+        const std::vector<float>& query_embedding) const;
     /// A find_objects request as a query; nullopt with @p problem set when it names an unknown
     /// room, object or relation.
     [[nodiscard]] std::optional<ObjectQuery> queryOf(
@@ -644,8 +647,8 @@ private:
     void storeCrop(
         const MappedObject& object, const sensor_msgs::msg::Image& color, const MaskInput& mask,
         double score, double bearing);
-    /// Keeps the newest colour frame as a view of the room the robot stands in.
-    void storeRoomView();
+    /// Keeps the newest colour frame of robot @p robot as a view of the room it stands in.
+    void storeRoomView(std::size_t robot);
     /// A second look chosen on the fusion thread: where to stand, and which glimpses to face.
     struct SecondLook
     {
@@ -655,7 +658,7 @@ private:
     /// Back to where the base stood when the nearest glimpse was seen, while a sighting still
     /// confirms it and the spot is standable and reachable, facing it and every other glimpse seen
     /// from about there.
-    [[nodiscard]] std::optional<SecondLook> secondLookSpot(const Pose2D& robot);
+    [[nodiscard]] std::optional<SecondLook> secondLookSpot(std::size_t robot, const Pose2D& pose);
 
     /// What one plan needs, copied on the fusion thread so the planner's thread owns it.
     struct PlanJob
@@ -793,7 +796,6 @@ private:
     double       tf_wait_s_          = 0.2;
     double       resegment_period_s_ = 5.0;
     double       map_catch_up_s_     = 15.0;
-    double       stale_judged_s_     = 0.0;  // Planner thread: last judged on an old map.
     double       autosave_period_s_  = 60.0;
     double       integrate_period_s_ = 0.05;
     double       publish_period_s_   = 1.0;
@@ -827,15 +829,20 @@ private:
     // The model.
     CoverageMap coverage_;
     ObjectMap   objects_;
-    // planner_ is touched only on the planner's thread once configured (onPlanner, runPlan);
-    // planner_params_ is its parameters for the fusion thread to read.
-    ViewpointPlanner       planner_;
-    PlannerParams          planner_params_;
-    TravelField            reach_;  // From the robot, for approach poses and second looks.
-    RoomSegmentationParams segmentation_params_;
-    RoomUseParams          room_uses_;
-    ApproachParams         approach_params_;
-    RouteGraphParams       route_params_;
+    /// A robot's planner, with what it planned and how that went.
+    struct RobotPlanner
+    {
+        ViewpointPlanner planner;
+        double           stale_judged_s = 0.0;  // When it was last judged on an old map.
+    };
+    // By robot; touched only on the planner's thread once configured (onPlanner, runPlan).
+    std::vector<RobotPlanner> planners_;
+    PlannerParams             planner_params_;  // What robots have that set none of their own.
+    TravelField               reach_;           // From a robot, for second looks.
+    RoomSegmentationParams    segmentation_params_;
+    RoomUseParams             room_uses_;
+    ApproachParams            approach_params_;
+    RouteGraphParams          route_params_;
     // Of the robot's top speed, %, by the type of the room a lane runs through.
     std::map<std::string, double, std::less<>> route_speeds_;
     std::string                                route_server_;  // Its node's name; empty for none.
@@ -865,12 +872,8 @@ private:
     CleanupParams cleanup_params_;             // What ~/clean_up takes out.
     LookLedger    looked_again_;               // Glimpses already given their second look.
     SecondLookLimits second_look_limits_;
-    // Where the second look being walked to stands, until it is reported.
-    std::optional<Eigen::Vector2d> second_look_spot_;
-    std::size_t                    second_look_robot_ = 0;  // Who is taking the second look.
     // Object boxes taken from the map, replaced whole: snapshots share it.
     std::shared_ptr<const FittedBoxes> fitted_ = std::make_shared<const FittedBoxes>();
-    std::optional<Viewpoint>           heading_to_;  // The viewpoint being visited, for RViz.
     struct Visit
     {
         double              x      = 0.0;
@@ -881,7 +884,6 @@ private:
         std::size_t         robot = 0;       // Index into robots_ of who was sent.
     };
     std::vector<Visit>       visits_;  // Every viewpoint issued, in order, for RViz.
-    nav_msgs::msg::Path      trail_;   // Where the robot has walked, for RViz.
     WallLayers               walls_;
     int                      structure_cells_segmented_ = 0;
     std::vector<std::string> source_names_;    // The sources parameter.
@@ -901,15 +903,28 @@ private:
         std::string                                              id;  // Empty with one robot.
         std::string                                              base_frame;
         std::string                                              odom_topic;
-        std::deque<MotionSample>                                 motion;
-        rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odometry_sub;
         PaceKeeper                                               pace;
-        std::optional<Pace>                                      noted_pace;  // Last logged.
+        std::deque<MotionSample>                                 motion{};
+        rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odometry_sub{};
+        std::optional<Pace>                                      noted_pace{};  // Last logged.
         /// TF frames of its arms and hands: a detection around one is the robot itself.
-        std::vector<std::string> self_frames;
+        std::vector<std::string> self_frames{};
         /// How far outside a detection's box one of them still makes it the robot's, m.
         double self_margin_m = 0.03;
+        /// Its size, speeds and how it plans; and how it stands before a thing.
+        PlannerParams  planner{};
+        ApproachParams approach{};
+        /// The viewpoint it is walking to, and the grid that one's predicted targets index.
+        std::optional<Viewpoint> heading_to{};
+        GridGeometry             predicted_on{};
+        /// Where the second look it is walking to stands, until that is reported.
+        std::optional<Eigen::Vector2d> second_look_spot{};
+        /// Where it has walked, for RViz.
+        nav_msgs::msg::Path                                                  trail{};
+        rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr trail_pub{};
     };
+    /// Gives @p robot the common planner.* and approach.* values, with those among @p own over them.
+    void                        readBody(const Params& own, RobotFeed& robot) const;
     std::vector<RobotFeed>      robots_;  // At least one; the first answers requests naming none.
     std::vector<std::string>    robot_names_;  // The robots parameter; empty for a single robot.
     std::vector<std::string>    self_frames_;  // The single robot's.
@@ -969,13 +984,12 @@ private:
             since_publish.record(took);
         }
     };
-    TimedPath    depth_timing_;        // Coverage from one depth frame.
-    TimedPath    mask_timing_;         // Lifting and associating one frame's masks.
-    TimedPath    cloud_timing_;        // One LiDAR cloud into the wall map.
-    TimedPath    observation_timing_;  // One batch of 3D observations into the object map.
-    TimedPath    state_timing_;        // Rooms, floor plan and everything published once a second.
-    TimedPath    plan_timing_;         // One next_viewpoint plan.
-    GridGeometry predicted_on_;        // The grid heading_to_'s predicted targets index.
+    TimedPath depth_timing_;        // Coverage from one depth frame.
+    TimedPath mask_timing_;         // Lifting and associating one frame's masks.
+    TimedPath cloud_timing_;        // One LiDAR cloud into the wall map.
+    TimedPath observation_timing_;  // One batch of 3D observations into the object map.
+    TimedPath state_timing_;        // Rooms, floor plan and everything published once a second.
+    TimedPath plan_timing_;         // One next_viewpoint plan.
 
     // ROS plumbing. The frame history is read first: the transforms kept must reach as far back.
     double                     frame_history_s_;
@@ -992,7 +1006,6 @@ private:
     rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::OccupancyGrid>::SharedPtr coverage_pub_;
     rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::OccupancyGrid>::SharedPtr walls_pub_;
     rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::OccupancyGrid>::SharedPtr floor_plan_pub_;
-    rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr          trail_pub_;
     rclcpp_lifecycle::LifecyclePublisher<visualization_msgs::msg::MarkerArray>::SharedPtr
         markers_pub_;
     rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::DescribeRequest>::SharedPtr describe_pub_;

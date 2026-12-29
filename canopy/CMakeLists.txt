@@ -268,6 +268,10 @@ if(BUILD_TESTING)
   ament_add_gmock(test_look test/test_look.cpp)
   target_link_libraries(test_look canopy_core)
 
+  ament_add_gmock(test_pending test/test_pending.cpp)
+  target_include_directories(test_pending PRIVATE include)
+  target_link_libraries(test_pending rclcpp::rclcpp ${vision_msgs_TARGETS})
+
   ament_add_gmock(test_pace test/test_pace.cpp)
   target_link_libraries(test_pace canopy_core)
 
@@ -404,6 +408,8 @@ if(BUILD_TESTING)
   add_launch_test(test/test_sources.launch.py TARGET test_sources TIMEOUT 120)
   # Two robots, a mock 3D source on each, one canopy; no simulator.
   add_launch_test(test/test_two_robots.launch.py TARGET test_two_robots TIMEOUT 120)
+  # Two robots of different size on one map, each sent only where it fits; no simulator.
+  add_launch_test(test/test_robot_sizes.launch.py TARGET test_robot_sizes TIMEOUT 120)
   # Plans answered from the planner's thread, the reply deferred; no simulator.
   add_launch_test(test/test_deferred_plan.launch.py TARGET test_deferred_plan TIMEOUT 120)
   # A cabinet moved under the LiDAR's eye keeps its id: appeared, then moved; no simulator.

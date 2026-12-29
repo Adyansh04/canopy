@@ -337,7 +337,7 @@ void WorldModelNode::publishState()
     coverage_pub_->publish(coverage);
 
     publishMarkers(tallies);
-    extendTrail();
+    extendTrails();
 }
 
 }  // namespace canopy

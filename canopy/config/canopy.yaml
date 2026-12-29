@@ -616,7 +616,7 @@
       spacing: 0.80
       reach: 1.60
       # Lanes through rooms of these types carry a speed limit, % of the robot's top speed: two lists
-      # of one length, such as slow_types: ["corridor"], slow_percent: [60.0].
+      # of one length, such as slow_types: ["hallway"], slow_percent: [60.0].
       # slow_types: []
       # slow_percent: []
       # The route server's node, which gets each new graph; empty for none.

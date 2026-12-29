@@ -268,17 +268,18 @@ void WorldModelNode::updateCameraModel(
         }
         camera.model = model;
         camera.frame = frame;
-        // The planner predicts with the cameras whose depth credits coverage, once each is known.
+        // A robot's planner predicts with its cameras whose depth credits coverage, once each is
+        // known.
         std::vector<CameraModel> models;
         for (const CameraFeed& known : cameras_)
         {
-            if (known.coverage && known.model)
+            if (known.robot == camera.robot && known.coverage && known.model)
             {
                 models.push_back(*known.model);
             }
         }
-        onPlanner([this, models = std::move(models)]() mutable {
-            planner_.setCameras(std::move(models));
+        onPlanner([this, robot = camera.robot, models = std::move(models)]() mutable {
+            planners_[robot].planner.setCameras(std::move(models));
         });
         RCLCPP_INFO(
             get_logger(),

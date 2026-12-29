@@ -70,7 +70,7 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
         }
         const auto          view   = mapFrom(color->header.frame_id, color->header.stamp);
         const KeyframeRule& rule   = keyframeRuleOf(camera);
-        const bool          second = camera.force_keyframe && atSecondLook(stamp);
+        const bool          second = camera.force_keyframe && atSecondLook(camera.robot, stamp);
         const bool          asked  = lookWants(camera, stamp);
         if (!view || !camera.given.due(*view, stamp, rule, second || asked))
         {
@@ -431,15 +431,19 @@ void WorldModelNode::storeCrop(
     });
 }
 
-void WorldModelNode::storeRoomView()
+void WorldModelNode::storeRoomView(std::size_t robot)
 {
-    const auto  robot = robotPose();
-    const Room* room  = robot ? rooms_.byLabel(rooms_.labelAt(robot->x, robot->y)) : nullptr;
-    // The first camera listed that has colour: a room is typed from one view per stop. With people
+    const auto  pose = robotPose(robot);
+    const Room* room = pose ? rooms_.byLabel(rooms_.labelAt(pose->x, pose->y)) : nullptr;
+    // Its first camera listed that has colour: a room is typed from one view per stop. With people
     // to hide it is a picture a detector has looked at, taken here.
     ShownFrame shown;
     for (const CameraFeed& camera : cameras_)
     {
+        if (camera.robot != robot)
+        {
+            continue;
+        }
         if (passing_labels_.empty())
         {
             shown.color = camera.color_history.atOrBefore(now().seconds());

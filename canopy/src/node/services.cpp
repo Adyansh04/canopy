@@ -265,8 +265,15 @@ void WorldModelNode::onGetApproachPose(
     const canopy_msgs::srv::GetApproachPose::Request::SharedPtr&  request,
     const canopy_msgs::srv::GetApproachPose::Response::SharedPtr& response) const
 {
-    const auto snapshot = world();
-    const auto robot    = robotPose();
+    const auto asker = robotNamed(request->robot);
+    if (!asker)
+    {
+        response->message = noRobot(request->robot);
+        return;
+    }
+    const RobotFeed& body     = robots_[*asker];
+    const auto       snapshot = world();
+    const auto       robot    = robotPose(*asker);
     if (snapshot->cells.empty() || !robot)
     {
         response->message = snapshot->cells.empty() ? "no map yet" : "no robot pose on TF yet";
@@ -276,7 +283,7 @@ void WorldModelNode::onGetApproachPose(
     reach.compute(
         snapshot->plan,
         snapshot->geometry,
-        planner_params_.walkClearance(),
+        body.planner.walkClearance(),
         robot->x,
         robot->y);
 
@@ -286,7 +293,7 @@ void WorldModelNode::onGetApproachPose(
     {
         // A room: its most open spot, facing along the walk to it.
         const auto spot = reach.mostOpenSpot(snapshot->rooms->labels(), room->region.label);
-        if (!spot || spot->clearance_m < approach_params_.robot_radius)
+        if (!spot || spot->clearance_m < body.approach.robot_radius)
         {
             response->message = room->name + " has no reachable open spot";
             return;
@@ -361,7 +368,7 @@ void WorldModelNode::onGetApproachPose(
         snapshot->geometry,
         footprint,
         request->standoff,
-        approach_params_);
+        body.approach);
     if (!pose)
     {
         response->message = "no reachable spot near " + target_id;

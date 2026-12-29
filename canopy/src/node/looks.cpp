@@ -61,7 +61,7 @@ void WorldModelNode::onSetPace(
     const auto mode  = paceModeNamed(request->pace);
     if (!robot)
     {
-        response->message = std::format("no robot '{}'", request->robot);
+        response->message = noRobot(request->robot);
         return;
     }
     if (!mode)
@@ -201,7 +201,7 @@ void WorldModelNode::onLookNow(
     const auto robot = robotNamed(request->robot);
     if (!robot)
     {
-        refuse(std::format("no robot '{}'", request->robot));
+        refuse(noRobot(request->robot));
         return;
     }
     if (cells_.empty())

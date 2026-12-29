@@ -4,10 +4,12 @@
  */
 
 #include <memory>
+#include <optional>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <string>
 
 #include "canopy/node/sources/detail/builtin_sources.hpp"
+#include "canopy/node/sources/detail/pending.hpp"
 
 namespace canopy::detail
 {
@@ -32,23 +34,17 @@ public:
             topic_,
             rclcpp::QoS(rclcpp::KeepLast(2)).best_effort().durability_volatile(),
             [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr cloud) {
-                if (pending_ == nullptr)
-                {
-                    pending_ = std::move(cloud);
-                }
+                pending_.push(std::move(cloud));
             });
     }
 
     void drain(ObservationBatch& batch, const TfView& tf, double horizon) override
     {
-        if (pending_ == nullptr || seconds(pending_->header.stamp) > horizon)
-        {
-            return;
-        }
-        // Taken first: a cloud that cannot be read is dropped, not retried on every step.
-        const auto cloud = std::move(pending_);
-        pending_         = nullptr;
-        const auto pose  = tf.mapFrom(cloud->header.frame_id, cloud->header.stamp);
+        // One that cannot be read is dropped, not retried on every step.
+        const auto cloud = pending_.take(horizon);
+        const auto pose  = cloud != nullptr ?
+                               tf.mapFrom(cloud->header.frame_id, cloud->header.stamp) :
+                               std::nullopt;
         if (!pose)
         {
             return;
@@ -59,19 +55,13 @@ public:
                                         .origin = pose->translation().cast<float>() } });
     }
 
-    void skip(double horizon) override
-    {
-        if (pending_ != nullptr && seconds(pending_->header.stamp) <= horizon)
-        {
-            pending_ = nullptr;
-        }
-    }
+    void skip(double horizon) override { static_cast<void>(pending_.take(horizon)); }
 
 private:
     std::string                                                    topic_;
     SourceConfig                                                   config_;
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr subscription_;
-    sensor_msgs::msg::PointCloud2::ConstSharedPtr                  pending_;
+    Pending<sensor_msgs::msg::PointCloud2>                         pending_{ 1 };
 };
 
 }  // namespace

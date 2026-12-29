@@ -50,7 +50,7 @@ void WorldModelNode::onTrack(
     const auto robot = robotNamed(request->robot);
     if (!robot)
     {
-        response->message = std::format("no robot '{}'", request->robot);
+        response->message = noRobot(request->robot);
         return;
     }
     if (!(request->for_s >= 0.0F))

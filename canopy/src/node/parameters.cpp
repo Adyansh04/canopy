@@ -48,50 +48,61 @@ CoverageParams coverageParams(rclcpp_lifecycle::LifecycleNode& node)
     return coverage;
 }
 
-/// The planner.* parameters: the robot's size and speed, and how viewpoints are chosen.
-PlannerParams plannerParams(rclcpp_lifecycle::LifecycleNode& node)
+/// Calls @p with for the name and value of each planner.* parameter: the robot's size and speed,
+/// and how viewpoints are chosen.
+template <typename With>
+void eachPlannerParam(PlannerParams& planner, With&& with)
 {
-    PlannerParams planner;
-    declareInto(node, "planner.robot_radius", planner.robot_radius);
-    declareInto(node, "planner.clearance_margin", planner.clearance_margin);
-    declareInto(node, "planner.frontier_clearance", planner.frontier_clearance);
-    declareInto(node, "planner.travel_margin", planner.travel_margin);
-    declareInto(node, "planner.candidate_spacing", planner.candidate_spacing);
-    declareInto(node, "planner.ray_count", planner.ray_count);
-    declareInto(node, "planner.heading_count", planner.heading_count);
-    declareInto(node, "planner.face_weight", planner.face_weight);
-    declareInto(node, "planner.surface_weight", planner.surface_weight);
-    declareInto(node, "planner.frontier_gap_close", planner.frontier_gap_close);
-    declareInto(node, "planner.blacklist_radius", planner.blacklist_radius);
-    declareInto(node, "planner.max_headings", planner.max_headings);
-    declareInto(node, "planner.min_heading_gain", planner.min_heading_gain);
-    declareInto(node, "planner.min_viewpoint_gain", planner.min_viewpoint_gain);
-    declareInto(node, "planner.min_viewpoint_rate", planner.min_viewpoint_rate);
-    declareInto(node, "planner.room_floor_goal", planner.room_floor_goal);
-    declareInto(node, "planner.room_face_goal", planner.room_face_goal);
-    declareInto(node, "planner.tour_size", planner.tour_size);
-    declareInto(node, "planner.pocket_min_area", planner.pocket_min_area);
-    declareInto(node, "planner.pocket_look_range", planner.pocket_look_range);
-    declareInto(node, "planner.pocket_min_edge", planner.pocket_min_edge);
-    declareInto(node, "planner.travel_speed", planner.travel_speed);
-    declareInto(node, "planner.turn_speed", planner.turn_speed);
-    declareInto(node, "planner.dwell_time", planner.dwell_time);
-    declareInto(node, "planner.goal_overhead", planner.goal_overhead);
-    declareInto(node, "planner.room_switch_factor", planner.room_switch_factor);
-    declareInto(node, "planner.max_candidates", planner.max_candidates);
-    declareInto(node, "planner.min_frontier_size", planner.min_frontier_size);
-    declareInto(node, "planner.frontier_stand_back", planner.frontier_stand_back);
-    declareInto(node, "planner.min_frontier_unknown", planner.min_frontier_unknown);
-    declareInto(node, "planner.frontier_seen_radius", planner.frontier_seen_radius);
-    declareInto(node, "planner.frontier_stall_visits", planner.frontier_stall_visits);
-    declareInto(node, "planner.min_frontier_growth", planner.min_frontier_growth);
-    declareInto(node, "planner.way_on_unknown", planner.way_on_unknown);
-    declareInto(node, "planner.way_on_distance", planner.way_on_distance);
-    declareInto(node, "planner.max_attempts", planner.max_attempts);
-    declareInto(node, "planner.max_room_failures", planner.max_room_failures);
-    declareInto(node, "planner.max_stuck_answers", planner.max_stuck_answers);
-    declareInto(node, "planner.max_failures_in_a_row", planner.max_failures_in_a_row);
-    return planner;
+    with("robot_radius", planner.robot_radius);
+    with("clearance_margin", planner.clearance_margin);
+    with("frontier_clearance", planner.frontier_clearance);
+    with("travel_margin", planner.travel_margin);
+    with("candidate_spacing", planner.candidate_spacing);
+    with("ray_count", planner.ray_count);
+    with("heading_count", planner.heading_count);
+    with("face_weight", planner.face_weight);
+    with("surface_weight", planner.surface_weight);
+    with("frontier_gap_close", planner.frontier_gap_close);
+    with("blacklist_radius", planner.blacklist_radius);
+    with("max_headings", planner.max_headings);
+    with("min_heading_gain", planner.min_heading_gain);
+    with("min_viewpoint_gain", planner.min_viewpoint_gain);
+    with("min_viewpoint_rate", planner.min_viewpoint_rate);
+    with("room_floor_goal", planner.room_floor_goal);
+    with("room_face_goal", planner.room_face_goal);
+    with("tour_size", planner.tour_size);
+    with("pocket_min_area", planner.pocket_min_area);
+    with("pocket_look_range", planner.pocket_look_range);
+    with("pocket_min_edge", planner.pocket_min_edge);
+    with("travel_speed", planner.travel_speed);
+    with("turn_speed", planner.turn_speed);
+    with("dwell_time", planner.dwell_time);
+    with("goal_overhead", planner.goal_overhead);
+    with("room_switch_factor", planner.room_switch_factor);
+    with("max_candidates", planner.max_candidates);
+    with("min_frontier_size", planner.min_frontier_size);
+    with("frontier_stand_back", planner.frontier_stand_back);
+    with("min_frontier_unknown", planner.min_frontier_unknown);
+    with("frontier_seen_radius", planner.frontier_seen_radius);
+    with("frontier_stall_visits", planner.frontier_stall_visits);
+    with("min_frontier_growth", planner.min_frontier_growth);
+    with("way_on_unknown", planner.way_on_unknown);
+    with("way_on_distance", planner.way_on_distance);
+    with("max_attempts", planner.max_attempts);
+    with("max_room_failures", planner.max_room_failures);
+    with("max_stuck_answers", planner.max_stuck_answers);
+    with("max_failures_in_a_row", planner.max_failures_in_a_row);
+}
+
+/// Calls @p with for the name and value of each approach.* parameter: how the robot stands before a
+/// thing.
+template <typename With>
+void eachApproachParam(ApproachParams& approach, With&& with)
+{
+    with("standoff", approach.standoff);
+    with("max_standoff", approach.max_standoff);
+    with("margin", approach.margin);
+    with("off_middle_weight", approach.off_middle_weight);
 }
 
 /**
@@ -288,9 +299,10 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "structure.min_clear", walls.min_clear);
     walls_ = WallLayers(walls);
 
-    coverage_       = CoverageMap(coverageParams(*this));
-    planner_        = ViewpointPlanner(plannerParams(*this));
-    planner_params_ = planner_.params();
+    coverage_ = CoverageMap(coverageParams(*this));
+    eachPlannerParam(planner_params_, [this](const std::string& name, auto& value) {
+        declareInto(*this, "planner." + name, value);
+    });
     declareInto(*this, "floor_plan.max_wall_gap", max_wall_gap_);
     declareInto(*this, "floor_plan.max_furniture_depth", max_furniture_depth_);
     declareInto(*this, "floor_plan.min_wall_run", min_wall_run_);
@@ -335,13 +347,10 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "rooms.uses.min_kinds", room_uses_.min_kinds);
     declareInto(*this, "rooms.uses.min_area", room_uses_.min_area);
 
-    approach_params_.robot_radius = planner_params_.robot_radius;
-    declareInto(*this, "approach.standoff", approach_params_.standoff);
-    declareInto(*this, "approach.max_standoff", approach_params_.max_standoff);
-    declareInto(*this, "approach.margin", approach_params_.margin);
-    declareInto(*this, "approach.off_middle_weight", approach_params_.off_middle_weight);
+    eachApproachParam(approach_params_, [this](const std::string& name, auto& value) {
+        declareInto(*this, "approach." + name, value);
+    });
 
-    route_params_.robot_radius = planner_params_.robot_radius;
     declareInto(*this, "route_graph.margin", route_params_.margin);
     declareInto(*this, "route_graph.spacing", route_params_.spacing);
     declareInto(*this, "route_graph.reach", route_params_.reach);
@@ -494,6 +503,23 @@ void WorldModelNode::declareParameters()
     if (!(claim_timeout_s_ > 0.0))
     {
         throw ConfigError("claim_timeout_s must be above 0");
+    }
+}
+
+void WorldModelNode::readBody(const Params& own, RobotFeed& robot) const
+{
+    robot.planner = planner_params_;
+    eachPlannerParam(robot.planner, [&own](const std::string& name, auto& value) {
+        value = own.get("planner." + name, value);
+    });
+    robot.approach              = approach_params_;
+    robot.approach.robot_radius = robot.planner.robot_radius;
+    eachApproachParam(robot.approach, [&own](const std::string& name, auto& value) {
+        value = own.get("approach." + name, value);
+    });
+    if (!(robot.planner.robot_radius > 0.0))
+    {
+        throw ConfigError(std::format("{}.planner.robot_radius must be above 0", own.scope()));
     }
 }
 

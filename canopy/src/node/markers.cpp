@@ -187,23 +187,35 @@ void WorldModelNode::publishMarkers(const std::vector<CoverageTally>& tallies)
     std::ranges::for_each(objects_.objects(), draw);
     std::ranges::for_each(objects_.held(), draw, &HeldObject::object);
 
-    // Where the robot is headed and what it will face there.
-    if (heading_to_)
+    // Where each robot is headed, as wide as it is, and what it will face there.
+    for (const RobotFeed& robot : robots_)
     {
-        auto spot    = base("viewpoint", visualization_msgs::msg::Marker::CYLINDER);
-        spot.pose    = poseOf(heading_to_->x, heading_to_->y, 0.02, 0.0);
-        spot.scale.x = spot.scale.y = 0.3;
+        if (!robot.heading_to)
+        {
+            continue;
+        }
+        const Viewpoint& to   = *robot.heading_to;
+        auto             spot = base("viewpoint", visualization_msgs::msg::Marker::CYLINDER);
+        spot.pose             = poseOf(to.x, to.y, 0.02, 0.0);
+        spot.scale.x = spot.scale.y = 2.0 * robot.planner.robot_radius;
         spot.scale.z                = 0.04;
-        paint(spot, { 1.0F, 0.85F, 0.1F }, 0.9F);
+        paint(spot, { 1.0F, 0.85F, 0.1F }, 0.6F);
         markers.markers.push_back(spot);
-        for (const double heading : heading_to_->headings)
+        if (!robot.id.empty())
+        {
+            auto label = base("viewpoint", visualization_msgs::msg::Marker::TEXT_VIEW_FACING);
+            label.pose.position = point(to.x, to.y, 0.3);
+            label.scale.z       = 0.2;
+            paint(label, { 1.0F, 0.85F, 0.1F }, 1.0F);
+            label.text = robot.id;
+            markers.markers.push_back(label);
+        }
+        for (const double heading : to.headings)
         {
             auto arrow = base("viewpoint", visualization_msgs::msg::Marker::ARROW);
-            arrow.points.push_back(point(heading_to_->x, heading_to_->y, 0.1));
-            arrow.points.push_back(point(
-                heading_to_->x + (0.7 * std::cos(heading)),
-                heading_to_->y + (0.7 * std::sin(heading)),
-                0.1));
+            arrow.points.push_back(point(to.x, to.y, 0.1));
+            arrow.points.push_back(
+                point(to.x + (0.7 * std::cos(heading)), to.y + (0.7 * std::sin(heading)), 0.1));
             arrow.scale.x = 0.05;
             arrow.scale.y = 0.12;
             arrow.scale.z = 0.15;
@@ -340,28 +352,32 @@ void WorldModelNode::appendRunMarkers(
     }
 }
 
-void WorldModelNode::extendTrail()
+void WorldModelNode::extendTrails()
 {
-    const auto robot = robotPose();
-    if (!robot)
+    for (std::size_t index = 0; index < robots_.size(); ++index)
     {
-        return;
-    }
-    if (!trail_.poses.empty())
-    {
-        const auto& last = trail_.poses.back().pose.position;
-        if (std::hypot(robot->x - last.x, robot->y - last.y) < kTrailSpacing)
+        RobotFeed& robot = robots_[index];
+        const auto at    = robotPose(index);
+        if (!at)
         {
-            return;
+            continue;
         }
+        if (!robot.trail.poses.empty())
+        {
+            const auto& last = robot.trail.poses.back().pose.position;
+            if (std::hypot(at->x - last.x, at->y - last.y) < kTrailSpacing)
+            {
+                continue;
+            }
+        }
+        geometry_msgs::msg::PoseStamped pose;
+        pose.header.frame_id = map_frame_;
+        pose.header.stamp    = now();
+        pose.pose            = poseOf(at->x, at->y, 0.02, at->yaw);
+        robot.trail.poses.push_back(pose);
+        robot.trail.header = pose.header;
+        robot.trail_pub->publish(robot.trail);
     }
-    geometry_msgs::msg::PoseStamped pose;
-    pose.header.frame_id = map_frame_;
-    pose.header.stamp    = now();
-    pose.pose            = poseOf(robot->x, robot->y, 0.02, robot->yaw);
-    trail_.poses.push_back(pose);
-    trail_.header = pose.header;
-    trail_pub_->publish(trail_);
 }
 
 }  // namespace canopy

@@ -107,7 +107,7 @@ void WorldModelNode::onReportHandling(
     const auto robot = robotNamed(request->robot);
     if (!robot)
     {
-        response->message = std::format("no robot '{}'", request->robot);
+        response->message = noRobot(request->robot);
         return;
     }
     const auto hand = mapFrom(request->hand_frame, builtin_interfaces::msg::Time());

@@ -307,8 +307,13 @@ void WorldModelNode::advertise()
     coverage_pub_   = create_publisher<nav_msgs::msg::OccupancyGrid>("~/coverage", latchedQos());
     walls_pub_      = create_publisher<nav_msgs::msg::OccupancyGrid>("~/walls", latchedQos());
     floor_plan_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("~/floor_plan", latchedQos());
-    trail_pub_      = create_publisher<nav_msgs::msg::Path>("~/trail", latchedQos());
-    markers_pub_    = create_publisher<visualization_msgs::msg::MarkerArray>(
+    for (RobotFeed& robot : robots_)
+    {
+        robot.trail_pub = create_publisher<nav_msgs::msg::Path>(
+            robot.id.empty() ? "~/trail" : "~/" + robot.id + "/trail",
+            latchedQos());
+    }
+    markers_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
         "~/markers",
         rclcpp::QoS(rclcpp::KeepLast(1)).reliable());
     describe_pub_ = create_publisher<canopy_msgs::msg::DescribeRequest>(
@@ -588,7 +593,7 @@ void WorldModelNode::release()
     coverage_pub_.reset();
     walls_pub_.reset();
     floor_plan_pub_.reset();
-    trail_pub_.reset();
+    robots_.clear();
     markers_pub_.reset();
     describe_pub_.reset();
     timing_pub_.reset();
@@ -716,7 +721,12 @@ void WorldModelNode::onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& m
         return;
     }
     last_map_change_ = now();
-    onPlanner([this] { planner_.mapUpdated(); });
+    onPlanner([this] {
+        for (RobotPlanner& robot : planners_)
+        {
+            robot.planner.mapUpdated();
+        }
+    });
     rooms_.resample(geometry);
     // The walls seen so far stay where they are when SLAM grows or shifts the map.
     walls_.setGeometry(geometry);

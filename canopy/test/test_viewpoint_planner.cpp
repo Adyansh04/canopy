@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <numbers>
+#include <set>
 
 #include "canopy/map/coverage_map.hpp"
 #include "canopy/planning/viewpoint_planner.hpp"
@@ -572,6 +573,23 @@ TEST(CameraMount, TakesAHeldPoseAgainAsTheSameMountButNotAMovedOne)
     CameraModel turned = held;
     turned.yaw         = 0.0;
     EXPECT_FALSE(sameMount(held, turned));
+}
+
+TEST(ViewpointPlanner, SeveralGiveNoNumberTwice)
+{
+    std::set<std::uint32_t> numbers;
+    for (const std::uint32_t robot : { 1U, 2U, 3U })
+    {
+        ViewpointPlanner planner;
+        planner.numberFrom(robot, 3);
+        for (int look = 0; look < 5; ++look)
+        {
+            numbers.insert(planner.glance(0.0, 0.0, 0.0).id);
+        }
+    }
+    EXPECT_EQ(numbers.size(), 15U);
+    EXPECT_EQ(*numbers.begin(), 1U);
+    EXPECT_EQ(*numbers.rbegin(), 15U);
 }
 
 }  // namespace

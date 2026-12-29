@@ -22,6 +22,7 @@
 #include <opencv2/core.hpp>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "canopy/map/coverage_map.hpp"
@@ -182,6 +183,14 @@ public:
     /// With none, coverage planning waits for one.
     void setCameras(std::vector<CameraModel> cameras) { cameras_ = std::move(cameras); }
 
+    /// Numbers its viewpoints @p first, @p first + @p step and so on: the planners of several
+    /// robots then give no number twice.
+    void numberFrom(std::uint32_t first, std::uint32_t step)
+    {
+        next_id_ = first;
+        id_step_ = step;
+    }
+
     [[nodiscard]] const std::vector<CameraModel>& cameras() const { return cameras_; }
 
     [[nodiscard]] const PlannerParams& params() const { return params_; }
@@ -279,7 +288,7 @@ public:
     [[nodiscard]] Viewpoint glance(double x, double y, double heading)
     {
         Viewpoint viewpoint;
-        viewpoint.id       = next_id_++;
+        viewpoint.id       = nextId();
         viewpoint.x        = x;
         viewpoint.y        = y;
         viewpoint.headings = { heading };
@@ -345,7 +354,8 @@ private:
     void castRays(
         const CoverageMap& coverage, const CameraModel& camera, double x, double y,
         std::vector<Hit>& hits, std::vector<int>& offsets) const;
-    [[nodiscard]] double blacklistFactor(double x, double y) const;
+    [[nodiscard]] double        blacklistFactor(double x, double y) const;
+    [[nodiscard]] std::uint32_t nextId() { return std::exchange(next_id_, next_id_ + id_step_); }
     /// Numbers @p viewpoint and keeps it for its report.
     void                 issue(Viewpoint& viewpoint);
     [[nodiscard]] double turnTime(double from_yaw, std::vector<double>& headings) const;
@@ -359,6 +369,7 @@ private:
     TravelField field_;  // From the robot, over the map of the last request.
 
     std::uint32_t               next_id_    = 1;
+    std::uint32_t               id_step_    = 1;
     bool                        focusing_   = false;  // Past the rate cut, on the short rooms.
     bool                        last_round_ = false;  // Given-up rooms had their one more round.
     std::vector<Viewpoint>      issued_;

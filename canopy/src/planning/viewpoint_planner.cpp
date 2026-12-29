@@ -75,7 +75,7 @@ ViewpointPlanner::ViewpointPlanner(PlannerParams params, std::vector<CameraModel
 
 void ViewpointPlanner::issue(Viewpoint& viewpoint)
 {
-    viewpoint.id = next_id_++;
+    viewpoint.id = nextId();
     issued_.push_back(viewpoint);
     if (issued_.size() > kIssuedKept)
     {

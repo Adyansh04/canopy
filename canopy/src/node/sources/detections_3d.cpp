@@ -4,13 +4,13 @@
  */
 
 #include <algorithm>
-#include <deque>
 #include <memory>
 #include <string>
 #include <tf2_eigen/tf2_eigen.hpp>
 #include <vision_msgs/msg/detection3_d_array.hpp>
 
 #include "canopy/node/sources/detail/builtin_sources.hpp"
+#include "canopy/node/sources/detail/pending.hpp"
 #include "canopy/observations/box_sampling.hpp"
 
 namespace canopy::detail
@@ -29,6 +29,7 @@ public:
     explicit Detections3dSource(const Params& params)
       : topic_(params.get<std::string>("topic", "detections_3d"))
       , queue_(static_cast<std::size_t>(std::max(1, params.get("queue", 10))))
+      , pending_(queue_)
     {}
 
     void configure(rclcpp_lifecycle::LifecycleNode& node, const SourceConfig& config) override
@@ -38,20 +39,14 @@ public:
             topic_,
             rclcpp::QoS(rclcpp::KeepLast(queue_)).reliable(),
             [this](vision_msgs::msg::Detection3DArray::ConstSharedPtr array) {
-                if (pending_.size() >= queue_)
-                {
-                    pending_.pop_front();
-                }
-                pending_.push_back(std::move(array));
+                pending_.push(std::move(array));
             });
     }
 
     void drain(ObservationBatch& batch, const TfView& tf, double horizon) override
     {
-        while (!pending_.empty() && seconds(pending_.front()->header.stamp) <= horizon)
+        while (const auto array = pending_.take(horizon))
         {
-            const auto array = std::move(pending_.front());
-            pending_.pop_front();
             const auto pose = tf.mapFrom(array->header.frame_id, array->header.stamp);
             if (!pose)
             {
@@ -66,10 +61,7 @@ public:
 
     void skip(double horizon) override
     {
-        while (!pending_.empty() && seconds(pending_.front()->header.stamp) <= horizon)
-        {
-            pending_.pop_front();
-        }
+        while (pending_.take(horizon) != nullptr) {}
     }
 
 private:
@@ -115,7 +107,7 @@ private:
     std::size_t                                                         queue_;
     SourceConfig                                                        config_;
     rclcpp::Subscription<vision_msgs::msg::Detection3DArray>::SharedPtr subscription_;
-    std::deque<vision_msgs::msg::Detection3DArray::ConstSharedPtr>      pending_;
+    Pending<vision_msgs::msg::Detection3DArray>                         pending_;
 };
 
 }  // namespace

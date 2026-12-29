@@ -6,8 +6,12 @@ string target
 # Narrows a label search to one room; empty for anywhere.
 string room
 
-# Distance kept from the object's footprint, m; 0 uses the node's default.
+# Distance kept from the object's footprint, m; 0 uses the robot's default.
 float32 standoff
+
+# The robot that is to stand there, whose size and place count, when several share the map; empty
+# names the first.
+string robot
 ---
 bool success
 geometry_msgs/PoseStamped pose

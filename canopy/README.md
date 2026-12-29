@@ -340,7 +340,7 @@ multi-threaded`, or the queries wait for fusion.
 | Pub | `~/detections_3d` | `vision_msgs/Detection3DArray` (latched): the same objects as boxes, id in `id`, label and belief in the hypothesis |
 | Pub | `~/coverage` | `nav_msgs/OccupancyGrid` for RViz: 90 still to see, 99 written off |
 | Pub | `~/floor_plan`, `~/walls` | `nav_msgs/OccupancyGrid` (latched): the saved floor plan, and the walls-only map |
-| Pub | `~/trail` | `nav_msgs/Path` (latched): where the robot has walked |
+| Pub | `~/trail` | `nav_msgs/Path` (latched): where the robot has walked; `~/<id>/trail` for each of several robots |
 | Pub | `~/markers` | `visualization_msgs/MarkerArray` for RViz: rooms, doorways, objects, viewpoints, the cameras' view on the floor |
 | Pub | `~/describe_requests` | `canopy_msgs/DescribeRequest`, with `describe:=true` |
 | Pub | `~/object_events` | `canopy_msgs/ObjectEvent`, reliable, keep last 200: each change to an object as it is fused (appeared, moved with where from, missing, seen again, removed, merged, rode along) |
@@ -494,12 +494,23 @@ such tree.
 One canopy can serve several robots that share a map. List them in `robots`, such as
 `["a", "b"]`, each with `robot.<id>.base_frame` and `robot.<id>.odom_topic` (unset:
 `<id>/base_footprint` and `<id>/odom`), and name each source's robot in `source.<name>.robot`.
-A frame then counts only when its own robot's base was still. `next_viewpoint` plans for the robot
-its request's `robot` names, with strategies of its own, and refuses one canopy does not serve.
-`room_by_room` and `target_search` keep robots apart: a room a robot works in is its own until it
-finishes it or `claim_timeout_s` (120 s) passes without a plan there. Every object names the robot
-that saw it last (`robot`), and every event the robot whose source made it. `get_approach_pose`
-and the markers use the first robot.
+A frame then counts only when its own robot's base was still. Any `planner.*` and `approach.*` value
+can be a robot's own, under `robot.<id>.`; the rest it shares:
+
+```yaml
+robots: ["courier", "lifter"]
+robot.courier.planner.robot_radius: 0.25
+robot.lifter.planner.robot_radius: 0.55
+robot.lifter.approach.standoff: 0.80
+```
+
+`next_viewpoint` and `get_approach_pose` plan for the robot their request's `robot` names, by its own
+size, reach, speeds and cameras, and refuse one canopy does not serve: a robot is never sent through
+a door it does not fit. `room_by_room` and `target_search` keep robots apart: a room a robot works in
+is its own until it finishes it or `claim_timeout_s` (120 s) passes without a plan there. Rooms are
+described from what the robot that stood in them saw. Every object names the robot that saw it last
+(`robot`), and every event the robot whose source made it. In RViz each robot's next stop is as wide
+as the robot, and its path is on `~/<id>/trail`. The lanes for Nav2 fit the widest robot.
 
 ## Tools
 
