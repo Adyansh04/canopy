@@ -39,11 +39,11 @@ struct PlaceSight
 
     [[nodiscard]] int shown() const { return past + there; }
 
-    /// Whether the view finds the place empty: it sees past most of what could tell, which is half
-    /// of all it shows.
+    /// Whether the view finds the place empty: it sees past most of what could tell, and past a
+    /// third of all it shows.
     [[nodiscard]] bool empty() const
     {
-        return past > 0 && past >= (7 * (shown() - behind)) / 10 && 2 * past >= shown();
+        return past > 0 && past >= (7 * (shown() - behind)) / 10 && 3 * past >= shown();
     }
 };
 

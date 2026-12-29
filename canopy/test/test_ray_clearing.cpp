@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <numbers>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -131,19 +132,24 @@ ObjectMap mapWithTheCabinet()
 
 TEST(RayClearing, AThingTakenFromAgainstAWallIsNoticed)
 {
-    // From across the bed, a third of what shows about where it stood is the walls and the bed.
-    for (const auto& [x, y] : { std::pair{ -0.3, 0.6 }, std::pair{ -0.8, 1.6 } })
+    // From across the bed, a third of what shows about where it stood is the walls and the bed, and
+    // more with the robot some centimetres off its place.
+    for (const auto& [x, y, off] : { std::tuple{ -0.3, 0.6, 0.0 },
+                                     std::tuple{ -0.8, 1.6, 0.0 },
+                                     std::tuple{ -0.3, 0.6, 0.05 } })
     {
         ObjectMap map             = mapWithTheCabinet();
         const int id              = byLabel(map, "cabinet")->id;
         const auto [camera, pose] = towardsTheCorner(x, y);
         for (int stamp = 10; stamp < 18; ++stamp)
         {
-            fuse(map, render(camera, pose, { kBed, kBackWall, kSideWall }, {}, stamp));
+            Frame frame = render(camera, pose, { kBed, kBackWall, kSideWall }, {}, stamp);
+            frame.input.map_from_camera.translation().y() -= off;
+            fuse(map, frame);
         }
         const MappedObject* left = std::as_const(map).find(id);
         EXPECT_TRUE(left == nullptr || left->state != ObjectState::kActive)
-            << "from " << x << ", " << y;
+            << "from " << x << ", " << y << ", " << off << " m off";
     }
 }
 
