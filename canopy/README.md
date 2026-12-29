@@ -128,8 +128,9 @@ Along the way:
   one of each side a camera has shown it from since. A better view or a new side asks again. A name an
   operator gave stays.
 - Furniture boxes snap to the outline the map shows under them, so an approach pose is computed
-  from where the sofa really is. It stands square to a side, as near its middle as a short walk
-  allows, and at a corner only when no side is clear (`approach.*` in `config/canopy.yaml`).
+  from where the sofa really is. A saved map still shows what has left its place since; that outline
+  goes to no neighbour. A pose stands square to a side, as near its middle as a short walk allows,
+  and at a corner only when no side is clear (`approach.*` in `config/canopy.yaml`).
 
 ### What robots pick up and put down (`object_map`, `~/report_handling`)
 
