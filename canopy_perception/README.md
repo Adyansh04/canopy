@@ -71,7 +71,7 @@ colcon build --symlink-install --packages-select canopy_perception
 | `request_timeout_s` | 60.0 | A segmentation service request unanswered this long is given up on and its keyframe retried. |
 | `max_image_age_s` | 300.0 | Frames older than this are not asked about. A keyframe may wait behind others on a slow model; the world model keeps its depth and poses until its masks come. |
 | `box_threshold` | 0.6 | Detections under this score are dropped. SAM 3.1's score is its match times the word's presence in the frame. |
-| `embed` | true | Ask for an image embedding per instance. |
+| `embed` | true | Ask for an image embedding per instance. With `segment_service`, masks go out without them while the model server is down. |
 | `phrases` | 34 whole-object words | One name per kind of object, which the world model's room table is keyed on; its synonyms map other words onto them. |
 
 `config/detector_yoloe.yaml` goes over these for YOLOE-26: every frame of `color/image_raw`, 2.5 s,

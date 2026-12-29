@@ -46,7 +46,16 @@ class ReqClient:
         self._socket = self._context.socket(zmq.REQ)
         self._socket.setsockopt(zmq.RCVTIMEO, self._timeout_ms)
         self._socket.setsockopt(zmq.SNDTIMEO, self._timeout_ms)
+        # Nothing is queued for a server that is not there, so `connected` can tell.
+        self._socket.setsockopt(zmq.IMMEDIATE, 1)
         self._socket.connect(self._address)
+
+    def connected(self, wait_ms: int = 0) -> bool:
+        """Whether a server is there, waiting up to ``wait_ms`` for one.
+
+        A call to a server that is not there takes its whole timeout.
+        """
+        return bool(self._socket.poll(wait_ms, zmq.POLLOUT))
 
     def _send(self, name: str, request: dict[str, Any]) -> Any:
         try:

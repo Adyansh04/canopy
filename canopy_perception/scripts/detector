@@ -65,6 +65,9 @@ QUEUE_QOS = QoSProfile(
     durability=DurabilityPolicy.TRANSIENT_LOCAL,
 )
 
+# How long the node looks for the model server as it starts.
+CONNECT_MS = 1000
+
 
 @dataclass(frozen=True, eq=False)
 class Frame:
@@ -151,6 +154,8 @@ class Detector(Node):
 
     def _handshake(self) -> None:
         try:
+            if not self._client.connected(CONNECT_MS):
+                raise RuntimeError("nothing is there")
             reply = self._client.call("ping")
         except RuntimeError as error:
             self.get_logger().warning(
@@ -328,17 +333,12 @@ class Detector(Node):
         instances = suppress_duplicates(instances_from_segments(result.segments))
         reply = {"model": "sam3.1", "instances": instances}
         if self._embed and instances and not frame.only_also:
-            pixels = image_to_array(image)
-            crops = [masked_crop(pixels, i["roi"], i["mask"]) for i in instances]
             try:
-                embedded = self._client.call("embed_image", {"images": crops})
+                self._add_embeddings(image, instances)
             except (RuntimeError, ValueError) as error:
                 self.get_logger().warning(
                     f"masks published without embeddings: {error}", throttle_duration_sec=5.0
                 )
-            else:
-                for instance, embedding in zip(instances, embedded["embeddings"], strict=True):
-                    instance["embedding"] = embedding
         self._publish(image, reply, names)
         # Drawn after the masks are out: a picture for a person must not cost the world model.
         if self._overlay.get_subscription_count() > 0:
@@ -346,6 +346,21 @@ class Detector(Node):
                 self._overlay.publish(overlay(image, instances))
             except (ValueError, KeyError, IndexError) as error:
                 self.get_logger().warning(f"overlay not drawn: {error}", throttle_duration_sec=5.0)
+
+    def _add_embeddings(self, image: Image, instances: list[dict[str, Any]]) -> None:
+        """Have the model server embed each instance. The masks do not wait for one that is down.
+
+        Raises:
+            RuntimeError: No server is there, or it did not embed.
+            ValueError: The image is not colour, or the answer does not fit the instances.
+        """
+        if not self._client.connected():
+            raise RuntimeError(f"no model server at {self._address}")
+        pixels = image_to_array(image)
+        crops = [masked_crop(pixels, i["roi"], i["mask"]) for i in instances]
+        embedded = self._client.call("embed_image", {"images": crops})
+        for instance, embedding in zip(instances, embedded["embeddings"], strict=True):
+            instance["embedding"] = embedding
 
     def close(self) -> None:
         if self._client is not None:
