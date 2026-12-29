@@ -323,6 +323,8 @@ void WorldModelNode::advertise()
     looked_pub_ = create_publisher<std_msgs::msg::Header>("~/looked", rclcpp::QoS(1).reliable());
     tracked_pub_ =
         create_publisher<geometry_msgs::msg::PoseStamped>("~/tracked", rclcpp::QoS(1).reliable());
+    passing_pub_ =
+        create_publisher<canopy_msgs::msg::PasserArray>("~/passing", rclcpp::QoS(1).reliable());
 
     using NextViewpointSrv   = canopy_msgs::srv::NextViewpoint;
     using ReportViewpointSrv = canopy_msgs::srv::ReportViewpoint;
@@ -592,6 +594,7 @@ void WorldModelNode::release()
     events_pub_.reset();
     looked_pub_.reset();
     tracked_pub_.reset();
+    passing_pub_.reset();
     next_viewpoint_srv_.reset();
     report_viewpoint_srv_.reset();
     find_objects_srv_.reset();

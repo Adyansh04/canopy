@@ -12,6 +12,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/DescribeRequest.msg"
   "msg/Description.msg"
   "msg/DetectRequest.msg"
+  "msg/Passer.msg"
+  "msg/PasserArray.msg"
   "msg/Doorway.msg"
   "msg/ExpectedPlace.msg"
   "msg/InstanceMask.msg"

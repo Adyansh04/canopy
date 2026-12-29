@@ -56,11 +56,13 @@ add_library(canopy_core
   src/query/object_query.cpp
   src/objects/object_search.cpp
   src/objects/object_telling.cpp
+  src/objects/passers.cpp
   src/objects/ray_clearing.cpp
   src/objects/target_tracker.cpp
   src/observations/box_sampling.cpp
   src/observations/camera_lift.cpp
   src/observations/colour_signature.cpp
+  src/observations/hidden_area.cpp
   src/observations/observation_batch.cpp
   src/planning/approach_pose.cpp
   src/planning/candidates.cpp
@@ -120,6 +122,7 @@ add_library(canopy_node
   src/node/looks.cpp
   src/node/markers.cpp
   src/node/parameters.cpp
+  src/node/passing.cpp
   src/node/persistence.cpp
   src/node/publishing.cpp
   src/node/rooms.cpp
@@ -278,6 +281,10 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_existence_belief test/test_existence_belief.cpp)
   target_link_libraries(test_existence_belief canopy_core)
+  ament_add_gmock(test_passers test/test_passers.cpp)
+  target_link_libraries(test_passers canopy_core)
+  ament_add_gmock(test_hidden_area test/test_hidden_area.cpp)
+  target_link_libraries(test_hidden_area canopy_core)
   ament_add_gmock(test_target_tracker test/test_target_tracker.cpp)
   target_link_libraries(test_target_tracker canopy_core)
   ament_add_gmock(test_expected_place test/test_expected_place.cpp)
@@ -409,6 +416,7 @@ if(BUILD_TESTING)
   add_launch_test(test/test_saved_views.launch.py TARGET test_saved_views TIMEOUT 180)
   add_launch_test(test/test_changes.launch.py TARGET test_changes TIMEOUT 180)
   add_launch_test(test/test_track.launch.py TARGET test_track TIMEOUT 180)
+  add_launch_test(test/test_passing.launch.py TARGET test_passing TIMEOUT 180)
 
   canopy_add_lint_tests()
 endif()

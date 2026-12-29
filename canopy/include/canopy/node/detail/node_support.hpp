@@ -11,7 +11,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <numeric>
 #include <opencv2/imgproc.hpp>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -101,6 +103,14 @@ inline ColourImage colourImage(const sensor_msgs::msg::Image& image)
                                    .step       = image.step,
                                    .blue_first = image.encoding == "bgr8" } :
                       ColourImage{};
+}
+
+/// The middle of what a sensor sees of a thing, on the floor; @p points holds at least one.
+inline Eigen::Vector2d middleOf(std::span<const Eigen::Vector3f> points)
+{
+    const Eigen::Vector3f sum =
+        std::accumulate(points.begin(), points.end(), Eigen::Vector3f(Eigen::Vector3f::Zero()));
+    return (sum / static_cast<float>(points.size())).head<2>().cast<double>();
 }
 
 /// The masks of a detector's answer whose pixels are all there; they stay in @p masks.

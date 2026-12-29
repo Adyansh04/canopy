@@ -220,6 +220,7 @@ void WorldModelNode::publishState()
         return;
     }
     carryHeld();
+    forgetPassers();
     // Walls keep arriving from the LiDAR while the robot explores; rooms follow them.
     const int  seen = walls_.wallCells() + walls_.clearedCells();
     const bool walls_grew =

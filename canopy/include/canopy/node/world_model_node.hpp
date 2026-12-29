@@ -23,6 +23,7 @@
 #include <canopy_msgs/msg/detect_request.hpp>
 #include <canopy_msgs/msg/instance_mask_array.hpp>
 #include <canopy_msgs/msg/object_event.hpp>
+#include <canopy_msgs/msg/passer_array.hpp>
 #include <canopy_msgs/msg/room_array.hpp>
 #include <canopy_msgs/msg/world_object_array.hpp>
 #include <canopy_msgs/srv/change_report.hpp>
@@ -88,7 +89,9 @@
 #include "canopy/node/sources/source_adapter.hpp"
 #include "canopy/objects/object_map.hpp"
 #include "canopy/objects/object_search.hpp"
+#include "canopy/objects/passers.hpp"
 #include "canopy/objects/target_tracker.hpp"
+#include "canopy/observations/hidden_area.hpp"
 #include "canopy/planning/approach_pose.hpp"
 #include "canopy/planning/route_graph.hpp"
 #include "canopy/planning/second_look.hpp"
@@ -216,6 +219,14 @@ private:
         BodyPoints                       body;  ///< The robot's own frames and its full hands.
     };
 
+    /// A still picture a detector has looked at, with the pixels that show somebody passing.
+    struct ShownFrame
+    {
+        double                                  stamp_s = 0.0;
+        sensor_msgs::msg::Image::ConstSharedPtr color;
+        std::vector<HiddenArea>                 hidden;
+    };
+
     /// A camera_masks source as it runs: its depth, camera info, colour and instance-mask topics,
     /// from source.<name>.*.
     struct CameraFeed
@@ -253,7 +264,9 @@ private:
         std::deque<Keyframe> keyframes;
         // The frame its detector looks for the tracked thing in, until it answers.
         std::optional<Keyframe> tracked;
-        KeyframeChooser         given;  // Which of its frames become keyframes.
+        // Its newest still picture that a detector has looked at, and who passes in it.
+        std::optional<ShownFrame> shown;
+        KeyframeChooser           given;  // Which of its frames become keyframes.
         // Which answers of a detector that reads the camera itself are used at the routine pace.
         KeyframeChooser streamed;
         KeyframeChooser saved;  // Which of its frames are kept as pictures.
@@ -377,6 +390,17 @@ private:
     /// Where robot @p robot's own frames, and the hands that hold something, are at @p stamp.
     [[nodiscard]] BodyPoints
     bodyAt(std::size_t robot, const builtin_interfaces::msg::Time& stamp) const;
+    /// Whether what a detector calls @p label passes through and never stays.
+    [[nodiscard]] bool passes(std::string_view label) const;
+    /// Takes those passing out of @p masks, notes where they are, and returns the pixels they take.
+    std::vector<HiddenArea> takePassers(
+        const CameraFeed& camera, std::vector<MaskInput>& masks, const FrameInput& frame,
+        const sensor_msgs::msg::Image::ConstSharedPtr& color);
+    /// Takes those passing out of the batch the other sources filled, and notes where they are.
+    void passObservations();
+    /// Forgets those not seen lately, and says so.
+    void forgetPassers();
+    void publishPassers();
     /// Which of @p body are robot @p robot's own frames: a detection around one is the robot.
     [[nodiscard]] std::vector<Eigen::Vector3f>
     ownPlaces(std::size_t robot, const BodyPoints& body) const;
@@ -699,10 +723,11 @@ private:
     void createViews();
     /// Takes in the pictures an earlier session kept, their stamps moved by @p shift_s.
     void openViews(double shift_s);
-    /// Keeps a still frame as a picture when it shows what none kept lately does.
+    /// Keeps a still frame as a picture when it shows what none kept lately does, @p hidden blurred.
     void keepView(
         CameraFeed& camera, const DepthView& seen,
-        const sensor_msgs::msg::Image::ConstSharedPtr& color);
+        const sensor_msgs::msg::Image::ConstSharedPtr& color,
+        const std::vector<HiddenArea>&                 hidden);
     /// The ids of the rooms a view shows a good part of.
     [[nodiscard]] std::vector<std::string>
     roomsShown(const DepthImage& depth, const Intrinsics& k, const Eigen::Isometry3d& pose) const;
@@ -896,10 +921,14 @@ private:
     rclcpp::Time          last_save_{ 0, 0, RCL_ROS_TIME };
     bool                  explored_ = false;  // Loaded from disk, or an exploration of it finished.
     std::list<ActiveLook> looks_;
-    std::optional<Tracking> tracking_;
-    TargetTrackerParams     track_params_;
-    double                  track_max_depth_ = 8.0;  // Farther depth is no use for a target, m.
-    double                  track_answer_s_  = 1.0;  // An answer later than this is not waited for.
+    std::optional<Tracking>  tracking_;
+    TargetTrackerParams      track_params_;
+    double                   track_max_depth_ = 8.0;  // Farther depth is no use for a target, m.
+    double                   track_answer_s_ = 1.0;  // An answer later than this is not waited for.
+    std::vector<std::string> passing_labels_;
+    double                   passing_forget_s_ = 8.0;
+    std::optional<Passers>   passers_;        // Set once the parameters are read.
+    std::vector<float>       passing_depth_;  // The last frame's depth without those passing.
     /// Words tasks had detectors look for that found something, newest first: looked for from then
     /// on, so that those objects are recognised again.
     std::deque<std::string>      words_;
@@ -966,6 +995,7 @@ private:
     rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::ObjectEvent>::SharedPtr   events_pub_;
     rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Header>::SharedPtr           looked_pub_;
     rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::PoseStamped>::SharedPtr tracked_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::PasserArray>::SharedPtr   passing_pub_;
 
     rclcpp::Service<canopy_msgs::srv::NextViewpoint>::SharedPtr   next_viewpoint_srv_;
     rclcpp::Service<canopy_msgs::srv::ReportViewpoint>::SharedPtr report_viewpoint_srv_;

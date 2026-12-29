@@ -200,6 +200,7 @@ void WorldModelNode::drainSources()
             read.push_back(&source);
         }
     }
+    passObservations();
     bool scanned = false;
     for (SourceView& view : batch_.views())
     {

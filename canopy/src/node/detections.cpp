@@ -32,6 +32,9 @@ namespace
 /// A detection with this share of its mask under the robot's own is a part of the robot.
 constexpr double kOwnPart = 0.8;
 
+/// How old a picture a detector has looked at may be to show the room the robot stands in, s.
+constexpr double kRoomViewAge = 5.0;
+
 /// The direction of @p to from @p from, rad.
 double bearingTo(const Eigen::Vector2d& from, const Eigen::Vector2d& to)
 {
@@ -110,9 +113,10 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
         }
         if (camera.request_pub->get_subscription_count() > 0)
         {
-            auto detect    = std::make_unique<canopy_msgs::msg::DetectRequest>();
-            detect->image  = *color;
-            detect->also   = wordsFor(camera);
+            auto detect   = std::make_unique<canopy_msgs::msg::DetectRequest>();
+            detect->image = *color;
+            detect->also  = wordsFor(camera);
+            detect->also.insert(detect->also.end(), passing_labels_.begin(), passing_labels_.end());
             detect->urgent = asked;
             camera.request_pub->publish(std::move(detect));
         }
@@ -214,7 +218,7 @@ void WorldModelNode::integrateMasks(
         body  = bodyAt(camera.robot, masks.header.stamp);
         color = camera.color_history.at(stamp);
     }
-    const auto view = depthView(*depth);
+    auto view = depthView(*depth);
     if (!pose || !view || masks.image_width != depth->width || masks.image_height != depth->height)
     {
         ++mask_tally_.no_pose;
@@ -229,16 +233,23 @@ void WorldModelNode::integrateMasks(
     const auto own          = ownPlaces(camera.robot, body);
     const auto own_margin_m = static_cast<float>(robots_[camera.robot].self_margin_m);
 
-    const std::vector<MaskInput> inputs = maskInputs(masks);
-    const Intrinsics&            k      = *camera.intrinsics;
-    const FrameInput             frame{ .stamp           = stamp,
-                                        .depth           = *view,
-                                        .intrinsics      = k,
-                                        .map_from_camera = *pose,
-                                        .base_from_map = base ? std::optional(base->inverse()) : std::nullopt };
+    std::vector<MaskInput> inputs = maskInputs(masks);
+    const Intrinsics&      k      = *camera.intrinsics;
+    FrameInput             frame{ .stamp           = stamp,
+                                  .depth           = *view,
+                                  .intrinsics      = k,
+                                  .map_from_camera = *pose,
+                                  .base_from_map = base ? std::optional(base->inverse()) : std::nullopt };
     // One batch per frame: each mask lifted through the frame's depth, and the frame itself,
     // which shows what is gone.
     batch_.clear();
+    const std::vector<HiddenArea> hidden = takePassers(camera, inputs, frame, color);
+    if (!hidden.empty())
+    {
+        // What stands behind somebody is not seen, and what is not seen is not gone.
+        view        = without(*view, hidden, passing_depth_);
+        frame.depth = *view;
+    }
     const LiftParams                        lift = objects_.liftParams();
     std::vector<std::optional<Observation>> lifted(inputs.size());
     std::vector<std::size_t>                own_masks;
@@ -341,7 +352,8 @@ void WorldModelNode::integrateMasks(
     coverage_.setSurfaces(objects_.surfaces());
     if (motion == FrameMotion::kStill)
     {
-        keepView(camera, seen, color);
+        keepView(camera, seen, color, hidden);
+        camera.shown = ShownFrame{ .stamp_s = stamp, .color = color, .hidden = hidden };
     }
 }
 
@@ -423,25 +435,34 @@ void WorldModelNode::storeRoomView()
 {
     const auto  robot = robotPose();
     const Room* room  = robot ? rooms_.byLabel(rooms_.labelAt(robot->x, robot->y)) : nullptr;
-    // The first camera listed that has colour: a room is typed from one view per stop.
-    sensor_msgs::msg::Image::ConstSharedPtr color;
+    // The first camera listed that has colour: a room is typed from one view per stop. With people
+    // to hide it is a picture a detector has looked at, taken here.
+    ShownFrame shown;
     for (const CameraFeed& camera : cameras_)
     {
-        color = camera.color_history.atOrBefore(now().seconds());
-        if (color != nullptr)
+        if (passing_labels_.empty())
+        {
+            shown.color = camera.color_history.atOrBefore(now().seconds());
+        }
+        else if (camera.shown && now().seconds() - camera.shown->stamp_s < kRoomViewAge)
+        {
+            shown = *camera.shown;
+        }
+        if (shown.color != nullptr)
         {
             break;
         }
     }
-    if (room == nullptr || color == nullptr)
+    if (room == nullptr || shown.color == nullptr)
     {
         return;
     }
-    cv::Mat view = detail::bgrImage(*color);
+    cv::Mat view = detail::bgrImage(*shown.color);
     if (view.empty())
     {
         return;
     }
+    blur(view, shown.hidden);
     // Pixels past the describer's own limit would only cost memory and bandwidth.
     const double scale =
         static_cast<double>(describe_view_max_px_) / std::max(view.cols, view.rows);

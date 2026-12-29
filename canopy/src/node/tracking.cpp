@@ -8,9 +8,7 @@
 #include <cmath>
 #include <format>
 #include <memory>
-#include <numeric>
 #include <optional>
-#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,6 +23,7 @@ namespace canopy
 using detail::colourImage;
 using detail::kSameStampS;
 using detail::maskInputs;
+using detail::middleOf;
 using detail::seconds;
 
 namespace
@@ -35,14 +34,6 @@ constexpr double kTrackS = 10.0;
 
 /// The speed from which a target faces the way it moves, m/s; a slower one faces away from the viewer.
 constexpr double kMovingMps = 0.2;
-
-/// The middle of what the camera sees of a thing, on the floor.
-Eigen::Vector2d middleOf(std::span<const Eigen::Vector3f> points)
-{
-    const Eigen::Vector3f sum =
-        std::accumulate(points.begin(), points.end(), Eigen::Vector3f(Eigen::Vector3f::Zero()));
-    return (sum / static_cast<float>(points.size())).head<2>().cast<double>();
-}
 
 }  // namespace
 
@@ -178,6 +169,16 @@ bool WorldModelNode::takeTracked(CameraFeed& camera, const canopy_msgs::msg::Ins
     }
     const Eigen::Vector2d viewer =
         frame.map_from_base.value_or(frame.map_from_camera).translation().head<2>();
+    if (passes(tracking_->label) && !shown.empty())
+    {
+        passers_->take(
+            frame.stamp_s,
+            tracking_->label,
+            static_cast<RobotId>(camera.robot),
+            shown,
+            viewer);
+        publishPassers();
+    }
     TargetTracker& tracker = tracking_->tracker;
     if (tracker.take(frame.stamp_s, shown, viewer))
     {

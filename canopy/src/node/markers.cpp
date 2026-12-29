@@ -222,6 +222,26 @@ void WorldModelNode::appendRunMarkers(
         return newMarker(map_frame_, stamp, ns, id++, type);
     };
 
+    // Those passing, fading as the last sighting grows old.
+    for (const Passer& passer : passers_->seen())
+    {
+        const double age = stamp.seconds() - passer.tracker.seenAt();
+        const auto left = static_cast<float>(std::clamp(1.0 - (age / passing_forget_s_), 0.2, 1.0));
+        const Eigen::Vector2d& at   = *passer.tracker.at();
+        auto                   body = base("passing", visualization_msgs::msg::Marker::CYLINDER);
+        body.pose.position          = point(at.x(), at.y(), 0.85);
+        body.scale.x = body.scale.y = 0.45;
+        body.scale.z                = 1.7;
+        paint(body, { 1.0F, 0.45F, 0.1F }, 0.5F * left);
+        markers.markers.push_back(body);
+        auto name          = base("passing", visualization_msgs::msg::Marker::TEXT_VIEW_FACING);
+        name.pose.position = point(at.x(), at.y(), 1.9);
+        name.scale.z       = 0.2;
+        paint(name, { 1.0F, 1.0F, 1.0F }, left);
+        name.text = passer.label;
+        markers.markers.push_back(name);
+    }
+
     // Every viewpoint so far, to follow the order the robot takes: reached green, refused red,
     // second looks violet, the one it is walking to yellow; the last few numbered.
     if (!visits_.empty())

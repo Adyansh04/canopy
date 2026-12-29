@@ -126,6 +126,11 @@ bool WorldModelNode::applyRestore()
     {
         markChanged();  // One saved without lanes gets them with the next save.
     }
+    // A world saved before they were named as passing holds them as things.
+    std::erase_if(snapshot.objects, [this](const MappedObject& object) {
+        return passes(object.label());
+    });
+    std::erase_if(snapshot.events, [this](const ObjectEvent& event) { return passes(event.label); });
     objects_.restore(std::move(snapshot.objects), snapshot.next_object);
     objects_.restoreEvents(std::move(snapshot.events));
     objects_.restoreTold(std::move(snapshot.told));

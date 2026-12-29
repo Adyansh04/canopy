@@ -256,6 +256,12 @@ void WorldModelNode::onTellPlace(
         response->message = "which object? object_id or words";
         return;
     }
+    else if (passes(request->words))
+    {
+        response->message =
+            std::format("'{}' passes and is on no map (passing.labels)", request->words);
+        return;
+    }
     else
     {
         // Also one that was looked for in vain until it was struck off: this is where it went.

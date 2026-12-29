@@ -115,10 +115,14 @@ def depth_image(depth: np.ndarray, stamp: Time) -> Image:
     return image
 
 
-def colour_image(stamp: Time) -> Image:
+def colour_image(stamp: Time, grey: np.ndarray | None = None) -> Image:
+    """A picture of one grey, or of ``grey``, HEIGHT x WIDTH."""
     image = Image(height=HEIGHT, width=WIDTH, encoding="rgb8", step=3 * WIDTH)
     image.header.stamp, image.header.frame_id = stamp, CAMERA_FRAME
-    image.data = bytes([90]) * (HEIGHT * image.step)
+    if grey is None:
+        image.data = bytes([90]) * (HEIGHT * image.step)
+    else:
+        image.data = np.repeat(grey.astype(np.uint8), 3).tobytes()
     return image
 
 
@@ -216,6 +220,7 @@ class Stage:
         # The detector reads the camera itself, twice a second, and answers no request.
         self.streams = False
         self._frame_count = 0
+        self.grey: np.ndarray | None = None  # What its colour pictures show, for one grey else.
         self.body: dict[str, tuple[float, float, float]] = {}  # Frames of the robot, in the map.
         self.requests: list[DetectRequest] = []
         self.events: list[ObjectEvent] = []
@@ -256,7 +261,7 @@ class Stage:
         self._streamed.append((stamp, list(self.boxes), shown))
         self._info.publish(camera_info(stamp))
         self._depth.publish(depth_image(depth, stamp))
-        self._colour.publish(colour_image(stamp))
+        self._colour.publish(colour_image(stamp, self.grey))
         self._frame_count += 1
         if self.streams and self._frame_count % 5 == 0:
             image = depth_image(depth, stamp)

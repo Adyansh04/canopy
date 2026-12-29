@@ -238,6 +238,21 @@ Its place goes out on `~/tracked`, for a robot that follows it; nothing of it go
 needs a detector that takes canopy's frames (`still_frames`). Whoever asks renews it with `for_s`, so
 one that dies leaves no detector busy.
 
+### People pass (`passing`)
+
+What a detector calls by one of `passing.labels` ("person" by default) passes and never stays. canopy
+asks the detectors for those words with every still frame, and for each one found:
+
+- it becomes no object, and an older world that holds one drops it when it is loaded;
+- its place goes out on `~/passing` with an id and a speed, and expires `passing.forget_s` after the
+  last sighting; RViz shows it as a fading column;
+- it is blurred past recognition, with a rim around it, in every picture canopy keeps or hands to the
+  describer, and its pixels have no depth there;
+- what it hides counts as not seen, so nothing behind it goes missing.
+
+A detector that reads the camera itself needs the words in its own list. Somebody a detector misses is
+in the picture as they are: keep `world_dir` accordingly, or turn `views.enabled` off.
+
 ### Lanes for a route server (`route_graph`)
 
 Nav2's route server walks fixed lanes, which people draw by hand. canopy lays them on its floor plan
@@ -326,6 +341,7 @@ multi-threaded`, or the queries wait for fusion.
 | Pub | `~/object_events` | `canopy_msgs/ObjectEvent`, reliable, keep last 200: each change to an object as it is fused (appeared, moved with where from, missing, seen again, removed, merged, rode along) |
 | Pub | `~/timing` | `diagnostic_msgs/DiagnosticArray` every `timing_period_s` (10 s): count, mean, p50, p90, p99 and maximum of the depth, mask, cloud, observations, state and plan work since the last, and each robot's pace with the keyframes given out |
 | Pub | `~/tracked` | `geometry_msgs/PoseStamped`, reliable: where the thing asked for on `~/track` was in each frame that showed it, map frame, facing the way it moves. Nothing comes while it is out of sight |
+| Pub | `~/passing` | `canopy_msgs/PasserArray`, reliable: the people in sight lately, each with an id, a place and a speed; [above](#people-pass-passing) |
 | Pub | `~/looked` | `std_msgs/Header`, reliable: since when each camera of a robot (`frame_id`, its base) has kept a still view. A robot that has turned somewhere to look may turn on once this is later than it stopped, rather than after a time long enough for any view |
 | Pub | `~/<camera>/still_request` | `canopy_msgs/DetectRequest`, reliable: that camera's keyframes, one per view from a still base and camera (`keyframe.*`, `pace.*`), while a detector with `still_frames` reads them, with the words to look for besides its list; each is kept with its depth and poses until its masks come back, so a slow detector's masks still land |
 | Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: the same keyframes as plain images, to show a detector's masks on |

@@ -579,6 +579,17 @@
       margin: 0.10
       off_middle_weight: 3.0
 
+    # Who passes through and never stays: what a detector calls so goes into no map, no file and no
+    # sharp picture, and is published on ~/passing as a place that expires. A detector on still
+    # frames is asked for these words with every frame; one that reads the camera needs them in its
+    # own list.
+    passing:
+      # Exactly the words the detectors use; [''] turns it off.
+      labels: ["person"]
+      # Unseen for this long, they are forgotten, s: longer than keyframe.period_s, after which a robot
+      # that stands and explores looks at the same view again.
+      forget_s: 8.0
+
     # A thing kept in sight on request (~/track), as for a robot that follows it.
     track:
       # It may show this far from where it should be by its last places, m, and farther by top_speed

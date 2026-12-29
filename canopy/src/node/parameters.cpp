@@ -439,6 +439,15 @@ void WorldModelNode::declareParameters()
             throw ConfigError(std::format("track.*: each must be above 0, got {}", value));
         }
     }
+    declareInto(*this, "passing.labels", passing_labels_);
+    std::erase(passing_labels_, "");
+    declareInto(*this, "passing.forget_s", passing_forget_s_);
+    if (!(passing_forget_s_ > 0.0))
+    {
+        throw ConfigError(
+            std::format("passing.forget_s must be above 0, got {}", passing_forget_s_));
+    }
+    passers_.emplace(track_params_, passing_forget_s_);
     declareInto(*this, "look.min_frames", look_rule_.min_frames);
     declareInto(*this, "look.max_frames", look_rule_.max_frames);
     declareInto(*this, "look.timeout_s", look_timeout_s_);

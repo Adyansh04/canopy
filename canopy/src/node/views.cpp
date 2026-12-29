@@ -124,7 +124,8 @@ std::vector<std::string> WorldModelNode::roomsShown(
 }
 
 void WorldModelNode::keepView(
-    CameraFeed& camera, const DepthView& seen, const sensor_msgs::msg::Image::ConstSharedPtr& color)
+    CameraFeed& camera, const DepthView& seen, const sensor_msgs::msg::Image::ConstSharedPtr& color,
+    const std::vector<HiddenArea>& hidden)
 {
     if (!views_ || color == nullptr ||
         !camera.saved.due(seen.map_from_camera, seen.stamp, view_rule_, false))
@@ -149,8 +150,9 @@ void WorldModelNode::keepView(
         });
     }
     // Encoded and written on the saver's thread; a full queue drops this view.
-    std::ignore = saver_worker_->post([this, view = std::move(view), color, millimetres] {
-        const cv::Mat picture = bgrImage(*color);
+    std::ignore = saver_worker_->post([this, view = std::move(view), color, millimetres, hidden] {
+        cv::Mat picture = bgrImage(*color);
+        blur(picture, hidden);
         if (const std::string failure = views_->add(view, picture, millimetres); !failure.empty())
         {
             postCompletion([this, failure] {
