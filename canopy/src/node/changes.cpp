@@ -100,8 +100,7 @@ void WorldModelNode::onChangeReport(
         return only == nullptr || room_of(change.before.box.centre) == only->id ||
                room_of(change.after.box.centre) == only->id;
     };
-    std::vector<Change> changes =
-        changesSince(*snapshot, since, now_s, objects_.params().relink_misses);
+    std::vector<Change> changes = changesSince(*snapshot, since, now_s);
     std::erase_if(changes, [&](const Change& change) { return !within(change); });
     std::ranges::stable_sort(changes, {}, [&](const Change& change) {
         return room_of(change.before.box.centre);

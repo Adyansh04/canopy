@@ -31,14 +31,6 @@ Camera pitched()
     return camera;
 }
 
-/// A box of the same size @p by metres off.
-Box shifted(Box box, const Eigen::Vector3d& by)
-{
-    box.low += by;
-    box.high += by;
-    return box;
-}
-
 /// A 1.2 x 0.6 m table with two mugs 0.5 m apart, watched where it stands and where it is moved to.
 class RideAlong : public ::testing::Test
 {

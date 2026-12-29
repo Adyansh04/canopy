@@ -29,6 +29,14 @@ struct Box
     int hue = -1;
 };
 
+/// A box of the same size @p by metres off.
+inline Box shifted(Box box, const Eigen::Vector3d& by)
+{
+    box.low += by;
+    box.high += by;
+    return box;
+}
+
 struct Camera
 {
     Intrinsics intrinsics{ 433.0, 433.0, 424.0, 240.0, 848, 480 };

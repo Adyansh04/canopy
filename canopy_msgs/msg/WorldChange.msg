@@ -24,7 +24,7 @@ float32 belief
 string other_id
 
 # unseen: not_looked_at, hidden, not_recognised (something stands there, and no detector called it
-# this), unsure (one look saw past it, too little to call it gone). moved: with_support, taken to have
+# this), unsure (looks saw past it, too few to call it gone). moved: with_support, taken to have
 # been moved with what it stands on, and not seen there yet; in_hand, a robot holds it.
 string detail
 

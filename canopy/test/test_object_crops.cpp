@@ -7,6 +7,7 @@
 
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <vector>
 
 #include "canopy/describe/object_crops.hpp"

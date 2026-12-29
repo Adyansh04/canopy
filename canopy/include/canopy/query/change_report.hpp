@@ -72,14 +72,11 @@ struct Change
 
 /**
  * @brief What has changed since @p since, and what could not be checked, by object id.
- * @param world      The world now; the changes point into it.
- * @param since      Counted from, s.
- * @param now        The time, s.
- * @param gone_after Looks past an object's place that take it for gone
- *                   (ObjectMapParams::relink_misses).
+ * @param world The world now; the changes point into it.
+ * @param since Counted from, s.
+ * @param now   The time, s.
  */
-[[nodiscard]] std::vector<Change>
-changesSince(const WorldSnapshot& world, double since, double now, int gone_after);
+[[nodiscard]] std::vector<Change> changesSince(const WorldSnapshot& world, double since, double now);
 
 }  // namespace canopy
 

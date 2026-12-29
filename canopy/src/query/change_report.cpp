@@ -148,8 +148,7 @@ std::string_view unseenName(Change::Unseen why)
     return {};
 }
 
-std::vector<Change>
-changesSince(const WorldSnapshot& world, double since, double now, int gone_after)
+std::vector<Change> changesSince(const WorldSnapshot& world, double since, double now)
 {
     const std::map<int, Story> stories = storiesSince(world, since);
     std::vector<Change>        changes;
@@ -165,18 +164,18 @@ changesSince(const WorldSnapshot& world, double since, double now, int gone_afte
         const Story  story  = found == stories.end() ? Story{} : found->second;
         const double there  = object.existence.probability(now);
         const bool   missed = object.held_by.empty() && object.existence.missedSinceDetected();
-        const bool   gone   = missed && (object.state != ObjectState::kActive ||
-                                     object.existence.missesSinceDetected() >= gone_after);
-        const Spot   stands{ object.box(), object.z_min, object.z_max };
-        Change       change{ .kind        = Change::Kind::kMoved,
-                             .why         = Change::Unseen::kNotLookedAt,
-                             .object      = &object,
-                             .stamp       = story.stamp,
-                             .seen_before = object.last_seen,
-                             .before      = stands,
-                             .after       = stands,
-                             .other       = 0,
-                             .belief      = there };
+        // A look or two can see past an edge of what was seen moments before.
+        const bool gone = missed && object.state != ObjectState::kActive;
+        const Spot stands{ object.box(), object.z_min, object.z_max };
+        Change     change{ .kind        = Change::Kind::kMoved,
+                           .why         = Change::Unseen::kNotLookedAt,
+                           .object      = &object,
+                           .stamp       = story.stamp,
+                           .seen_before = object.last_seen,
+                           .before      = stands,
+                           .after       = stands,
+                           .other       = 0,
+                           .belief      = there };
         if (story.appeared)
         {
             if (gone)
@@ -190,12 +189,10 @@ changesSince(const WorldSnapshot& world, double since, double now, int gone_afte
         }
         else if (gone)
         {
-            change.other = successorOf(world, object);
-            change.kind  = change.other != 0 ? Change::Kind::kReplaced : Change::Kind::kMissing;
-            change.stamp = object.existence.firstAbsent();
-            // Seen moments before, a thing is believed for many looks past it: they say more.
-            change.belief =
-                std::max(1.0 - there, 1.0 - std::exp2(-object.existence.missesSinceDetected()));
+            change.other  = successorOf(world, object);
+            change.kind   = change.other != 0 ? Change::Kind::kReplaced : Change::Kind::kMissing;
+            change.stamp  = object.existence.firstAbsent();
+            change.belief = 1.0 - there;
             if (change.stamp < since)
             {
                 continue;  // Known before.

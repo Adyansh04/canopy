@@ -199,10 +199,10 @@ of it, room by room, with a picture of its place from before and from after:
 | Change | When |
 |---|---|
 | `moved` | It stands elsewhere, or is in a robot's hand. |
-| `missing` | Looks past its place found it gone. |
+| `missing` | Looks past its place found it gone: one or two for what nobody has seen for days, more for what was just seen. |
 | `replaced` | The same, and something that came later stands there; or something that fills its place whole does. |
 | `new` | It appeared since, and which missing object it may be. |
-| `unseen` | Nobody knows: its place was not looked at, was hidden (and by what), shows something no detector called by this name, or was seen past only once. |
+| `unseen` | Nobody knows: its place was not looked at, was hidden (and by what), shows something no detector called by this name, or was seen past too seldom to tell. |
 
 - A look counts how much of an object's place it showed and how much something nearer hid. Too little
   in view is no absence: the object stays believed, and the look is kept with it

@@ -23,14 +23,6 @@ namespace
 using Kind   = Change::Kind;
 using Unseen = Change::Unseen;
 
-/// A box of the same size @p by metres off.
-Box shifted(Box box, const Eigen::Vector3d& by)
-{
-    box.low += by;
-    box.high += by;
-    return box;
-}
-
 /// A table with a mug, a crate and a basket of one size, seen three times by second 3.
 class Changes : public ::testing::Test
 {
@@ -96,7 +88,7 @@ protected:
                                                              .fitted   = &fitted,
                                                              .objects  = &map_,
                                                              .passers  = &passers });
-        return changesSince(*world_, 5.0, now, map_.params().relink_misses);
+        return changesSince(*world_, 5.0, now);
     }
 
     /// The only change since second 5 among those of object @p id; none is a failure.
@@ -148,18 +140,26 @@ TEST_F(Changes, OneSeenElsewhereHasMoved)
     EXPECT_THAT(since5(24.0), ::testing::IsEmpty());
 }
 
-TEST_F(Changes, OneLookPastItIsTooLittleToCallItGone)
+TEST_F(Changes, AFewLooksPastWhatWasJustSeenAreTooLittleToCallItGone)
 {
     const std::vector<Box> rest{ kTable, mug_, basket_ };
-    look(rest, rest, 10.0, 1);
-    const Change doubt = changeOf(crate_id_, 11.0);
+    look(rest, rest, 10.0, 2);
+    const Change doubt = changeOf(crate_id_, 12.0);
     EXPECT_EQ(doubt.kind, Kind::kUnseen);
     EXPECT_EQ(doubt.why, Unseen::kUnsure);
-    look(rest, rest, 11.1, 3);
-    const Change gone = changeOf(crate_id_, 15.0);
+    look(rest, rest, 12.2, 4);
+    const Change gone = changeOf(crate_id_, 17.0);
     EXPECT_EQ(gone.kind, Kind::kMissing);
     EXPECT_GT(gone.belief, 0.5);
     EXPECT_NEAR(gone.stamp, 10.0, 1e-6);
+}
+
+TEST_F(Changes, OneLookSettlesItForWhatNobodyHasSeenForDays)
+{
+    constexpr double       kDays = 10.0 * 86400.0;
+    const std::vector<Box> rest{ kTable, mug_, basket_ };
+    look(rest, rest, kDays, 2);
+    EXPECT_EQ(changeOf(crate_id_, kDays + 2.0).kind, Kind::kMissing);
 }
 
 TEST_F(Changes, TwoOfOneSizeSwappedKeepTheirIds)
@@ -184,7 +184,7 @@ TEST_F(Changes, AnotherThingOfItsSizeInItsPlaceReplacesIt)
 {
     const Box              speaker{ "speaker", crate_.low, crate_.high, 4 };
     const std::vector<Box> scene{ kTable, mug_, basket_, speaker };
-    look(scene, scene, 10.0, 5);
+    look(scene, scene, 10.0, 6);
     ASSERT_NE(idAt(speaker), 0);
     EXPECT_NE(idAt(speaker), crate_id_);
     const Change change = changeOf(crate_id_, 15.0);
