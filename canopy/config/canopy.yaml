@@ -154,8 +154,9 @@
     # verify_max_range_m, or, with nothing left to search, on a believed match it could never stand
     # near).
     # reverify patrols a long session: each look goes where a change is likeliest for the seconds it
-    # takes, then rooms whose floor was seen within coverage.max_age_s on less than
-    # fresh_floor_share of it are looked around with look_headings headings from their most open spot.
+    # takes, what was seen only once first, then rooms whose floor was seen within coverage.max_age_s,
+    # and within verify_unseen_s when that is set, on less than fresh_floor_share of it are looked
+    # around with look_headings headings from their most open spot.
     strategies: ["room_by_room", "two_pass", "frontier", "coverage", "target_search", "reverify"]
     default_strategy: "room_by_room"
     # Several robots sharing this world model: robots, such as ["a", "b"], each with
@@ -202,9 +203,10 @@
         # put down since they were seen, one thing in additions_mean_h, h, on each.
         verify_below: 0.5
         additions_mean_h: 24.0
-        # Objects not detected for this long are looked at too, s; 0 looks only at doubtful ones.
-        # A patrol after furniture may have moved needs it: an old place seen empty is what lets
-        # the object found elsewhere keep its id.
+        # What was not seen for this long is looked at too, s: objects, and rooms by their floor; 0
+        # looks only at doubtful objects. A patrol after furniture may have moved needs it: a room
+        # looked round shows what stands there now, and an old place seen empty is what lets the
+        # object found elsewhere keep its id.
         verify_unseen_s: 0.0
         # Farthest a look tells anything from, m: within objects.miss_range. A nearer stand is
         # taken where there is one, as it shows a thing better.
@@ -446,9 +448,10 @@
       # look, and the belief takes each update as independent. 0 counts each frame.
       view_absence_gap_s: 1.0
       # A LiDAR shows an object gone at most every scan_absence_gap_s (s): its scans repeat one
-      # look, and the belief takes each update as independent. Returns are binned by direction in
-      # scan_bin_rad steps (rad, 1 degree: about a voxel at 3 m), and all of those as far around a
-      # voxel as moving_pose_error_rad must lie past it.
+      # look, and the belief takes each update as independent. One no wider than position_tolerance is
+      # left to the cameras: a little beside its place, it would read as gone. Returns are binned by
+      # direction in scan_bin_rad steps (rad, 1 degree: about a voxel at 3 m), and all of those as far
+      # around a voxel as moving_pose_error_rad must lie past it.
       scan_absence_gap_s: 1.0
       scan_bin_rad: 0.0175
       # A table seen from two sides fuses into two parts that share no voxels but touch; tables and

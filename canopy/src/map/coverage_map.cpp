@@ -306,12 +306,14 @@ int CoverageMap::bumpAttempts(int index, int shift)
     return attempts;
 }
 
-std::vector<CoverageTally> CoverageMap::tally(const cv::Mat& labels, int count, double now_s) const
+double CoverageMap::freshSince(double now_s) const
 {
-    // Seen before this, a target is old news to a search.
-    const double               since = std::isfinite(now_s) && params_.max_age_s > 0.0 ?
-                                           now_s - params_.max_age_s :
-                                           -std::numeric_limits<double>::infinity();
+    return params_.max_age_s > 0.0 ? now_s - params_.max_age_s :
+                                     -std::numeric_limits<double>::infinity();
+}
+
+std::vector<CoverageTally> CoverageMap::tally(const cv::Mat& labels, int count, double since) const
+{
     std::vector<CoverageTally> tallies(static_cast<std::size_t>(std::max(count, 0)) + 1);
     if (labels.empty() || labels.rows != geometry_.height || labels.cols != geometry_.width)
     {

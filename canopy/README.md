@@ -92,7 +92,8 @@ Along the way:
   that sees through where it stood lowers it, and time wears it down by its label's mean lifetime,
   to no less than the share of things nobody ever moves (`objects.existence.*`): on a map months old,
   too, one look alone strikes nothing off. A camera's frames of one stop count as one look
-  (`objects.view_absence_gap_s`), as a LiDAR's scans do. Below `stale_below` the object is stale,
+  (`objects.view_absence_gap_s`), as a LiDAR's scans do, which judge nothing narrower than
+  `objects.position_tolerance`. Below `stale_below` the object is stale,
   below `remove_below` removed, once a view has seen through where it stood since it was last
   detected: time alone only lowers the belief, which `~/objects` reports as `existence`.
 - A still view clears the voxels it sees more than `objects.miss_margin` past, so a box shrinks
@@ -473,14 +474,16 @@ above `found_belief`; when nothing is left to search, with a believed match no c
 looking at for the seconds of walking and looking: how likely a change is there, times what it matters
 (`importance`, by label). Worth a look are
 
+- what was seen only once, from where it was seen, before it is forgotten;
 - objects believed below `verify_below`, not detected for `verify_unseen_s` (when that is set), or
   whose like has turned up elsewhere since they were seen;
 - the places a missing object may be at;
 - tops on which something was likely put down since they were last seen (`additions_mean_h`).
 
 One stand looks at all that stands together, and a thing the first look did not settle gets one more
-from elsewhere. Then it looks around each room whose floor the cameras saw too long ago. It ends when
-nothing is left, or after `budget_s`.
+from elsewhere. Then it looks around each room whose floor the cameras saw too long ago
+(`coverage.max_age_s`, or `verify_unseen_s` when that is sooner). It ends when nothing is left, or
+after `budget_s`.
 
 Each viewpoint says what it is for in `kind`: `frontier`, `coverage`, `look_around`, `verify` or
 `reverify` (with the object in `target_id` when it is about one).

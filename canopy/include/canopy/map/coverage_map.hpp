@@ -289,12 +289,16 @@ public:
      * therefore of what can be seen. `unobservable` counts every target written off, seen after
      * all or not.
      *
-     * @param now_s With `max_age_s` set, targets last seen well more than that before @p now_s
-     *              count as unseen; NaN (the default) counts every well-seen target.
+     * @param since Targets last seen well before this, s, count as unseen; by default all that
+     *              were ever seen well count.
      */
     [[nodiscard]] std::vector<CoverageTally> tally(
         const cv::Mat& labels, int count,
-        double now_s = std::numeric_limits<double>::quiet_NaN()) const;
+        double since = -std::numeric_limits<double>::infinity()) const;
+
+    /// From when on a sighting is no old news at @p now_s, s (`max_age_s`); minus infinity when
+    /// none ever is.
+    [[nodiscard]] double freshSince(double now_s) const;
 
     /// When the target at @p index was last seen well, s; minus infinity if never.
     [[nodiscard]] double seenAt(int index) const

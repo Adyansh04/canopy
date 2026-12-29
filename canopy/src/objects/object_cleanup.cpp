@@ -109,9 +109,24 @@ void ObjectMap::mergeInto(MappedObject& keep, MappedObject& drop) const
     {
         recordSighting(keep.sighting_stamps, stamp);
     }
+    // A look at a piece of it is a look at it: what a still camera saw of either is confirmed.
+    keep.still_seen = keep.still_seen || drop.still_seen;
+    keep.sources |= drop.sources;
+    if (drop.existence.lastDetected() > keep.existence.lastDetected())
+    {
+        keep.existence = drop.existence;
+    }
     keep.first_seen      = std::min(keep.first_seen, drop.first_seen);
     keep.last_seen       = std::max(keep.last_seen, drop.last_seen);
     keep.best_view_score = std::max(keep.best_view_score, drop.best_view_score);
+    if (keep.may_be.empty())
+    {
+        keep.may_be = drop.may_be;
+    }
+    if (keep.expected.empty())
+    {
+        keep.expected = drop.expected;
+    }
     // What an operator said about either survives the merge.
     if (keep.name.empty() || (drop.operator_named && !keep.operator_named))
     {

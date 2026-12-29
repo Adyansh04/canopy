@@ -12,6 +12,8 @@
 #include <map>
 #include <memory>
 #include <numbers>
+#include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -48,6 +50,7 @@ struct Patrol
     std::unique_ptr<ExplorationStrategy> strategy;
     Pose2D                               robot{ 2.5, 3.0, 0.0 };
     double                               now_s = 3.0 * kDay;
+    std::optional<SecondLookView>        second_look;  // One that is due.
 
     explicit Patrol(std::map<std::string, ParamValue> params = {})
     {
@@ -62,14 +65,22 @@ struct Patrol
         strategy = registry.make("reverify", Params("strategy.reverify", std::move(params)));
     }
 
-    /// One whose every room the cameras saw ten minutes ago.
-    [[nodiscard]] static Patrol fresh(std::map<std::string, ParamValue> params = {})
+    /// One whose every room the cameras saw @p ago_s ago.
+    [[nodiscard]] static Patrol
+    fresh(std::map<std::string, ParamValue> params = {}, double ago_s = 600.0)
     {
-        Patrol       patrol(std::move(params));
-        const double stamp_s = patrol.now_s - 600.0;
-        patrol.seeTheCorridor(stamp_s);
-        patrol.seeTheTableRoom(stamp_s);
-        patrol.seeTheOtherRoom(stamp_s);
+        constexpr double kSeen = 3.0 * kDay;
+        // Rendering the looks takes seconds, so all tests share them.
+        static const CoverageMap seen = [] {
+            Patrol patrol;
+            patrol.seeTheCorridor(kSeen);
+            patrol.seeTheTableRoom(kSeen);
+            patrol.seeTheOtherRoom(kSeen);
+            return patrol.coverage;
+        }();
+        Patrol patrol(std::move(params));
+        patrol.coverage = seen;
+        patrol.now_s    = kSeen + ago_s;
         return patrol;
     }
 
@@ -79,7 +90,7 @@ struct Patrol
                                  .robot       = robot,
                                  .planner     = &planner,
                                  .coverage    = &coverage,
-                                 .second_look = std::nullopt,
+                                 .second_look = second_look,
                                  .floor_known = world.cells == kFree,
                                  .target      = {},
                                  .room_id     = {},
@@ -150,13 +161,9 @@ thing(int id, double x, double y, double seen_s, const std::string& label = "cha
 
 TEST(Reverify, LooksAgainAtAnObjectWhoseBeliefHasSunk)
 {
-    Patrol       patrol;
-    const double fresh = patrol.now_s - 600.0;
-    patrol.seeTheCorridor(fresh);
-    patrol.seeTheTableRoom(fresh);
-    patrol.seeTheOtherRoom(fresh);
+    Patrol patrol = Patrol::fresh();
     // Seen three days ago under a 72 h lifetime: believed at about 0.37.
-    patrol.snapshot.objects = { thing(4, 8.5, 6.0, 0.0), thing(5, 6.0, 6.0, fresh) };
+    patrol.snapshot.objects = { thing(4, 8.5, 6.0, 0.0), thing(5, 6.0, 6.0, patrol.now_s - 600.0) };
 
     const StrategyPlan look = patrol.next();
     ASSERT_EQ(look.plan.status, PlanStatus::kViewpoint) << look.plan.reason;
@@ -183,13 +190,9 @@ TEST(Reverify, LooksAgainAtAnObjectNotSeenForAWhileWhenAsked)
     // Certain still, but last seen 10 min ago, where it may since have been moved from.
     for (const double unseen_s : { 0.0, 300.0 })
     {
-        Patrol       patrol({ { "verify_unseen_s", unseen_s } });
-        const double fresh = patrol.now_s - 60.0;
-        patrol.seeTheCorridor(fresh);
-        patrol.seeTheTableRoom(fresh);
-        patrol.seeTheOtherRoom(fresh);
+        Patrol patrol           = Patrol::fresh({ { "verify_unseen_s", unseen_s } }, 60.0);
         patrol.snapshot.objects = { thing(4, 8.5, 6.0, patrol.now_s - 600.0),
-                                    thing(5, 6.0, 6.0, fresh, "stool") };
+                                    thing(5, 6.0, 6.0, patrol.now_s - 60.0, "stool") };
 
         const StrategyPlan plan = patrol.next();
         if (unseen_s == 0.0)
@@ -311,6 +314,36 @@ TEST(Reverify, LooksAtTheOtherPlaceOnceTheLikelierIsFoundEmpty)
         patrol.roomAt(8.5, 6.0));
 }
 
+TEST(Reverify, LooksAgainFirstAtWhatItSawOnce)
+{
+    Patrol patrol           = Patrol::fresh();
+    patrol.snapshot.objects = { thing(4, 8.5, 6.0, 0.0) };
+    patrol.second_look      = SecondLookView{ .spot = { 2.5, 3.0 }, .headings_rad = { 1.5 } };
+    const StrategyPlan look = patrol.next();
+    ASSERT_EQ(look.plan.status, PlanStatus::kViewpoint) << look.plan.reason;
+    EXPECT_TRUE(look.used_second_look);
+    EXPECT_EQ(look.plan.viewpoint.kind, ViewpointKind::kVerify);
+    EXPECT_THAT(look.plan.viewpoint.headings, ::testing::ElementsAre(1.5));
+    patrol.second_look.reset();
+    EXPECT_EQ(patrol.next().plan.viewpoint.target, 4);
+}
+
+TEST(Reverify, LooksRoundRoomsUnseenForAsLongAsItsObjects)
+{
+    // The cameras saw every room ten minutes ago, and nothing in them is in doubt.
+    EXPECT_EQ(Patrol::fresh().next().plan.status, PlanStatus::kDone);
+    Patrol                patrol = Patrol::fresh({ { "verify_unseen_s", 300.0 } });
+    std::set<std::string> rooms;
+    for (StrategyPlan look = patrol.next(); look.plan.status == PlanStatus::kViewpoint;
+         look              = patrol.next())
+    {
+        EXPECT_EQ(look.plan.viewpoint.headings.size(), 4U);
+        rooms.insert(patrol.roomAt(look.plan.viewpoint.x, look.plan.viewpoint.y));
+        ASSERT_LE(rooms.size(), patrol.rooms->rooms().size());
+    }
+    EXPECT_EQ(rooms.size(), patrol.rooms->rooms().size());
+}
+
 TEST(Reverify, LooksAtATopNobodyHasSeenForLong)
 {
     Patrol patrol = Patrol::fresh({ { "additions_mean_h", 24.0 } });
@@ -364,12 +397,8 @@ TEST(Reverify, LooksAroundARoomSeenTooLongAgo)
 
 TEST(Reverify, IsDoneAtOnceWhenEverythingIsFresh)
 {
-    Patrol       patrol;
-    const double fresh = patrol.now_s - 600.0;
-    patrol.seeTheCorridor(fresh);
-    patrol.seeTheTableRoom(fresh);
-    patrol.seeTheOtherRoom(fresh);
-    patrol.snapshot.objects = { thing(5, 6.0, 6.0, fresh) };
+    Patrol patrol           = Patrol::fresh();
+    patrol.snapshot.objects = { thing(5, 6.0, 6.0, patrol.now_s - 600.0) };
 
     const StrategyPlan plan = patrol.next();
     EXPECT_EQ(plan.plan.status, PlanStatus::kDone) << plan.plan.reason;

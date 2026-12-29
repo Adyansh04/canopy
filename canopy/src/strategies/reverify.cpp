@@ -140,7 +140,7 @@ public:
 
     [[nodiscard]] StrategyNeeds needs() const override
     {
-        return { .cameras = true, .second_looks = false, .target = false };
+        return { .cameras = true, .second_looks = true, .target = false };
     }
 
     [[nodiscard]] StrategyPlan next(PlanningContext& context) override
@@ -150,6 +150,11 @@ public:
         if (budget_s_ > 0.0 && context.now_s - began >= budget_s_)
         {
             return finish(std::format("patrolled for {:.0f} s", context.now_s - began));
+        }
+        // Something new may stand where something was seen once, and it is forgotten soon.
+        if (context.second_look)
+        {
+            return takeSecondLook(context, "glimpses");
         }
         const WorldSnapshot& world = *context.world;
         TravelField          field;
@@ -169,10 +174,13 @@ public:
         // Then rooms whose floor the cameras saw too long ago, nearest first, from their most open
         // spot; a room with none to stand on is passed over.
         const RoomModel& rooms = *world.rooms;
-        const auto       tally = context.coverage->tally(
-            rooms.labels(),
-            static_cast<int>(rooms.rooms().size()),
-            context.now_s);
+        const double     since = verify_unseen_s_ > 0.0 ?
+                                     std::max(
+                                     context.coverage->freshSince(context.now_s),
+                                     context.now_s - verify_unseen_s_) :
+                                     context.coverage->freshSince(context.now_s);
+        const auto       tally =
+            context.coverage->tally(rooms.labels(), static_cast<int>(rooms.rooms().size()), since);
         for (const Room* room = nearestStale(context, tally); room != nullptr;
              room             = nearestStale(context, tally))
         {
@@ -477,7 +485,7 @@ private:
     }
 
     /// The nearest room not looked around this patrol whose floor was seen well within the coverage
-    /// map's max_age_s on less than fresh_floor_share of it.
+    /// map's max_age_s, and verify_unseen_s when that is set, on less than fresh_floor_share of it.
     [[nodiscard]] const Room*
     nearestStale(const PlanningContext& context, const std::vector<CoverageTally>& tally) const
     {

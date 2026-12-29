@@ -156,7 +156,7 @@ void WorldModelNode::onFindObjects(
     const std::vector<CoverageTally> tallies = snapshot->coverage->tally(
         snapshot->rooms->labels(),
         static_cast<int>(snapshot->rooms->rooms().size()),
-        now().seconds());
+        snapshot->coverage->freshSince(now().seconds()));
     const Room* in_room = request->room.empty() ? nullptr : snapshot->rooms->byText(request->room);
     double      seen    = 0.0;
     double      total   = 0.0;

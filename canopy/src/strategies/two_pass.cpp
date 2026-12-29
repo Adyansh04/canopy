@@ -4,6 +4,7 @@
  */
 
 #include <memory>
+#include <string>
 #include <utility>
 
 #include "canopy/strategies/detail/builtin_strategies.hpp"
@@ -44,15 +45,7 @@ public:
     {
         if (context.second_look)
         {
-            Viewpoint view = context.planner->glance(
-                context.second_look->spot.x(),
-                context.second_look->spot.y(),
-                0.0);
-            view.headings = context.second_look->headings_rad;
-            view.kind     = ViewpointKind::kVerify;
-            return { .plan             = Plan{ PlanStatus::kViewpoint, std::move(view), {} },
-                     .used_second_look = true,
-                     .pass             = "coverage" };
+            return takeSecondLook(context, "coverage");
         }
         Plan plan = context.planner->nextCoverage(
             *context.coverage,
@@ -112,6 +105,17 @@ private:
 };
 
 }  // namespace
+
+StrategyPlan takeSecondLook(const PlanningContext& context, std::string pass)
+{
+    const SecondLookView& due  = *context.second_look;
+    Viewpoint             view = context.planner->glance(due.spot.x(), due.spot.y(), 0.0);
+    view.headings              = due.headings_rad;
+    view.kind                  = ViewpointKind::kVerify;
+    return { .plan             = Plan{ PlanStatus::kViewpoint, std::move(view), {} },
+             .used_second_look = true,
+             .pass             = std::move(pass) };
+}
 
 std::unique_ptr<ExplorationStrategy> makeFrontier(const Params& /*params*/)
 {

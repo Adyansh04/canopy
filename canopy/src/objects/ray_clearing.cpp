@@ -304,9 +304,9 @@ int offBox(
     const double grow = 0.5 * voxel;
     return static_cast<int>(std::ranges::count_if(points, [&](const Eigen::Vector3d& point) {
         const std::optional<Eigen::Vector3d> at = seen.shownAt(point);
-        return at && seen.inCamera(*at).z() > point.z() &&
-               !(at->z() >= z_min - grow && at->z() <= z_max + grow &&
-                 detail::within(box, at->head<2>(), grow));
+        const bool in_box = at && at->z() >= z_min - grow && at->z() <= z_max + grow &&
+                            detail::within(box, at->head<2>(), grow);
+        return at && !in_box && seen.inCamera(*at).z() > point.z();
     }));
 }
 
@@ -678,6 +678,12 @@ void ObjectMap::clearScan(const ScanView& scan)
         if (object.state == ObjectState::kRemoved || !confirmed(object) ||
             object.guess() != nullptr || away > params_.miss_range ||
             scan.stamp - object.existence.lastAbsent() < params_.scan_absence_gap_s)
+        {
+            continue;
+        }
+        // A scan names nothing: a small thing a little beside its mapped place, as after a map was
+        // loaded, would read as gone. The cameras judge it, which see that it is there.
+        if (object.box_size.minCoeff() <= params_.position_tolerance)
         {
             continue;
         }

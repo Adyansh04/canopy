@@ -207,6 +207,21 @@ TEST(ObjectMap, KeepsAMovedNightstandApartFromThePlaceItLeft)
     }
 }
 
+TEST(ObjectMap, WhatWasSeenFromStandstillStaysConfirmedWithPiecesSeenOnTheWay)
+{
+    // One end of a table seen twice from standstill, all of it more often while the robot walked.
+    ObjectMap    map;
+    MappedObject end   = solid(map, 1, "table", 10.0F, { 0.0, 0.0, 0.0 }, { 0.8, 0.8, 0.72 });
+    MappedObject whole = solid(map, 2, "table", 10.0F, { 0.0, 0.0, 0.0 }, { 1.6, 0.8, 0.72 });
+    end.observations   = 2;
+    whole.observations = 5;
+    whole.still_seen   = false;
+    map.restore({ end, whole }, 3);
+    ASSERT_EQ(map.mergeDuplicates(), 1);
+    ASSERT_EQ(countActive(map), 1);
+    EXPECT_TRUE(map.confirmed(*byLabel(map, "table")));
+}
+
 TEST(ObjectMap, KeepsTwoObjectsAnOperatorToldApart)
 {
     ObjectMap    map;
