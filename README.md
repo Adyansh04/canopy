@@ -15,23 +15,32 @@ names one.
 **Maps a building**
 
 - Rooms and the doorways between them, cut from the SLAM map and typed by what is in them
-  (kitchen, office), with a floor plan whose walls are closed.
+  (kitchen, office), with a floor plan whose walls are closed. An open room people use as two is two,
+  and a drawing of the building outlines and names them all in three clicks.
 - Objects from an open-vocabulary detector: masks and depth lifted into 3D boxes, confirmed by a
   second sighting, merged when two views see one thing, and named by a vision-language model.
 - Camera coverage: how much of each room's floor the cameras have seen, and when.
+- Pictures of each new outlook, within a size limit, for the things no detector was asked for.
 
 **Keeps the map live**
 
 - Each object carries a belief that it is still there. A look that sees through its place, or a
-  LiDAR sweep across it, counts against it; a sighting counts for it.
-- An object found somewhere new keeps its id once its old place is seen empty, and every change
-  is an event: appeared, moved (and from where), missing, seen again, removed.
+  LiDAR sweep across it, counts against it; a sighting counts for it. One hidden behind something is
+  not gone, only unseen.
+- An object found somewhere new keeps its id once its old place is seen empty, and what stood on a
+  moved table goes with it. Of two like things nobody can tell apart, it says "one of these two".
+- Every change is an event: appeared, moved (and from where), missing, seen again, removed. A change
+  report sums them up room by room, with pictures from before and after, and says what could not be
+  checked.
+- People pass: they show while they are in sight, never enter the map, and are blurred in every
+  picture.
 
 **Explores**
 
 - `next_viewpoint` plans where to stand and which way to look, by a named strategy:
   `room_by_room` (the default), `two_pass`, `frontier`, `coverage`, `target_search` to look for one
-  thing, and `reverify` to patrol a known building for what changed.
+  thing, first where it may be, and `reverify` to patrol a known building, first where a change is
+  likeliest for the walk.
 - Behaviour tree nodes (`canopy_behaviors`) walk that loop with Nav2; any agent can call the
   services instead.
 
@@ -39,14 +48,19 @@ names one.
 
 - `find_objects`: by name or synonym, in a room, `on`, `in` or `under` another, near a point,
   seen since a time, above a belief. "Not found" says how much of the place was seen.
+- `search_views`: any words, in the pictures it kept, with the place on the map where that was.
 - `get_approach_pose`: where to stand to reach an object, square to its clearest side.
-- `object_history`: what happened to an object, oldest first.
+- `object_history` and `change_report`: what happened to an object, and to the building.
+- `tell_place` takes a person's word on where something is, and a search looks there first.
 
 **Fits a robot**
 
 - Inputs are configuration: RGB-D cameras with a detector, 3D detectors (`vision_msgs` boxes or
   canopy's own), and a LiDAR cloud for the walls. Mock detectors stand in for simulation.
-- One canopy serves several robots, each keeping the room it works in until it is done.
+- One canopy serves several robots, each planned for by its own size, reach and cameras, and each
+  keeping the room it works in until it is done.
+- For Nav2 it lays the lanes of a route graph on the map, and `track` keeps one moving thing in
+  sight, for a robot that follows it.
 - A lifecycle component: fusion runs on one thread and publishes a snapshot after each change;
   queries, planning and saving read snapshots and never wait for it.
 - The world is saved to a folder (`world.yaml`, the maps, a picture, a scene graph as JSON) and
@@ -81,7 +95,7 @@ https://github.com/user-attachments/assets/d804ff6c-004b-4846-a438-2d5368226e91
 | [`canopy_perception`](canopy_perception) | The front end: a detector and a describer that ask the model servers, a segmenter, and mock detectors for simulators. |
 | [`canopy_behaviors`](canopy_behaviors) | Behavior tree nodes (`NextViewpoint`, `ReportViewpoint`, `LookAround`, `FindObjects`, `GetApproachPose`, `SaveWorld`), a runner, and trees that explore, search and patrol with Nav2. |
 | [`servers`](servers) | The models, on the host GPU: YOLOE-26 detection (SAM 3.1 runs in TensorRT in sam3_inference), SigLIP 2 embeddings, and Gemini or a local Qwen VLM for names and room types. Not a ROS package. |
-| [`editor`](editor) | A web page for checking a saved world by hand: relabel, rename, delete, merge, split, move or add objects, and retype rooms. Not a ROS package. How to use it: [editor/doc/guide.md](editor/doc/guide.md). |
+| [`editor`](editor) | A web page for checking a saved world by hand: relabel, rename, delete, merge, split, move or add objects, retype rooms, and take rooms from a floor plan. Not a ROS package. How to use it: [editor/doc/guide.md](editor/doc/guide.md). |
 
 ## In pictures
 
@@ -173,40 +187,49 @@ A world saved by an older canopy, in the retired `G1WM` format, is upgraded once
 
 ## How well it does
 
-On the simulated G1 above, from no map, with a head and a chest camera
-([grove-g1](https://github.com/Adyansh04/grove-g1), where canopy began). The flat has 46 objects a
-standing robot can see.
+On the simulated G1 above, with a head and a chest camera
+([grove-g1](https://github.com/Adyansh04/grove-g1), where canopy began). The flat has 52 objects a
+standing robot can see. From no map it sees 97 to 99 % of each room's floor and 94 to 99 % of its
+walls.
 
-| Detector | Rooms | Walls seen | Objects found | Boxes (median IoU) | Time |
-|---|---|---|---|---|---|
-| Ground-truth masks | 6 of 6 | 96-99 % | 100 % | 0.76-0.80 | 30-34 min |
-| SAM 3.1 + SigLIP 2 + describer | 6 of 6 | 96-99 % | 87-93 % | 0.68-0.72 | 31-33 min |
-| YOLOE-26 (`detector_yoloe.yaml`) + SigLIP 2 + describer | 6 of 6 | 95-99 % | 72-85 % | 0.67-0.83 | 34-42 min |
+| Detector, in the flat | Objects found | Boxes (median IoU) | Time |
+|---|---|---|---|
+| Ground-truth masks, from no map | 52 of 52 | 0.80 | 31 min |
+| Ground-truth masks, on a saved map | 52 of 52 | 0.76 | 26 min |
+| SAM 3.1 + SigLIP 2, on a saved map | 42 of 52 | 0.70 | 24 min |
+| YOLOE-26 (`detector_yoloe.yaml`) + SigLIP 2 + describer, from no map | 72-85 % | 0.67-0.83 | 34-42 min |
 
 With a real detector:
 
-- SAM 3.1 names only what is there: 3 to 5 objects that are not in the flat, against YOLOE's 22
-  on the same day. Most of its misses are names: the wardrobe comes back as a cabinet and a crate
-  as a cardboard box, and an object seen only once is dropped unconfirmed.
+- SAM 3.1 names little that is not there. Most of its misses are names: the wardrobe comes back as a
+  cabinet and a bookshelf as a shelving unit, which the describer mostly puts right. The rest are
+  toys a few centimetres wide.
 - YOLOE confuses furniture of one material on the simulator's renders (desk, cabinet, TV stand)
   and misses mugs and bowls on tables.
-- The describer names most of them correctly.
 
-The same robot in three buildings, with SAM 3.1:
+Nine buildings, each explored once with ground-truth masks on a saved map, and then asked about 50
+questions whose answers can be checked: what is there and what is not, how many, in which room,
+where, and on what. Nobody who wrote canopy furnished the five houses.
 
-| Run | Building | Result |
-|---|---|---|
-| Explore, `room_by_room` | apartment, 6 rooms | 32 min, twice |
-| Explore, `room_by_room` | home, 7 rooms, L-shaped and angled | 15 and 17 min |
-| Explore, `room_by_room` | warehouse, a hall of racks, a break room and an office | 61 and 66 min |
-| Search, `target_search` | warehouse: the forklift | found in 7 and 4 min |
-| Search, `target_search` | home: the toilet | found in 3 min |
-| Search, `target_search` | apartment: a piano, a toy robot | "none found" after every room, 29 and 27 min |
-| Explore, then three `reverify` patrols, furniture moved before each | apartment, 9 tracked pieces | ids kept, round by round: 8, 5, 3 and 4 of 9 |
+| Building | Rooms typed right | Objects found | Questions right | Time |
+|---|---|---|---|---|
+| Studio, 3 rooms | 3 | 31 of 31 | 50 of 50 | 6 min |
+| Five houses of [SceneSmith](https://huggingface.co/datasets/nepfaff/scenesmith-example-scenes), 12 rooms | 12 | 89-96 % | 40 to 50 of 50 | 4-8 min |
+| Home, 7 rooms, L-shaped and angled | 4 | 53 of 57 | 44 of 50 | 12 min |
+| The flat, 6 rooms | 4 | 52 of 52 | 50 of 50 | 26 min |
+| Warehouse, a hall of racks, a break room and an office | 2 | 76 of 82 | 44 of 47 | 52 min |
 
-Pieces that kept their ids include the coffee table, moved 3.5 m and back, both armchairs and the
-sofa. Look-alike chairs got new ids, and the mug and bowl riding on the moved table were not found
-again.
+What it makes of things that moved while nobody looked, on a `reverify` patrol of the studio:
+
+| What happened | What canopy says |
+|---|---|
+| Things were taken away and others put there | 36 of 36 noticed within 2 minutes, 29 within one, none of 144 others lost |
+| A table was moved with four things on it | all five under their ids in 3 of 3 rounds, one of the 15 marked as a guess |
+| Two like chairs were moved | "one of these two" for both, never one for the other |
+| Four things were carried to other rooms | 9 of 12 under their ids, one "one of these two", two as new things |
+
+With SAM 3.1, `target_search` found the forklift in the warehouse in 7 and 4 minutes and the toilet
+in the home in 3, and said "none found" for a piano once it had seen every room of the flat.
 
 ## Used by
 
