@@ -42,6 +42,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/Segment.srv"
   "srv/SetPace.srv"
   "srv/TellPlace.srv"
+  "srv/Track.srv"
   DEPENDENCIES builtin_interfaces geometry_msgs sensor_msgs std_msgs
 )
 

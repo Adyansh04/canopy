@@ -37,7 +37,7 @@ colcon build --symlink-install --packages-select canopy_perception
 | Direction | Name | Type |
 |---|---|---|
 | Sub | `color/image_raw` (detector) | `sensor_msgs/Image`, best effort, depth 1: the newest frame |
-| Sub | `still_request` with `still_frames` (`detector`, `mock_detector`) | `canopy_msgs/DetectRequest`, reliable, depth 64: keyframes, queued, those something waits for first; its words are looked for besides `phrases`, less those that only narrow one ("red mug" of "mug") |
+| Sub | `still_request` with `still_frames` (`detector`, `mock_detector`) | `canopy_msgs/DetectRequest`, reliable, depth 64: keyframes, queued, those something waits for first; its words are looked for besides `phrases`, less those that only narrow one ("red mug" of "mug"); or for its words alone (`only_also`), for a thing being tracked |
 | Pub | `~/queue` (detector) | `std_msgs/UInt32`, latched: keyframes waiting or being segmented; a tree waits for 0 before it saves the world |
 | Sub | `object_poses`, `depth/image_raw`, `camera_info` (mock) | `vision_msgs/Detection3DArray` in the camera frame, `sensor_msgs/Image`, `sensor_msgs/CameraInfo` |
 | Sub | `color/image_raw` (mock) | `sensor_msgs/Image`, rgb8 or bgr8, best effort, depth 1: the frame its overlay is drawn on |

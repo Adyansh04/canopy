@@ -321,6 +321,8 @@ void WorldModelNode::advertise()
         "~/object_events",
         rclcpp::QoS(rclcpp::KeepLast(200)).reliable());
     looked_pub_ = create_publisher<std_msgs::msg::Header>("~/looked", rclcpp::QoS(1).reliable());
+    tracked_pub_ =
+        create_publisher<geometry_msgs::msg::PoseStamped>("~/tracked", rclcpp::QoS(1).reliable());
 
     using NextViewpointSrv   = canopy_msgs::srv::NextViewpoint;
     using ReportViewpointSrv = canopy_msgs::srv::ReportViewpoint;
@@ -431,6 +433,13 @@ void WorldModelNode::advertise()
             const canopy_msgs::srv::SetPace::Request::SharedPtr&  request,
             const canopy_msgs::srv::SetPace::Response::SharedPtr& response) {
             serve("set_pace", *response, [&] { onSetPace(request, response); });
+        });
+    track_srv_ = create_service<canopy_msgs::srv::Track>(
+        "~/track",
+        [this](
+            const canopy_msgs::srv::Track::Request::SharedPtr&  request,
+            const canopy_msgs::srv::Track::Response::SharedPtr& response) {
+            serve("track", *response, [&] { onTrack(request, response); });
         });
     report_handling_srv_ = create_service<canopy_msgs::srv::ReportHandling>(
         "~/report_handling",
@@ -581,6 +590,8 @@ void WorldModelNode::release()
     describe_pub_.reset();
     timing_pub_.reset();
     events_pub_.reset();
+    looked_pub_.reset();
+    tracked_pub_.reset();
     next_viewpoint_srv_.reset();
     report_viewpoint_srv_.reset();
     find_objects_srv_.reset();
@@ -588,6 +599,7 @@ void WorldModelNode::release()
     history_srv_.reset();
     look_now_srv_.reset();
     set_pace_srv_.reset();
+    track_srv_.reset();
     report_handling_srv_.reset();
     tell_place_srv_.reset();
     search_views_srv_.reset();

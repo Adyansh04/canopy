@@ -223,6 +223,21 @@ of it, room by room, with a picture of its place from before and from after:
   (resting on it), `in` (its centre inside the other's box) or `under` (below the other's top,
   within its footprint).
 
+### Keeping a moving thing in sight (`~/track`)
+
+The map is of things that stay. For one that moves, `~/track` takes words ("person", "cart") or an
+object's id, and until its time is over:
+
+- the robot's detectors look for that alone, in every frame they keep up with and while the robot
+  moves, so a frame costs one phrase rather than the whole list;
+- the sighting nearest to where the target should be by its last places is it, its colours telling
+  it from others of its kind (`track.gate`, `track.top_speed`);
+- one unseen for `track.lost_s` is taken up again wherever the likest thing shows.
+
+Its place goes out on `~/tracked`, for a robot that follows it; nothing of it goes into the map. It
+needs a detector that takes canopy's frames (`still_frames`). Whoever asks renews it with `for_s`, so
+one that dies leaves no detector busy.
+
 ### Lanes for a route server (`route_graph`)
 
 Nav2's route server walks fixed lanes, which people draw by hand. canopy lays them on its floor plan
@@ -310,6 +325,7 @@ multi-threaded`, or the queries wait for fusion.
 | Pub | `~/describe_requests` | `canopy_msgs/DescribeRequest`, with `describe:=true` |
 | Pub | `~/object_events` | `canopy_msgs/ObjectEvent`, reliable, keep last 200: each change to an object as it is fused (appeared, moved with where from, missing, seen again, removed, merged, rode along) |
 | Pub | `~/timing` | `diagnostic_msgs/DiagnosticArray` every `timing_period_s` (10 s): count, mean, p50, p90, p99 and maximum of the depth, mask, cloud, observations, state and plan work since the last, and each robot's pace with the keyframes given out |
+| Pub | `~/tracked` | `geometry_msgs/PoseStamped`, reliable: where the thing asked for on `~/track` was in each frame that showed it, map frame, facing the way it moves. Nothing comes while it is out of sight |
 | Pub | `~/looked` | `std_msgs/Header`, reliable: since when each camera of a robot (`frame_id`, its base) has kept a still view. A robot that has turned somewhere to look may turn on once this is later than it stopped, rather than after a time long enough for any view |
 | Pub | `~/<camera>/still_request` | `canopy_msgs/DetectRequest`, reliable: that camera's keyframes, one per view from a still base and camera (`keyframe.*`, `pace.*`), while a detector with `still_frames` reads them, with the words to look for besides its list; each is kept with its depth and poses until its masks come back, so a slow detector's masks still land |
 | Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: the same keyframes as plain images, to show a detector's masks on |
@@ -318,6 +334,7 @@ multi-threaded`, or the queries wait for fusion.
 | Srv | `~/object_history` | `canopy_msgs/ObjectHistory`: what happened to the objects a query names, oldest first: when each appeared, moved, went missing (looked at and not found), was seen again, removed, merged, rode along on a moved table, was picked, placed or told of, and the object it may have become after a move |
 | Srv | `~/look_now` | `canopy_msgs/LookNow`: looks at what the cameras show now and answers once it is in the world, with what changed and the objects it saw |
 | Srv | `~/set_pace` | `canopy_msgs/SetPace`: holds how often canopy looks, for a while |
+| Srv | `~/track` | `canopy_msgs/Track`: keeps one thing in sight for a while, moving or not, and says where it is on `~/tracked`; [above](#keeping-a-moving-thing-in-sight-track) |
 | Srv | `~/report_handling` | `canopy_msgs/ReportHandling`: a robot's hand has picked, placed or lost an object, which keeps its id through it |
 | Srv | `~/change_report`, `~/judge_change` | `canopy_msgs/ChangeReport`, `JudgeChange`: what is different since a moment and what could not be checked, with pictures, and a person's word on it |
 | Srv | `~/search_views`, `~/get_view`, `~/forget_views` | `canopy_msgs/SearchViews`, `GetView`, `ForgetViews`: the pictures kept, looked through for any words, shown, and deleted |

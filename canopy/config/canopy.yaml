@@ -579,6 +579,19 @@
       margin: 0.10
       off_middle_weight: 3.0
 
+    # A thing kept in sight on request (~/track), as for a robot that follows it.
+    track:
+      # It may show this far from where it should be by its last places, m, and farther by top_speed
+      # for each second since it was seen, m/s. Raise both for faster targets or a slower detector.
+      gate: 0.6
+      top_speed: 2.0
+      # Unseen for longer, it is taken up again wherever the likest thing shows, s.
+      lost_s: 3.0
+      # Farther depth is ignored, m: the map's own limit is for where things stand, not for which way.
+      max_depth: 8.0
+      # A detector that has not answered for this long is asked about a newer frame, s.
+      answer_s: 1.0
+
     # Lanes for Nav2's route server, written as route_graph.geojson with each save: along the middle
     # of the free floor and through every doorway that planner.robot_radius fits.
     route_graph:

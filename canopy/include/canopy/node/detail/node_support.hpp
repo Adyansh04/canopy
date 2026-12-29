@@ -12,6 +12,8 @@
 #include <cstdint>
 #include <cstring>
 #include <opencv2/imgproc.hpp>
+#include <utility>
+#include <vector>
 
 #include "canopy/node/world_model_node.hpp"
 
@@ -83,6 +85,48 @@ inline cv::Mat bgrImage(const sensor_msgs::msg::Image& image)
     return bgrArea(
         image,
         cv::Rect(0, 0, static_cast<int>(image.width), static_cast<int>(image.height)));
+}
+
+/// Two stamps nearer than this are one frame's, s: seconds as a double lose the last nanoseconds.
+inline constexpr double kSameStampS = 1e-4;
+
+/// An rgb8 or bgr8 image's pixels where they are, or none for any other encoding.
+inline ColourImage colourImage(const sensor_msgs::msg::Image& image)
+{
+    const bool coloured = (image.encoding == "rgb8" || image.encoding == "bgr8") &&
+                          image.data.size() >= static_cast<std::size_t>(image.step) * image.height;
+    return coloured ? ColourImage{ .data       = image.data.data(),
+                                   .width      = static_cast<int>(image.width),
+                                   .height     = static_cast<int>(image.height),
+                                   .step       = image.step,
+                                   .blue_first = image.encoding == "bgr8" } :
+                      ColourImage{};
+}
+
+/// The masks of a detector's answer whose pixels are all there; they stay in @p masks.
+inline std::vector<MaskInput> maskInputs(const canopy_msgs::msg::InstanceMaskArray& masks)
+{
+    std::vector<MaskInput> inputs;
+    inputs.reserve(masks.instances.size());
+    for (const auto& instance : masks.instances)
+    {
+        if (instance.data.size() !=
+            static_cast<std::size_t>(instance.roi.width) * instance.roi.height)
+        {
+            continue;
+        }
+        MaskInput input;
+        input.label     = instance.label;
+        input.score     = instance.score;
+        input.x         = static_cast<int>(instance.roi.x_offset);
+        input.y         = static_cast<int>(instance.roi.y_offset);
+        input.width     = static_cast<int>(instance.roi.width);
+        input.height    = static_cast<int>(instance.roi.height);
+        input.mask      = instance.data.data();
+        input.embedding = instance.embedding;
+        inputs.push_back(std::move(input));
+    }
+    return inputs;
 }
 
 }  // namespace canopy::detail

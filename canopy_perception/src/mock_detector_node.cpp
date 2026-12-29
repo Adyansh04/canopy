@@ -293,6 +293,10 @@ void MockDetector::answerRequest()
     }
     const auto request = std::move(requests_.front());
     requests_.pop_front();
+    if (request->only_also)
+    {
+        phrases.clear();
+    }
     const std::size_t listed = phrases.size();
     for (const std::string& word : request->also)
     {

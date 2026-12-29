@@ -349,6 +349,10 @@ void WorldModelNode::integratePending()
             const auto masks = camera.pending_masks.front();
             camera.pending_masks.pop_front();
             const auto started = std::chrono::steady_clock::now();
+            if (takeTracked(camera, *masks))
+            {
+                continue;
+            }
             integrateMasks(camera, *masks);
             mask_timing_.record(std::chrono::steady_clock::now() - started);
             trace::batchFused(

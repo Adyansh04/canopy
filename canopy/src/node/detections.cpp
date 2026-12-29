@@ -21,6 +21,8 @@ namespace canopy
 {
 
 using detail::bgrArea;
+using detail::colourImage;
+using detail::maskInputs;
 using detail::seconds;
 using detail::stampOf;
 
@@ -29,19 +31,6 @@ namespace
 
 /// A detection with this share of its mask under the robot's own is a part of the robot.
 constexpr double kOwnPart = 0.8;
-
-/// An rgb8 or bgr8 image's pixels where they are, or none for any other encoding.
-ColourImage colourImage(const sensor_msgs::msg::Image& image)
-{
-    const bool coloured = (image.encoding == "rgb8" || image.encoding == "bgr8") &&
-                          image.data.size() >= static_cast<std::size_t>(image.step) * image.height;
-    return coloured ? ColourImage{ .data       = image.data.data(),
-                                   .width      = static_cast<int>(image.width),
-                                   .height     = static_cast<int>(image.height),
-                                   .step       = image.step,
-                                   .blue_first = image.encoding == "bgr8" } :
-                      ColourImage{};
-}
 
 /// The direction of @p to from @p from, rad.
 double bearingTo(const Eigen::Vector2d& from, const Eigen::Vector2d& to)
@@ -62,6 +51,11 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
         const auto color = camera.pending_color.front();
         camera.pending_color.pop_front();
         const double stamp = seconds(color->header.stamp);
+        if (trackWants(camera, stamp))
+        {
+            askTracked(camera, color);
+            continue;  // One answer a stamp: the next frame serves the map.
+        }
         if (!wasStill(camera.robot, stamp))
         {
             continue;
@@ -179,7 +173,7 @@ void WorldModelNode::integrateMasks(
     BodyPoints                              body;
     // A keyframe's masks use the depth and poses kept with it, however late they come back.
     const auto keyframe = std::ranges::find_if(camera.keyframes, [stamp](const Keyframe& kept) {
-        return std::abs(kept.stamp_s - stamp) < 1e-4;
+        return std::abs(kept.stamp_s - stamp) < detail::kSameStampS;
     });
     const bool streamed = keyframe == camera.keyframes.end();
     if (!streamed)
@@ -232,42 +226,16 @@ void WorldModelNode::integrateMasks(
     {
         objects_.setHandInFrame(frame_name, at);
     }
-    std::vector<Eigen::Vector3f> own;
+    const auto own          = ownPlaces(camera.robot, body);
     const auto own_margin_m = static_cast<float>(robots_[camera.robot].self_margin_m);
-    for (const std::string& name : robots_[camera.robot].self_frames)
-    {
-        if (const auto at = body.find(name); at != body.end())
-        {
-            own.emplace_back(at->second.cast<float>());
-        }
-    }
 
-    std::vector<MaskInput> inputs;
-    inputs.reserve(masks.instances.size());
-    for (const auto& instance : masks.instances)
-    {
-        if (instance.data.size() !=
-            static_cast<std::size_t>(instance.roi.width) * instance.roi.height)
-        {
-            continue;
-        }
-        MaskInput input;
-        input.label     = instance.label;
-        input.score     = instance.score;
-        input.x         = static_cast<int>(instance.roi.x_offset);
-        input.y         = static_cast<int>(instance.roi.y_offset);
-        input.width     = static_cast<int>(instance.roi.width);
-        input.height    = static_cast<int>(instance.roi.height);
-        input.mask      = instance.data.data();
-        input.embedding = instance.embedding;
-        inputs.push_back(std::move(input));
-    }
-    const Intrinsics& k = *camera.intrinsics;
-    const FrameInput  frame{ .stamp           = stamp,
-                             .depth           = *view,
-                             .intrinsics      = k,
-                             .map_from_camera = *pose,
-                             .base_from_map = base ? std::optional(base->inverse()) : std::nullopt };
+    const std::vector<MaskInput> inputs = maskInputs(masks);
+    const Intrinsics&            k      = *camera.intrinsics;
+    const FrameInput             frame{ .stamp           = stamp,
+                                        .depth           = *view,
+                                        .intrinsics      = k,
+                                        .map_from_camera = *pose,
+                                        .base_from_map = base ? std::optional(base->inverse()) : std::nullopt };
     // One batch per frame: each mask lifted through the frame's depth, and the frame itself,
     // which shows what is gone.
     batch_.clear();

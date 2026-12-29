@@ -57,6 +57,7 @@ add_library(canopy_core
   src/objects/object_search.cpp
   src/objects/object_telling.cpp
   src/objects/ray_clearing.cpp
+  src/objects/target_tracker.cpp
   src/observations/box_sampling.cpp
   src/observations/camera_lift.cpp
   src/observations/colour_signature.cpp
@@ -130,6 +131,7 @@ add_library(canopy_node
   src/node/sources/scan_view.cpp
   src/node/sources/source_adapter.cpp
   src/node/structure.cpp
+  src/node/tracking.cpp
   src/node/viewpoints.cpp
   src/node/changes.cpp
   src/node/views.cpp
@@ -276,6 +278,8 @@ if(BUILD_TESTING)
 
   ament_add_gmock(test_existence_belief test/test_existence_belief.cpp)
   target_link_libraries(test_existence_belief canopy_core)
+  ament_add_gmock(test_target_tracker test/test_target_tracker.cpp)
+  target_link_libraries(test_target_tracker canopy_core)
   ament_add_gmock(test_expected_place test/test_expected_place.cpp)
   target_link_libraries(test_expected_place canopy_core)
   ament_add_gmock(test_frame_alignment test/test_frame_alignment.cpp)
@@ -404,6 +408,7 @@ if(BUILD_TESTING)
   add_launch_test(test/test_handling.launch.py TARGET test_handling TIMEOUT 180)
   add_launch_test(test/test_saved_views.launch.py TARGET test_saved_views TIMEOUT 180)
   add_launch_test(test/test_changes.launch.py TARGET test_changes TIMEOUT 180)
+  add_launch_test(test/test_track.launch.py TARGET test_track TIMEOUT 180)
 
   canopy_add_lint_tests()
 endif()

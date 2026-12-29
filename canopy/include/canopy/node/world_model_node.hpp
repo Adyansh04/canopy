@@ -40,11 +40,13 @@
 #include <canopy_msgs/srv/segment.hpp>
 #include <canopy_msgs/srv/set_pace.hpp>
 #include <canopy_msgs/srv/tell_place.hpp>
+#include <canopy_msgs/srv/track.hpp>
 #include <chrono>
 #include <cstdint>
 #include <deque>
 #include <diagnostic_msgs/msg/diagnostic_array.hpp>
 #include <functional>
+#include <geometry_msgs/msg/pose_stamped.hpp>
 #include <limits>
 #include <list>
 #include <map>
@@ -86,6 +88,7 @@
 #include "canopy/node/sources/source_adapter.hpp"
 #include "canopy/objects/object_map.hpp"
 #include "canopy/objects/object_search.hpp"
+#include "canopy/objects/target_tracker.hpp"
 #include "canopy/planning/approach_pose.hpp"
 #include "canopy/planning/route_graph.hpp"
 #include "canopy/planning/second_look.hpp"
@@ -248,7 +251,9 @@ private:
         std::deque<sensor_msgs::msg::Image::ConstSharedPtr> pending_color;
         // Keyframes given to the detector whose masks have not come back, oldest first.
         std::deque<Keyframe> keyframes;
-        KeyframeChooser      given;  // Which of its frames become keyframes.
+        // The frame its detector looks for the tracked thing in, until it answers.
+        std::optional<Keyframe> tracked;
+        KeyframeChooser         given;  // Which of its frames become keyframes.
         // Which answers of a detector that reads the camera itself are used at the routine pace.
         KeyframeChooser streamed;
         KeyframeChooser saved;  // Which of its frames are kept as pictures.
@@ -275,6 +280,16 @@ private:
         // What it left in doubt then: something seen once, and objects it did not find.
         bool             glimpsed = false;
         std::vector<int> missed;
+    };
+
+    /// The one thing the cameras keep in sight for a task.
+    struct Tracking
+    {
+        std::string   target;  // As it was asked for: words, or an object's id.
+        std::string   label;   // What the detectors are asked for.
+        std::size_t   robot   = 0;
+        double        until_s = 0.0;
+        TargetTracker tracker;
     };
 
     /// A look a task asked for, until it is answered.
@@ -362,6 +377,21 @@ private:
     /// Where robot @p robot's own frames, and the hands that hold something, are at @p stamp.
     [[nodiscard]] BodyPoints
     bodyAt(std::size_t robot, const builtin_interfaces::msg::Time& stamp) const;
+    /// Which of @p body are robot @p robot's own frames: a detection around one is the robot.
+    [[nodiscard]] std::vector<Eigen::Vector3f>
+    ownPlaces(std::size_t robot, const BodyPoints& body) const;
+    /// Keeps a thing in sight for a while, or stops.
+    void onTrack(
+        const canopy_msgs::srv::Track::Request::SharedPtr&  request,
+        const canopy_msgs::srv::Track::Response::SharedPtr& response);
+    /// Whether a detector should look for the tracked thing in @p camera's frame of @p stamp: it
+    /// has answered for the last one, or taken too long.
+    [[nodiscard]] bool trackWants(const CameraFeed& camera, double stamp);
+    /// Asks @p camera's detector for the tracked thing alone in @p color.
+    void askTracked(CameraFeed& camera, const sensor_msgs::msg::Image::ConstSharedPtr& color);
+    /// Takes @p masks when they answer askTracked(), and says where the tracked thing is; false
+    /// when they are the map's.
+    bool takeTracked(CameraFeed& camera, const canopy_msgs::msg::InstanceMaskArray& masks);
     /// Moves what the robots hold to where their hands are now.
     void carryHeld();
     /// Holds a robot's pace for a while, over the one canopy picks.
@@ -866,6 +896,10 @@ private:
     rclcpp::Time          last_save_{ 0, 0, RCL_ROS_TIME };
     bool                  explored_ = false;  // Loaded from disk, or an exploration of it finished.
     std::list<ActiveLook> looks_;
+    std::optional<Tracking> tracking_;
+    TargetTrackerParams     track_params_;
+    double                  track_max_depth_ = 8.0;  // Farther depth is no use for a target, m.
+    double                  track_answer_s_  = 1.0;  // An answer later than this is not waited for.
     /// Words tasks had detectors look for that found something, newest first: looked for from then
     /// on, so that those objects are recognised again.
     std::deque<std::string>      words_;
@@ -928,9 +962,10 @@ private:
         markers_pub_;
     rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::DescribeRequest>::SharedPtr describe_pub_;
     rclcpp_lifecycle::LifecyclePublisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
-                                                                                   timing_pub_;
-    rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::ObjectEvent>::SharedPtr events_pub_;
-    rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Header>::SharedPtr         looked_pub_;
+                                                                                     timing_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::ObjectEvent>::SharedPtr   events_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Header>::SharedPtr           looked_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<geometry_msgs::msg::PoseStamped>::SharedPtr tracked_pub_;
 
     rclcpp::Service<canopy_msgs::srv::NextViewpoint>::SharedPtr   next_viewpoint_srv_;
     rclcpp::Service<canopy_msgs::srv::ReportViewpoint>::SharedPtr report_viewpoint_srv_;
@@ -939,6 +974,7 @@ private:
     rclcpp::Service<canopy_msgs::srv::ObjectHistory>::SharedPtr   history_srv_;
     rclcpp::Service<canopy_msgs::srv::LookNow>::SharedPtr         look_now_srv_;
     rclcpp::Service<canopy_msgs::srv::SetPace>::SharedPtr         set_pace_srv_;
+    rclcpp::Service<canopy_msgs::srv::Track>::SharedPtr           track_srv_;
     rclcpp::Service<canopy_msgs::srv::ReportHandling>::SharedPtr  report_handling_srv_;
     rclcpp::Service<canopy_msgs::srv::TellPlace>::SharedPtr       tell_place_srv_;
     rclcpp::Service<canopy_msgs::srv::SearchViews>::SharedPtr     search_views_srv_;

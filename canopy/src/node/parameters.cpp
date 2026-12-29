@@ -344,8 +344,9 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "route_graph.margin", route_params_.margin);
     declareInto(*this, "route_graph.spacing", route_params_.spacing);
     declareInto(*this, "route_graph.reach", route_params_.reach);
-    if (!(route_params_.margin >= 0.0 && route_params_.spacing > 0.0 &&
-          route_params_.reach > route_params_.spacing))
+    // Written so that a value that is no number is refused too.
+    if (!(route_params_.margin >= 0.0) || !(route_params_.spacing > 0.0) ||
+        !(route_params_.reach > route_params_.spacing))
     {
         throw std::invalid_argument(
             "route_graph.margin must be at least 0 and route_graph.reach more than "
@@ -356,7 +357,7 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "route_graph.slow_types", slow_types);
     declareInto(*this, "route_graph.slow_percent", slow_percent);
     if (slow_types.size() != slow_percent.size() ||
-        std::ranges::any_of(slow_percent, [](double p) { return !(p > 0.0 && p <= 100.0); }))
+        std::ranges::any_of(slow_percent, [](double p) { return !(p > 0.0) || !(p <= 100.0); }))
     {
         throw std::invalid_argument(
             "route_graph.slow_types and route_graph.slow_percent must be of one length, each "
@@ -422,6 +423,22 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "pace.routine.max_rechecks", routine_rule_.max_rechecks);
     declareInto(*this, "pace.routine.source_gap_s", routine_source_gap_s_);
     declareInto(*this, "pace.routine.autosave_period_s", routine_autosave_period_s_);
+    declareInto(*this, "track.gate", track_params_.gate_m);
+    declareInto(*this, "track.top_speed", track_params_.top_speed);
+    declareInto(*this, "track.lost_s", track_params_.lost_s);
+    declareInto(*this, "track.max_depth", track_max_depth_);
+    declareInto(*this, "track.answer_s", track_answer_s_);
+    for (const double value : { track_params_.gate_m,
+                                track_params_.top_speed,
+                                track_params_.lost_s,
+                                track_max_depth_,
+                                track_answer_s_ })
+    {
+        if (!(value > 0.0))
+        {
+            throw ConfigError(std::format("track.*: each must be above 0, got {}", value));
+        }
+    }
     declareInto(*this, "look.min_frames", look_rule_.min_frames);
     declareInto(*this, "look.max_frames", look_rule_.max_frames);
     declareInto(*this, "look.timeout_s", look_timeout_s_);
