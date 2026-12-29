@@ -689,11 +689,12 @@ void ObjectMap::clearScan(const ScanView& scan)
         }
         // A scan has a ray or two for a small thing, which can pass just beside it, and comes
         // whether the robot stands or walks: as far round as a moving view, all of it must go on.
-        const int    around = static_cast<int>(std::ceil(
+        const int around = static_cast<int>(std::ceil(
             (params_.moving_pose_error_rad +
              (0.5 * params_.voxel / std::max(away, params_.min_depth))) /
             bin));
-        const double margin = missMargin(object);
+        // What a ray hits that near behind a thing may be the thing, a little off its mapped place.
+        const double margin = std::max(missMargin(object), params_.position_tolerance);
         const double bottom = object.z_min + params_.voxel;
         const auto   above =
             static_cast<int>(std::ranges::count_if(object.voxels, [&](std::uint64_t key) {

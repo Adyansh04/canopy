@@ -515,6 +515,22 @@ TEST(RayClearing, ALidarShowsAGoneTableGoneOnceAGap)
     EXPECT_DOUBLE_EQ(std::as_const(map).find(id)->existence.lastAbsent(), 4.5);
 }
 
+TEST(RayClearing, ALidarLeavesAThingThatStandsALittleBehindItsMappedPlace)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, pose, { kHere, kBackWall }, { kHere }, stamp));
+    }
+    Box behind = kHere;
+    behind.low.y() += 0.2;
+    behind.high.y() += 0.2;
+    fuseScan(map, { 1.6, -1.5, 1.23 }, { behind, kBackWall }, 3.0);
+    EXPECT_FALSE(byLabel(map, "table")->existence.missedSinceDetected());
+}
+
 TEST(RayClearing, ALidarThatSeesTheTableLeavesIt)
 {
     const Camera camera = longView();
