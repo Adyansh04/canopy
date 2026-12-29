@@ -124,7 +124,8 @@ struct ViewFilter
  * nothing it does not, but for what has changed since.
  *
  * @param views All of them, oldest first.
- * @param most  At most this many: they are then spread over the outlooks, the newest first.
+ * @param most  At most this many: of more, those that differ most in where the camera stood and
+ * which way it looked, so that they are spread over the building.
  * @return Indices into @p views.
  */
 [[nodiscard]] std::vector<std::size_t>

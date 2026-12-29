@@ -26,6 +26,9 @@ namespace
 /// Widest standoff an approach request may ask for, m.
 constexpr double kMaxStandoff = 10.0;
 
+/// How far before a room too narrow to stand in the robot may stand to look into it, m.
+constexpr double kBeforeRoomM = 2.0;
+
 }  // namespace
 
 std::vector<SearchMatch> WorldModelNode::matchObjects(
@@ -291,21 +294,32 @@ void WorldModelNode::onGetApproachPose(
     std::string target_id;
     if (const Room* room = snapshot->rooms->byText(request->target))
     {
-        // A room: its most open spot, facing along the walk to it.
-        const auto spot = reach.mostOpenSpot(snapshot->rooms->labels(), room->region.label);
-        if (!spot || spot->clearance_m < body.approach.robot_radius)
+        // A room: its most open spot, facing along the walk to it. One too narrow to stand in is
+        // looked into from before it.
+        const cv::Mat& labels = snapshot->rooms->labels();
+        const double   needed = body.approach.robot_radius;
+        const auto     inside = reach.mostOpenSpot(labels, room->region.label);
+        const bool     fits   = inside && inside->clearance_m >= needed;
+        const auto     spot   = fits ? std::optional(inside->cell) :
+                                       reach.spotBefore(labels, room->region.label, needed, kBeforeRoomM);
+        if (!spot)
         {
-            response->message = room->name + " has no reachable open spot";
+            response->message =
+                room->name + " has no reachable open spot, nor is there one before it";
             return;
         }
-        const double x                 = snapshot->geometry.centreX(spot->cell.x);
-        const double y                 = snapshot->geometry.centreY(spot->cell.y);
+        const double x = snapshot->geometry.centreX(spot->x);
+        const double y = snapshot->geometry.centreY(spot->y);
+        const auto   ahead =
+            fits ? Eigen::Vector2d(x - robot->x, y - robot->y) :
+                     Eigen::Vector2d(room->region.centroid_x - x, room->region.centroid_y - y);
         response->success              = true;
         response->target_id            = room->id;
         response->pose.header.frame_id = map_frame_;
         response->pose.header.stamp    = now();
-        response->pose.pose            = poseOf(x, y, 0.0, std::atan2(y - robot->y, x - robot->x));
-        response->message              = "the middle of " + room->name;
+        response->pose.pose            = poseOf(x, y, 0.0, std::atan2(ahead.y(), ahead.x()));
+        response->message              = fits ? "the middle of " + room->name :
+                                                "before " + room->name + ", which is too narrow to stand in";
         return;
     }
 

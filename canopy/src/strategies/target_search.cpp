@@ -68,7 +68,10 @@ public:
         {
             restart(context.target);
         }
-        began_s_                     = began_s_.value_or(context.now_s);
+        began_s_ = began_s_.value_or(context.now_s);
+        // Only this search's own looks count: before it, the detector was not asked for the target,
+        // or the target was not there yet.
+        context.coverage->forgetBefore(*began_s_);
         const WorldSnapshot& world   = *context.world;
         const auto           matches = matchesOf(context, /*also_gone=*/false);
         // The last plan was a look at one place: a match seen since, from that close, is a find,

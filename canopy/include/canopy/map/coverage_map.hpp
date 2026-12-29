@@ -308,6 +308,12 @@ public:
         return origin_s_ + surface_seen_at_[static_cast<std::size_t>(index)];
     }
 
+    /**
+     * @brief Has every target that was last seen before @p stamp_s, s, count as never seen, so that
+     * a plan made on this map looks at it again.
+     */
+    void forgetBefore(double stamp_s);
+
     /// The room label a target counts for: its cell's, or for a face the cell's it faces, since
     /// faces sit in occupied cells outside every room. Surfaces take @p index minus cellCount().
     [[nodiscard]] int roomOf(int index, const cv::Mat& labels) const;

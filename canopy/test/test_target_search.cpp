@@ -11,6 +11,7 @@
 #include <cmath>
 #include <memory>
 #include <numbers>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -108,7 +109,8 @@ struct Search
                   camera.intrinsics.height,
                   static_cast<std::size_t>(camera.intrinsics.width) },
                 camera.intrinsics,
-                pose);
+                pose,
+                now_s);
         }
         planner.report(coverage, view.id, true);
         robot = { view.x, view.y, view.headings.back() };
@@ -386,6 +388,33 @@ TEST(TargetSearch, LooksThroughTheRoomAPersonNamedFirstAndReportsASearchInVain)
     EXPECT_EQ(plan.in_vain->target, "mug");
     EXPECT_THAT(plan.in_vain->rooms, ::testing::IsSupersetOf({ bedroom, kitchen }));
     EXPECT_DOUBLE_EQ(plan.in_vain->since_s, 50.0);
+}
+
+TEST(TargetSearch, LooksThroughABuildingAnewThatWasSeenBeforeTheSearch)
+{
+    Search run({ 1.0, 0.9, 0.0 });
+    for (int step = 0; step < 80; ++step)
+    {
+        const Plan plan = run.planner.nextCoverage(run.coverage, run.rooms->labels(), run.robot);
+        if (plan.status != PlanStatus::kViewpoint)
+        {
+            break;
+        }
+        run.visit(plan.viewpoint);
+    }
+    // An hour later somebody asks for a mug: that no camera saw one then says little.
+    run.now_s = 3600.0;
+    std::set<std::string> searched;
+    StrategyPlan          planned = run.next();
+    for (int step = 0; step < 80 && planned.plan.status == PlanStatus::kViewpoint; ++step)
+    {
+        searched.insert(run.roomAt(planned.plan.viewpoint.x, planned.plan.viewpoint.y));
+        run.visit(planned.plan.viewpoint);
+        run.now_s += 5.0;
+        planned = run.next();
+    }
+    EXPECT_EQ(planned.plan.status, PlanStatus::kDone) << planned.plan.reason;
+    EXPECT_EQ(searched.size(), run.rooms->rooms().size());
 }
 
 TEST(TargetSearch, EndsWhenEveryRoomIsSearchedWithoutAFind)

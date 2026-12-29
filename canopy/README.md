@@ -179,7 +179,8 @@ The map holds what a detector was asked for. A picture holds the rest: canopy ke
 outlook from standstill, with its depth and the camera's pose, in `views/` under `world_dir`.
 
 - `~/search_views` looks through them for any words with a segmenter (`views.segmenter`, such as
-  canopy_perception's), the newest of each outlook, one at a time, so that the live detector keeps its
+  canopy_perception's), the newest of each outlook, one at a time (in a large building the
+  `views.max_searched` that differ most, about 6 s with SAM 3.1), so that the live detector keeps its
   share of the machine. A find has a place on the map, as it was then, and the id of the object the map
   has there, if any. With `keep`, one the map has not becomes a place to look at (`seen_then`): the
   detector is asked for the words from then on, and a close look confirms it as an object.
@@ -351,7 +352,7 @@ multi-threaded`, or the queries wait for fusion.
 | Pub | `~/<camera>/still_request` | `canopy_msgs/DetectRequest`, reliable: that camera's keyframes, one per view from a still base and camera (`keyframe.*`, `pace.*`), while a detector with `still_frames` reads them, with the words to look for besides its list; each is kept with its depth and poses until its masks come back, so a slow detector's masks still land |
 | Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: the same keyframes as plain images, to show a detector's masks on |
 | Srv | `~/next_viewpoint`, `~/report_viewpoint` | the exploration loop |
-| Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given, near a point or object, `on`, `in` or `under` another, seen since a time, believed above `min_existence`; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them; `searched_coverage` counts what the camera saw within `coverage.max_age_s` |
+| Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given, near a point or object, `on`, `in` or `under` another, seen since a time, believed above `min_existence`; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them; `searched_coverage` counts what the camera saw within `coverage.max_age_s`. For a room, `get_approach_pose` gives its most open spot, or one before it, facing in, when it is too narrow to stand in |
 | Srv | `~/object_history` | `canopy_msgs/ObjectHistory`: what happened to the objects a query names, oldest first: when each appeared, moved, went missing (looked at and not found), was seen again, removed, merged, rode along on a moved table, was picked, placed or told of, and the object it may have become after a move |
 | Srv | `~/look_now` | `canopy_msgs/LookNow`: looks at what the cameras show now and answers once it is in the world, with what changed and the objects it saw |
 | Srv | `~/set_pace` | `canopy_msgs/SetPace`: holds how often canopy looks, for a while |
@@ -457,12 +458,13 @@ places those, or ones since gone, are expected at. The likeliest for the walk th
 look counting as `look_cost_m` of walking. Then it takes a second look at each glimpse of one from
 where it was seen, searches the rooms the target is likeliest in, by what a person said and by
 `room_types.yaml` (the nearest of equals first), each with a look around on entering, and follows
-frontiers to rooms not mapped yet. A room where the target is less likely than `unlikely_share` of its
-likeliest room type waits until the frontiers are done. A place with no reachable spot near it yet is
-looked at once the map around it is known. It answers done with the find's `target_id` once a look
-within `verify_max_range_m` sees one and leaves it believed above `found_belief`; when nothing is left
-to search, with a believed match no close look saw again (the answer says so); otherwise with no
-`target_id`.
+frontiers to rooms not mapped yet. Only what the cameras have seen since the search began counts as
+searched: in an explored building too, the robot goes and looks. A room where the target is less
+likely than `unlikely_share` of its likeliest room type waits until the frontiers are done. A place
+with no reachable spot near it yet is looked at once the map around it is known. It answers done
+with the find's `target_id` once a look within `verify_max_range_m` sees one and leaves it believed
+above `found_belief`; when nothing is left to search, with a believed match no close look saw again
+(the answer says so); otherwise with no `target_id`.
 
 `reverify` patrols a long session. Each look goes to the stand and heading that show the most worth
 looking at for the seconds of walking and looking: how likely a change is there, times what it matters

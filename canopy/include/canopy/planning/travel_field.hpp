@@ -96,6 +96,17 @@ public:
      */
     [[nodiscard]] std::optional<OpenSpot> mostOpenSpot(const cv::Mat& labels, int label) const;
 
+    /**
+     * @brief Where to look into a room from that nobody can stand in: the reachable cell with
+     *        @p min_clearance_m nearest to it over the floor of the rooms, so on its open side.
+     * @param labels   Room labels, CV_32S, on the field's grid.
+     * @param label    The room's label.
+     * @param within_m Farthest from the room, m.
+     * @return The cell; none when no such cell is that near.
+     */
+    [[nodiscard]] std::optional<CellIndex>
+    spotBefore(const cv::Mat& labels, int label, double min_clearance_m, double within_m) const;
+
 private:
     GridGeometry       geometry_;
     cv::Mat            clearance_;    // CV_32F, m

@@ -414,6 +414,17 @@ bool CoverageMap::restoreLayers(
     return true;
 }
 
+void CoverageMap::forgetBefore(double stamp_s)
+{
+    ++version_;
+    const double since = stamp_s - origin_s_;
+    for (std::size_t index = 0; index < quality_.size(); ++index)
+    {
+        quality_[index]         = seen_at_[index] < since ? 0 : quality_[index];
+        surface_quality_[index] = surface_seen_at_[index] < since ? 0 : surface_quality_[index];
+    }
+}
+
 bool CoverageMap::restoreSeen(
     double origin_s, const std::vector<float>& seen_at, const std::vector<float>& surface_seen_at)
 {

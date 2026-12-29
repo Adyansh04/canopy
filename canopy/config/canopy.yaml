@@ -83,8 +83,9 @@
       # the live detector keeps its share of the machine; each has timeout_s to answer, s.
       segmenter: "/segmenter/segment"
       timeout_s: 20.0
-      # Views looked through per search, unless it says otherwise: the newest of each outlook.
-      max_searched: 80
+      # Views looked through per search, unless it says otherwise: the newest of each outlook, and of
+      # more outlooks than this those that differ most. SAM 3.1 takes about 50 ms a view.
+      max_searched: 120
     # How often canopy looks. A robot that explores is watched closely: every new view, and the same
     # one again after keyframe.period_s. One at work in a building canopy knows is not: little
     # changes there, and the detector shares the GPU with what the robot works with.

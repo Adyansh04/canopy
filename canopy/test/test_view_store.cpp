@@ -23,6 +23,7 @@ namespace
 
 using ::testing::ElementsAre;
 using ::testing::IsEmpty;
+using ::testing::SizeIs;
 
 constexpr std::uint64_t kRoomy = 1ULL << 30U;
 
@@ -197,6 +198,26 @@ TEST_F(SavedViews, OfOneOutlookOnlyTheNewestIsSearched)
     EXPECT_THAT(viewsToSearch(views, early, 10), ElementsAre(2U, 1U));
     const ViewFilter elsewhere{ .room = "R9" };
     EXPECT_THAT(viewsToSearch(views, elsewhere, 10), IsEmpty());
+}
+
+TEST_F(SavedViews, TheFewViewsSearchedAreSpreadOverTheBuilding)
+{
+    // A walk of 39 m with a picture at every metre: the last five would all be from its end.
+    std::vector<SavedView> views;
+    views.reserve(40);
+    for (int metre = 0; metre < 40; ++metre)
+    {
+        views.push_back(view(metre, metre));
+    }
+    const std::vector<std::size_t> searched = viewsToSearch(views, {}, 5);
+    ASSERT_THAT(searched, SizeIs(5));
+    EXPECT_EQ(searched.front(), 39U);
+    EXPECT_EQ(searched.back(), 0U);
+    for (std::size_t i = 1; i < searched.size(); ++i)
+    {
+        EXPECT_LE(searched[i - 1] - searched[i], 11U);
+        EXPECT_GE(searched[i - 1] - searched[i], 8U);
+    }
 }
 
 TEST_F(SavedViews, TheBestViewShowsAThingWholeAndNear)

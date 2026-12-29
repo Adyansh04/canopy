@@ -73,6 +73,35 @@ TEST(TravelField, FindsARoomsMostOpenSpotOnlyWhereItCanWalk)
     EXPECT_FALSE(field.mostOpenSpot(labels, 3).has_value());  // No such room.
 }
 
+TEST(TravelField, ARoomTooNarrowToStandInIsLookedIntoFromItsOpenSide)
+{
+    // A 4 x 4 m room labelled 1. Off its right side opens an alcove 0.6 m wide, labelled 2; behind
+    // the alcove's far wall lies a room labelled 3, nearer to its end than the first room is.
+    cv::Mat            cells(cellsOf(4.0), cellsOf(8.0), CV_8UC1, cv::Scalar(kOccupied));
+    const GridGeometry geometry{ kResolution, 0.0, 0.0, cells.cols, cells.rows };
+    cv::Mat            labels(cells.size(), CV_32S, cv::Scalar(0));
+    const auto         room = [&](double x, double y, double wide, double deep, int label) {
+        const cv::Rect floor(cellsOf(x), cellsOf(y), cellsOf(wide), cellsOf(deep));
+        cells(floor).setTo(kFree);
+        labels(floor).setTo(label);
+    };
+    room(0.2, 0.2, 3.6, 3.6, 1);
+    room(3.8, 1.7, 1.2, 0.6, 2);
+    room(5.1, 0.2, 2.7, 3.6, 3);
+    TravelField field;
+    field.compute(cells, geometry, 0.3, 1.0, 1.0);
+
+    ASSERT_LT(field.mostOpenSpot(labels, 2).value_or(OpenSpot{}).clearance_m, 0.45);
+    const auto spot = field.spotBefore(labels, 2, 0.45, 2.0);
+    ASSERT_TRUE(spot.has_value());
+    EXPECT_EQ(labels.at<int>(spot->y, spot->x), 1);
+    // As near as a robot 0.45 m wide to a side fits, its front in the opening.
+    EXPECT_NEAR(geometry.centreX(spot->x), 3.8 - std::sqrt((0.45 * 0.45) - (0.3 * 0.3)), 0.06);
+    EXPECT_NEAR(geometry.centreY(spot->y), 2.0, 0.35);
+    EXPECT_FALSE(field.spotBefore(labels, 2, 0.45, 0.2).has_value());  // None that near.
+    EXPECT_FALSE(field.spotBefore(labels, 4, 0.45, 2.0).has_value());  // No such room.
+}
+
 TEST(TravelField, KeepsOutOfADoorwayNav2WouldNotPlanThrough)
 {
     // The left room's door, 1.2 m, narrowed to 0.9 m: twice the robot radius.

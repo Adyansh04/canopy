@@ -10,6 +10,8 @@
 #include <cmath>
 #include <format>
 #include <fstream>
+#include <functional>
+#include <limits>
 #include <opencv2/imgcodecs.hpp>
 #include <set>
 #include <sstream>
@@ -336,20 +338,43 @@ bool ViewFilter::passes(const SavedView& view) const
 std::vector<std::size_t>
 viewsToSearch(std::span<const SavedView> views, const ViewFilter& filter, std::size_t most)
 {
-    std::vector<std::size_t> chosen;
-    for (std::size_t back = views.size(); back > 0 && chosen.size() < most; --back)
+    std::vector<std::size_t> outlooks;
+    for (std::size_t back = views.size(); back > 0; --back)
     {
         const SavedView& view = views[back - 1];
-        const bool       seen = std::ranges::any_of(chosen, [&](std::size_t newer) {
+        const bool       seen = std::ranges::any_of(outlooks, [&](std::size_t newer) {
             const ViewChange change =
                 viewChange(views[newer].map_from_camera, view.map_from_camera);
             return change.move_m <= kSamePlaceM && change.turn_rad <= kSameWayRad;
         });
         if (!seen && filter.passes(view))
         {
-            chosen.push_back(back - 1);
+            outlooks.push_back(back - 1);
         }
     }
+    if (outlooks.size() <= most)
+    {
+        return outlooks;
+    }
+    // The newest alone would all be from where the robot was last: each next one is the outlook
+    // that is farthest from all those chosen, in place and in the way it looks.
+    std::vector<double>      apart(outlooks.size(), std::numeric_limits<double>::infinity());
+    std::vector<std::size_t> chosen;
+    chosen.reserve(most);
+    for (std::size_t next = 0; chosen.size() < most;
+         next = static_cast<std::size_t>(std::ranges::max_element(apart) - apart.begin()))
+    {
+        chosen.push_back(outlooks[next]);
+        const Eigen::Isometry3d& from = views[outlooks[next]].map_from_camera;
+        for (std::size_t i = 0; i < outlooks.size(); ++i)
+        {
+            const ViewChange change = viewChange(from, views[outlooks[i]].map_from_camera);
+            apart[i]                = std::min(
+                apart[i],
+                std::hypot(change.move_m / kSamePlaceM, change.turn_rad / kSameWayRad));
+        }
+    }
+    std::ranges::sort(chosen, std::ranges::greater{});
     return chosen;
 }
 

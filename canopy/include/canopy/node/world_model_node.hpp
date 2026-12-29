@@ -1059,7 +1059,7 @@ private:
     KeyframeRule view_rule_{ .min_turn_rad = 0.26, .min_move_m = 0.5, .period_s = 300.0 };
     bool         views_enabled_      = true;
     double       views_max_mb_       = 2000.0;
-    int          views_max_searched_ = 80;
+    int          views_max_searched_ = 120;
     double       views_timeout_s_    = 20.0;
     std::string  views_segmenter_    = "/segmenter/segment";
     // The planner's and the saver's threads, from configure to cleanup, and what they hand back.

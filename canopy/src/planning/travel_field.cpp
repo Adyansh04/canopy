@@ -205,4 +205,58 @@ std::optional<OpenSpot> TravelField::mostOpenSpot(const cv::Mat& labels, int lab
     return best;
 }
 
+std::optional<CellIndex> TravelField::spotBefore(
+    const cv::Mat& labels, int label, double min_clearance_m, double within_m) const
+{
+    if (clearance_.empty() || labels.rows != geometry_.height || labels.cols != geometry_.width)
+    {
+        return std::nullopt;
+    }
+    // Outwards from the room, a cell at a time, over floor that belongs to any room.
+    std::vector<int>       steps(static_cast<std::size_t>(labels.total()), -1);
+    std::vector<CellIndex> edge;
+    for (int y = 0; y < geometry_.height; ++y)
+    {
+        const auto* row = labels.ptr<int>(y);
+        for (int x = 0; x < geometry_.width; ++x)
+        {
+            if (row[x] == label)
+            {
+                steps[static_cast<std::size_t>(geometry_.index(x, y))] = 0;
+                edge.push_back({ x, y });
+            }
+        }
+    }
+    const int most = static_cast<int>(within_m / geometry_.resolution);
+    for (std::size_t next = 0; next < edge.size(); ++next)
+    {
+        const CellIndex at   = edge[next];
+        const int       here = geometry_.index(at);
+        const int       step = steps[static_cast<std::size_t>(here)];
+        if (step > most)
+        {
+            break;
+        }
+        if (clearance_.at<float>(at.y, at.x) >= min_clearance_m && reachable(here))
+        {
+            return at;
+        }
+        for (const auto& [dx, dy] : { std::pair{ 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } })
+        {
+            const CellIndex beside{ at.x + dx, at.y + dy };
+            if (!geometry_.contains(beside) || labels.at<int>(beside.y, beside.x) <= 0)
+            {
+                continue;
+            }
+            int& taken = steps[static_cast<std::size_t>(geometry_.index(beside))];
+            if (taken < 0)
+            {
+                taken = step + 1;
+                edge.push_back(beside);
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 }  // namespace canopy
