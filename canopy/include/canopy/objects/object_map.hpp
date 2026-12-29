@@ -139,13 +139,12 @@ struct ObjectMapParams
     /// leg or an arm maps nothing there. Empty (the default) keeps every point.
     Eigen::AlignedBox3d self_box;
 
-    /// Labels whose tops hold other objects, in the words detectors use: canopy_perception's
-    /// vocabulary says countertop and tv stand, ground-truth labels counter and table.
-    std::vector<std::string> support_labels{ "table",     "dining table", "coffee table",
-                                             "desk",      "counter",      "countertop",
-                                             "shelf",     "bookshelf",    "nightstand",
-                                             "cabinet",   "dresser",      "tv stand",
-                                             "workbench", "side table" };
+    /// Labels whose tops hold other objects, alone or as a label's last words: "desk" stands for
+    /// an "office desk" too. The node adds each one's other words from the room table's synonyms.
+    std::vector<std::string> support_labels{ "table",    "desk",      "counter",    "countertop",
+                                             "shelf",    "bookshelf", "nightstand", "cabinet",
+                                             "dresser",  "sideboard", "vanity",     "workbench",
+                                             "tv stand", "tv unit" };
 };
 
 /// An object's pixels in a camera frame: a region of interest and its mask.
@@ -658,7 +657,8 @@ public:
     /// (top face only).
     [[nodiscard]] std::vector<Surface> surfaces() const;
 
-    [[nodiscard]] bool isSupport(const std::string& label) const;
+    /// Whether things stand on what @p label names: one of the support labels, or ending in one.
+    [[nodiscard]] bool isSupport(std::string_view label) const;
 
     [[nodiscard]] const ObjectMapParams& params() const { return params_; }
 
@@ -819,12 +819,13 @@ private:
         return std::max(params_.merge_gap, params_.position_tolerance);
     }
 
-    ObjectMapParams               params_;
-    std::vector<MappedObject>     objects_;
-    std::vector<HeldObject>       held_;
-    std::vector<ToldThing>        told_;
-    std::set<std::pair<int, int>> told_apart_;
-    std::vector<std::string>      dropped_;
+    ObjectMapParams                    params_;
+    std::set<std::string, std::less<>> supports_;  ///< params_.support_labels, to look words up.
+    std::vector<MappedObject>          objects_;
+    std::vector<HeldObject>            held_;
+    std::vector<ToldThing>             told_;
+    std::set<std::pair<int, int>>      told_apart_;
+    std::vector<std::string>           dropped_;
     /// A few frames settle whether two objects are one, however many said the other.
     static constexpr int kMostFrames = 3;
     /// By the two ids, the lower first: above 0 while frames show two objects there, not one.

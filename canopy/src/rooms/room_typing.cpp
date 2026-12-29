@@ -81,6 +81,25 @@ std::string RoomTypeTable::canonical(const std::string& word) const
     return found == synonyms.end() ? key : found->second;
 }
 
+std::vector<std::string> RoomTypeTable::withSynonyms(const std::vector<std::string>& words) const
+{
+    std::set<std::string> all(words.begin(), words.end());
+    std::set<std::string> meant;
+    for (const std::string& word : words)
+    {
+        meant.insert(canonical(word));
+    }
+    all.insert(meant.begin(), meant.end());
+    for (const auto& [other, word] : synonyms)
+    {
+        if (meant.contains(word))
+        {
+            all.insert(other);
+        }
+    }
+    return { all.begin(), all.end() };
+}
+
 RoomTyping classifyRoom(
     const RoomTypeTable& table, const std::vector<std::string>& labels, double length, double width)
 {

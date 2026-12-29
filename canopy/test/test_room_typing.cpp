@@ -5,7 +5,9 @@
 
 #include <gmock/gmock.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "canopy/rooms/room_typing.hpp"
@@ -45,6 +47,17 @@ TEST(RoomTyping, ReadsOtherWordsAsTheTablesOwn)
     // 4.4 times longer than wide the long-strip rule does not decide it; the object count does.
     EXPECT_EQ(classifyRoom(types, { "bookshelf", "shelf", "bookcase" }, 8.0, 1.8).type, "hallway");
     EXPECT_NE(classifyRoom(types, { "bookshelf", "chair", "desk" }, 8.0, 1.8).type, "hallway");
+}
+
+TEST(RoomTyping, BringsEveryOtherWordForTheSameThings)
+{
+    const std::vector<std::string> words = table().withSynonyms({ "counter", "shelf", "desk" });
+    // What SAM 3.1 is asked for, and what ground truth and people say.
+    for (const char* word : { "kitchen counter", "countertop", "shelving unit", "bookcase", "desk" })
+    {
+        EXPECT_NE(std::ranges::find(words, word), words.end()) << word;
+    }
+    EXPECT_EQ(std::ranges::find(words, "crate"), words.end());
 }
 
 TEST(RoomTyping, ALongEmptyStripIsAHallway)

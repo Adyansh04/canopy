@@ -309,7 +309,26 @@ void WorldModelNode::declareParameters()
     declareInto(*this, "floor_plan.max_furniture_depth", max_furniture_depth_);
     declareInto(*this, "floor_plan.min_wall_run", min_wall_run_);
     declareInto(*this, "floor_plan.max_wall_crack", max_wall_crack_);
-    objects_ = ObjectMap(objectMapParams(*this));
+    const std::string types = declare_parameter<std::string>("room_types_file", "");
+    if (!types.empty())
+    {
+        try
+        {
+            room_types_ = RoomTypeTable::fromYaml(types);
+        }
+        catch (const std::exception& error)
+        {
+            RCLCPP_ERROR(
+                get_logger(),
+                "room types from '%s' failed: %s",
+                types.c_str(),
+                error.what());
+        }
+    }
+
+    ObjectMapParams objects = objectMapParams(*this);
+    objects.support_labels  = room_types_.withSynonyms(objects.support_labels);
+    objects_                = ObjectMap(objects);
     // A moved object is looked for in its own room; read on the fusing thread only.
     objects_.setRoomLookup([this](const Eigen::Vector2d& at) {
         const Room* room = rooms_.byLabel(rooms_.labelAt(at.x(), at.y()));
@@ -380,23 +399,6 @@ void WorldModelNode::declareParameters()
         route_speeds_[slow_types[n]] = slow_percent[n];
     }
     declareInto(*this, "route_graph.server", route_server_);
-
-    const std::string types = declare_parameter<std::string>("room_types_file", "");
-    if (!types.empty())
-    {
-        try
-        {
-            room_types_ = RoomTypeTable::fromYaml(types);
-        }
-        catch (const std::exception& error)
-        {
-            RCLCPP_ERROR(
-                get_logger(),
-                "room types from '%s' failed: %s",
-                types.c_str(),
-                error.what());
-        }
-    }
 
     declareInto(*this, "still_view_rad", still_view_rad_);
     declareInto(*this, "keyframe.min_turn_rad", keyframe_rule_.min_turn_rad);

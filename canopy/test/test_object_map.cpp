@@ -132,6 +132,19 @@ TEST(ObjectMap, TakesADetectorsCountertopForASupport)
     EXPECT_FALSE(map.surfaces().empty());
 }
 
+TEST(ObjectMap, TakesAThingForWhatItsLastWordsSay)
+{
+    const ObjectMap map;
+    for (const char* label : { "desk", "office desk", "kitchen counter", "bathroom vanity" })
+    {
+        EXPECT_TRUE(map.isSupport(label)) << label;
+    }
+    for (const char* label : { "desk chair", "table lamp", "worktable", "table ", "" })
+    {
+        EXPECT_FALSE(map.isSupport(label)) << label;
+    }
+}
+
 TEST(ObjectMap, OffersALookAtAGlimpseBesideARemovedObject)
 {
     // A chair seen twice and then carried off; another set down beside it and seen once.

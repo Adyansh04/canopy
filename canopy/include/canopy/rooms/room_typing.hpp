@@ -66,6 +66,9 @@ struct RoomTypeTable
 
     /// @p word lower-cased and in the table's words: "Fridge" is "refrigerator".
     [[nodiscard]] std::string canonical(const std::string& word) const;
+
+    /// @p words and every other word for the same things: "shelf" brings "shelving unit".
+    [[nodiscard]] std::vector<std::string> withSynonyms(const std::vector<std::string>& words) const;
 };
 
 /// A room's type and how sure the typing is.

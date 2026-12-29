@@ -63,6 +63,7 @@ float MappedObject::confidence() const
 
 ObjectMap::ObjectMap(ObjectMapParams params)
   : params_(std::move(params))
+  , supports_(params_.support_labels.begin(), params_.support_labels.end())
 {}
 
 std::uint64_t ObjectMap::keyOf(const Eigen::Vector3d& point) const
@@ -323,10 +324,19 @@ void ObjectMap::relateSupports()
     }
 }
 
-bool ObjectMap::isSupport(const std::string& label) const
+bool ObjectMap::isSupport(std::string_view label) const
 {
-    return std::find(params_.support_labels.begin(), params_.support_labels.end(), label) !=
-           params_.support_labels.end();
+    // An "office desk" is a desk and a "desk chair" a chair: the last words say what a thing is.
+    while (!supports_.contains(label))
+    {
+        const std::size_t space = label.find(' ');
+        if (space == std::string_view::npos)
+        {
+            return false;
+        }
+        label.remove_prefix(space + 1);
+    }
+    return true;
 }
 
 std::vector<Surface> ObjectMap::surfaces() const
