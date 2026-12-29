@@ -46,7 +46,8 @@ std::shared_ptr<const WorldSnapshot> SnapshotBuilder::build(const WorldLayers& l
                         .coverage = layers.coverage->version(),
                         .rooms    = layers.rooms->version(),
                         .objects  = layers.objects->version(),
-                        .fitted   = layers.fitted->get() };
+                        .fitted   = layers.fitted->get(),
+                        .passers  = layers.passers->get() };
     if (last_ && now == versions_)
     {
         return last_;
@@ -57,6 +58,7 @@ std::shared_ptr<const WorldSnapshot> SnapshotBuilder::build(const WorldLayers& l
     next->cells            = *layers.cells;
     next->plan             = *layers.plan;
     next->fitted           = *layers.fitted;
+    next->passers          = *layers.passers;
     next->min_observations = layers.objects->params().min_observations;
     next->coverage         = last_ && now.coverage == versions_.coverage ?
                                  last_->coverage :

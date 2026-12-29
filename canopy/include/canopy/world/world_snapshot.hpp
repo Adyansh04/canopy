@@ -22,6 +22,7 @@
 #include "canopy/map/coverage_map.hpp"
 #include "canopy/map/grid.hpp"
 #include "canopy/objects/object_map.hpp"
+#include "canopy/objects/passers.hpp"
 #include "canopy/rooms/room_model.hpp"
 
 namespace canopy
@@ -59,6 +60,8 @@ struct WorldSnapshot
     std::shared_ptr<const std::deque<ObjectEvent>> events;
     /// Where people said things are that no object on the map is.
     std::shared_ptr<const std::vector<ToldThing>> told;
+    /// Who passed lately, and stands on no map.
+    std::shared_ptr<const std::vector<Passer>> passers;
     /// Sightings that confirm an object.
     int min_observations = 1;
 
@@ -95,6 +98,8 @@ struct WorldLayers
     const RoomModel*                          rooms    = nullptr;
     const std::shared_ptr<const FittedBoxes>* fitted   = nullptr;
     const ObjectMap*                          objects  = nullptr;
+    /// Replaced, never written into, when somebody moves.
+    const std::shared_ptr<const std::vector<Passer>>* passers = nullptr;
 };
 
 /**
@@ -133,6 +138,7 @@ private:
         std::uint64_t      rooms    = 0;
         std::uint64_t      objects  = 0;
         const FittedBoxes* fitted   = nullptr;
+        const void*        passers  = nullptr;
 
         friend bool operator==(const Versions&, const Versions&) = default;
     };

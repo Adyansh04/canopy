@@ -27,12 +27,14 @@ MappedObject object(int id, const std::string& label)
 /// The fusing thread's layers, small enough to rebuild in every test.
 struct Layers
 {
-    GridGeometry                       geometry{ 0.1, 0.0, 0.0, 20, 10 };
-    cv::Mat                            cells{ 10, 20, CV_8U, cv::Scalar(kFree) };
-    CoverageMap                        coverage;
-    RoomModel                          rooms;
-    std::shared_ptr<const FittedBoxes> fitted = std::make_shared<const FittedBoxes>();
-    ObjectMap                          objects;
+    GridGeometry                               geometry{ 0.1, 0.0, 0.0, 20, 10 };
+    cv::Mat                                    cells{ 10, 20, CV_8U, cv::Scalar(kFree) };
+    CoverageMap                                coverage;
+    RoomModel                                  rooms;
+    std::shared_ptr<const FittedBoxes>         fitted = std::make_shared<const FittedBoxes>();
+    ObjectMap                                  objects;
+    std::shared_ptr<const std::vector<Passer>> passers =
+        std::make_shared<const std::vector<Passer>>();
 
     Layers()
     {
@@ -48,9 +50,25 @@ struct Layers
                  .coverage = &coverage,
                  .rooms    = &rooms,
                  .fitted   = &fitted,
-                 .objects  = &objects };
+                 .objects  = &objects,
+                 .passers  = &passers };
     }
 };
+
+TEST(WorldSnapshot, SharesAllElseWhenSomebodyPasses)
+{
+    Layers          layers;
+    SnapshotBuilder builder;
+    const auto      first = builder.build(layers.view());
+    EXPECT_TRUE(first->passers->empty());
+    layers.passers    = std::make_shared<const std::vector<Passer>>(std::vector<Passer>{
+        { .id = 1, .label = "person", .robot = 0, .tracker = TargetTracker({}) } });
+    const auto second = builder.build(layers.view());
+    EXPECT_NE(second, first);
+    EXPECT_EQ(second->passers->size(), 1U);
+    EXPECT_EQ(second->rooms, first->rooms);
+    EXPECT_EQ(second->objects.front(), first->objects.front());
+}
 
 TEST(WorldSnapshot, IsTheSameSnapshotWhileNothingChanges)
 {

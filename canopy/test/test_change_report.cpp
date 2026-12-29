@@ -86,14 +86,16 @@ protected:
         static const cv::Mat      none;
         static const CoverageMap  coverage;
         static const RoomModel    rooms;
-        static const auto         fitted = std::make_shared<const FittedBoxes>();
-        world_                           = builder_.build({ .geometry = &geometry,
-                                                            .cells    = &none,
-                                                            .plan     = &none,
-                                                            .coverage = &coverage,
-                                                            .rooms    = &rooms,
-                                                            .fitted   = &fitted,
-                                                            .objects  = &map_ });
+        static const auto         fitted  = std::make_shared<const FittedBoxes>();
+        static const auto         passers = std::make_shared<const std::vector<Passer>>();
+        world_                            = builder_.build({ .geometry = &geometry,
+                                                             .cells    = &none,
+                                                             .plan     = &none,
+                                                             .coverage = &coverage,
+                                                             .rooms    = &rooms,
+                                                             .fitted   = &fitted,
+                                                             .objects  = &map_,
+                                                             .passers  = &passers });
         return changesSince(*world_, 5.0, now, map_.params().relink_misses);
     }
 

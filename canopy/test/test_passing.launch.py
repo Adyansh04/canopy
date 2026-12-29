@@ -78,6 +78,9 @@ class TestPassing(unittest.TestCase):
         # The camera sees the near side of them.
         off = math.hypot(somebody.position.x - 2.05, somebody.position.y - 4.1)
         self.assertLess(off, 0.3)
+        answer = self.stage.call(self.find, FindObjects.Request(query="person"))
+        self.assertEqual((answer.found, list(answer.objects)), (False, []))
+        self.assertIn("on no map; seen: one at (2.", answer.message)
 
     def test_2_the_picture_kept_of_the_room_shows_nobody(self) -> None:
         self.assertTrue(self.stage.until(lambda: any(VIEWS.glob("*.jpg"))))
@@ -105,7 +108,8 @@ class TestPassing(unittest.TestCase):
         self.stage.take_away(IN_FRONT)
         self.assertTrue(self.stage.until(lambda: not self.passing[-1].passers, FORGET_S + 3.0))
         self.assertNotIn("person", [event.label for event in self.stage.events])
-        self.assertFalse(self.stage.call(self.find, FindObjects.Request(query="person")).found)
+        answer = self.stage.call(self.find, FindObjects.Request(query="person"))
+        self.assertIn("none seen in the last 2 s", answer.message)
         self.assertTrue(self.stage.call(self.save, Trigger.Request()).success)
         written = [path for path in Path(WORLD_DIR).rglob("*") if path.is_file()]
         self.assertGreater(len(written), 3)

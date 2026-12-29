@@ -245,7 +245,8 @@ asks the detectors for those words with every still frame, and for each one foun
 
 - it becomes no object, and an older world that holds one drops it when it is loaded;
 - its place goes out on `~/passing` with an id and a speed, and expires `passing.forget_s` after the
-  last sighting; RViz shows it as a fading column;
+  last sighting; RViz shows it as a fading column, and `find_objects` for "person" says in its message
+  where somebody was seen;
 - it is blurred past recognition, with a rim around it, in every picture canopy keeps or hands to the
   describer, and its pixels have no depth there;
 - what it hides counts as not seen, so nothing behind it goes missing.

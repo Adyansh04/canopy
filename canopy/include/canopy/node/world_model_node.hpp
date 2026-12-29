@@ -401,6 +401,9 @@ private:
     /// Forgets those not seen lately, and says so.
     void forgetPassers();
     void publishPassers();
+    /// What to say of those passing to a search for @p query that means them; none for any other.
+    [[nodiscard]] std::optional<std::string>
+    whoPasses(const WorldSnapshot& snapshot, const std::string& query) const;
     /// Which of @p body are robot @p robot's own frames: a detection around one is the robot.
     [[nodiscard]] std::vector<Eigen::Vector3f>
     ownPlaces(std::size_t robot, const BodyPoints& body) const;
@@ -927,8 +930,11 @@ private:
     double                   track_answer_s_ = 1.0;  // An answer later than this is not waited for.
     std::vector<std::string> passing_labels_;
     double                   passing_forget_s_ = 8.0;
-    std::optional<Passers>   passers_;        // Set once the parameters are read.
-    std::vector<float>       passing_depth_;  // The last frame's depth without those passing.
+    std::optional<Passers>   passers_;  // Set once the parameters are read.
+    // passers_ as last published, for the snapshots.
+    std::shared_ptr<const std::vector<Passer>> seen_passers_ =
+        std::make_shared<const std::vector<Passer>>();
+    std::vector<float> passing_depth_;  // The last frame's depth without those passing.
     /// Words tasks had detectors look for that found something, newest first: looked for from then
     /// on, so that those objects are recognised again.
     std::deque<std::string>      words_;

@@ -100,7 +100,8 @@ void WorldModelNode::publishSnapshot()
                                                                    .coverage = &coverage_,
                                                                    .rooms    = &rooms_,
                                                                    .fitted   = &fitted_,
-                                                                   .objects  = &objects_ });
+                                                                   .objects  = &objects_,
+                                                                   .passers  = &seen_passers_ });
     // Only this thread stores, so the relaxed load sees its own last store.
     if (next != snapshot_.load(std::memory_order_relaxed))
     {

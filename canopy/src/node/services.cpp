@@ -181,6 +181,10 @@ void WorldModelNode::onFindObjects(
             request->room.empty() ? "" : " in " + request->room,
             matches.size() > limit ? std::format("; the first {} listed", limit) : "");
     }
+    else if (const auto passing = whoPasses(*snapshot, request->query))
+    {
+        response->message = *passing;
+    }
     else if (!response->found)
     {
         response->message = "not in the " +

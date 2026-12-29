@@ -5,9 +5,10 @@
  */
 
 #include <algorithm>
+#include <format>
 #include <map>
-#include <numeric>
-#include <span>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -108,6 +109,7 @@ void WorldModelNode::forgetPassers()
 
 void WorldModelNode::publishPassers()
 {
+    seen_passers_ = std::make_shared<const std::vector<Passer>>(passers_->seen());
     canopy_msgs::msg::PasserArray passing;
     passing.header.stamp    = now();
     passing.header.frame_id = map_frame_;
@@ -123,6 +125,40 @@ void WorldModelNode::publishPassers()
         out.robot      = robots_[passer.robot].id;
     }
     passing_pub_->publish(passing);
+}
+
+std::optional<std::string>
+WorldModelNode::whoPasses(const WorldSnapshot& snapshot, const std::string& query) const
+{
+    const auto asked = std::ranges::find_if(passing_labels_, [&](const std::string& label) {
+        return containsWord(query, label);
+    });
+    if (asked == passing_labels_.end())
+    {
+        return std::nullopt;
+    }
+    std::string seen;
+    for (const Passer& passer : *snapshot.passers)
+    {
+        if (passer.label != *asked)
+        {
+            continue;
+        }
+        const Eigen::Vector2d& at   = *passer.tracker.at();
+        const Room*            room = snapshot.roomAt(at.x(), at.y());
+        seen += std::format(
+            "{}one at ({:.1f}, {:.1f}){} {:.0f} s ago",
+            seen.empty() ? "" : ", ",
+            at.x(),
+            at.y(),
+            room != nullptr ? " in " + room->id + " " + roomWord(room->name, room->type) : "",
+            now().seconds() - passer.tracker.seenAt());
+    }
+    return std::format(
+        "a {} passes and is on no map; {}",
+        *asked,
+        seen.empty() ? std::format("none seen in the last {:.0f} s", passing_forget_s_) :
+                       "seen: " + seen);
 }
 
 }  // namespace canopy
