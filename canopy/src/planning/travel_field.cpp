@@ -149,6 +149,46 @@ bool TravelField::standable(double x, double y, double min_clearance_m) const
            std::isfinite(travel_[static_cast<std::size_t>(geometry_.index(at))]);
 }
 
+std::vector<CellIndex> TravelField::standsOnLattice(int step_cells, double min_clearance_m) const
+{
+    const auto open = [&](const cv::Point& at) {
+        return traversable_.at<std::uint8_t>(at) != 0 &&
+               clearance_.at<float>(at) >= min_clearance_m;
+    };
+    const auto most_open = [&](const cv::Rect& block) {
+        std::optional<cv::Point> best;
+        for (int y = block.y; y < block.br().y; ++y)
+        {
+            for (int x = block.x; x < block.br().x; ++x)
+            {
+                const cv::Point at(x, y);
+                if (open(at) && (!best || clearance_.at<float>(at) > clearance_.at<float>(*best)))
+                {
+                    best = at;
+                }
+            }
+        }
+        return best;
+    };
+    std::vector<CellIndex> spots;
+    const cv::Rect         map({ 0, 0 }, clearance_.size());
+    for (int top = 0; top < map.height; top += step_cells)
+    {
+        for (int left = 0; left < map.width; left += step_cells)
+        {
+            const cv::Point middle(left + (step_cells / 2), top + (step_cells / 2));
+            const auto      spot = map.contains(middle) && open(middle) ?
+                                       std::optional(middle) :
+                                       most_open(cv::Rect(left, top, step_cells, step_cells) & map);
+            if (spot)
+            {
+                spots.push_back({ spot->x, spot->y });
+            }
+        }
+    }
+    return spots;
+}
+
 int TravelField::nearestStandable(
     const CellIndex& centre, int search_cells, int stand_back_cells, double min_clearance_m) const
 {

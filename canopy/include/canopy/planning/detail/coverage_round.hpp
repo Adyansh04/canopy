@@ -38,7 +38,7 @@ public:
     /// @param only_room A room label to plan inside, its targets alone pending; 0 for all.
     CoverageRound(
         ViewpointPlanner& planner, CoverageMap& coverage, const cv::Mat& room_labels,
-        const Pose2D& robot, const cv::Mat& floor, int only_room = 0);
+        const Pose2D& robot, int only_room = 0);
 
     /// Whether any target is still waiting to be seen.
     [[nodiscard]] bool anyPending() const { return pending_count_ > 0; }
@@ -58,7 +58,8 @@ public:
     /// Forgets the failed visits in given-up rooms, so they get one more round.
     void forgiveGivenUpRooms();
 
-    /// Writes off every pending target no standable position sees well; returns how many.
+    /// Writes off every pending target, of the one room planned for, that no standable position
+    /// sees well; returns how many.
     int writeOffUnseeable();
 
     /// The first stop of the shortest walk through the few @p options that together see the most.
@@ -128,7 +129,6 @@ private:
     std::vector<std::uint8_t> predicted_any_;
     GridGeometry              geometry_;
     cv::Mat                   room_labels_;
-    cv::Mat                   floor_;
     cv::Mat       pending_;  // CV_8U, 255 where a floor or face cell or a surface is due.
     PlannerParams params_;
     int           count_;

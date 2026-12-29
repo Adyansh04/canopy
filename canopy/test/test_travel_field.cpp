@@ -52,6 +52,27 @@ TEST(TravelField, StandsNearestTheMiddleAStepBackFromIt)
     EXPECT_FALSE(field.standable(0.1, 0.1, 0.5));
 }
 
+TEST(TravelField, StandsInAnAisleNarrowerThanItsLattice)
+{
+    // A room, and off it a dead-end aisle 1.5 m wide: with 0.7 m to either side its middle 0.1 m
+    // is left, between two columns of the lattice's middles.
+    constexpr int      kStep = 8;
+    cv::Mat            cells(cellsOf(6.0), cellsOf(6.0), CV_8UC1, cv::Scalar(kOccupied));
+    const GridGeometry geometry{ kResolution, 0.0, 0.0, cells.cols, cells.rows };
+    cells(cv::Rect(cellsOf(0.2), cellsOf(0.2), cellsOf(5.6), cellsOf(2.8))).setTo(kFree);
+    cells(cv::Rect(cellsOf(0.4), cellsOf(3.0), cellsOf(1.5), cellsOf(2.8))).setTo(kFree);
+    TravelField field;
+    field.compute(cells, geometry, 0.5, 3.0, 1.6);
+    int in_aisle = 0;
+    for (const CellIndex& spot : field.standsOnLattice(kStep, 0.7))
+    {
+        EXPECT_GE(field.clearance().at<float>(spot.y, spot.x), 0.7F);
+        const bool middle = spot.x % kStep == kStep / 2 && spot.y % kStep == kStep / 2;
+        in_aisle += static_cast<int>(!middle && spot.y > cellsOf(3.7));
+    }
+    EXPECT_GE(in_aisle, 3) << "one for every 0.4 m of it";
+}
+
 TEST(TravelField, FindsARoomsMostOpenSpotOnlyWhereItCanWalk)
 {
     // One 4 x 4 m room labelled 1 with a pillar in its middle, and a sealed room labelled 2.

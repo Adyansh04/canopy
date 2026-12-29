@@ -531,6 +531,42 @@ TEST(ViewpointPlanner, WritesOffWhatNoPoseCanSeeWhenCandidatesAreCapped)
     EXPECT_TRUE(coverage.unobservable(world.geometry.index(behind)));
 }
 
+TEST(ViewpointPlanner, WritesOffWhatNoPoseCanSeeInARoomThatIsDone)
+{
+    // Behind a wardrobe in each room, 0.15 m off its back wall.
+    World world = twoRoomsAndACorridor();
+    world.box(1.0, 6.2, 3.0, 6.75, kWallHeight);
+    world.box(7.0, 6.2, 9.0, 6.75, kWallHeight);
+    world.finish();
+    const Camera camera;
+    CoverageMap  coverage;
+    coverage.setMap(world.cells, world.geometry);
+    const Segmentation rooms = segmentRooms(world.cells, world.geometry, {});
+    const CellIndex    here  = world.geometry.toCell(2.5, 5.5);
+    const int          room  = rooms.labels.at<int>(here.y, here.x);
+    ViewpointPlanner   planner({}, camera.model);
+
+    Pose2D robot{ 2.5, 3.0, 0.0 };
+    Plan   plan;
+    for (int step = 0; step < 80; ++step)
+    {
+        plan = planner.nextCoverageInRoom(coverage, rooms.labels, robot, room);
+        if (plan.status != PlanStatus::kViewpoint)
+        {
+            break;
+        }
+        robot = look(world, camera, coverage, plan.viewpoint);
+        planner.report(coverage, plan.viewpoint.id, true);
+    }
+
+    ASSERT_EQ(plan.status, PlanStatus::kDone);
+    const auto written_off = [&](double x) {
+        return coverage.unobservable(world.geometry.index(world.geometry.toCell(x, 6.82)));
+    };
+    EXPECT_TRUE(written_off(2.0));
+    EXPECT_FALSE(written_off(8.0)) << "the other room is still to be seen";
+}
+
 TEST(CameraMount, ReadsHeightPitchHeadingAndFieldOfViewFromTheMount)
 {
     // An optical frame (z ahead, x right, y down) 1.2 m up, pitched 30 degrees down and turned

@@ -80,6 +80,19 @@ public:
     [[nodiscard]] bool standable(double x, double y, double min_clearance_m) const;
 
     /**
+     * @brief Where to stand all over the map: one spot for each block of a lattice.
+     * @details A block's spot is its middle or, where that is too close to something, its most open
+     * cell, so that an aisle the lattice's middles miss has spots as well.
+     *
+     * @param step_cells      Side of a block, at least 1.
+     * @param min_clearance_m Clearance from occupied cells each spot has, no less than what
+     *                        compute() took for walking, m.
+     * @return The free cells, in rows; reachable from the start or not.
+     */
+    [[nodiscard]] std::vector<CellIndex>
+    standsOnLattice(int step_cells, double min_clearance_m) const;
+
+    /**
      * @brief The reachable cell nearest @p centre with @p min_clearance_m: within @p search_cells
      * of it along each axis, and at least @p stand_back_cells from it.
      * @return Its cell index, or -1 when there is none.

@@ -383,41 +383,29 @@ private:
         const int            stride   = std::max(
             1,
             static_cast<int>(std::lround(planner.candidate_spacing / geometry.resolution)));
-        const int reach_cells = static_cast<int>(std::ceil(look_range_m_ / geometry.resolution));
-        // Around each thing, the stands of one lattice that may see it: those of several things are
-        // the same ones.
-        std::map<int, std::vector<std::size_t>> stands;
-        for (std::size_t n = 0; n < wanted.size(); ++n)
+        std::optional<Look> best;
+        for (const CellIndex& cell : field.standsOnLattice(stride, planner.standClearance()))
         {
-            const CellIndex middle = geometry.toCell(wanted[n].at.x(), wanted[n].at.y());
-            const auto      first  = [stride](int low) {
-                return ((std::max(low, 0) + stride - 1) / stride) * stride;
-            };
-            for (int y = first(middle.y - reach_cells);
-                 y <= std::min(middle.y + reach_cells, geometry.height - 1);
-                 y += stride)
+            const int index = geometry.index(cell);
+            if (!field.reachable(index))
             {
-                for (int x = first(middle.x - reach_cells);
-                     x <= std::min(middle.x + reach_cells, geometry.width - 1);
-                     x += stride)
+                continue;
+            }
+            const Eigen::Vector2d    spot(geometry.centreX(cell.x), geometry.centreY(cell.y));
+            std::vector<std::size_t> near;  // What may be seen from here.
+            for (std::size_t n = 0; n < wanted.size(); ++n)
+            {
+                if ((spot - wanted[n].at.head<2>()).norm() < look_range_m_ &&
+                    !lookedFrom(wanted[n].key, spot) && inSight(world, spot, wanted[n]))
                 {
-                    const Eigen::Vector2d spot(geometry.centreX(x), geometry.centreY(y));
-                    if ((spot - wanted[n].at.head<2>()).norm() < look_range_m_ &&
-                        !lookedFrom(wanted[n].key, spot) &&
-                        field.standable(spot.x(), spot.y(), planner.standClearance()) &&
-                        inSight(world, spot, wanted[n]))
-                    {
-                        stands[geometry.index(CellIndex{ x, y })].push_back(n);
-                    }
+                    near.push_back(n);
                 }
             }
-        }
-        std::optional<Look> best;
-        for (const auto& [index, near] : stands)
-        {
-            const CellIndex       cell{ index % geometry.width, index / geometry.width };
-            const Eigen::Vector2d spot(geometry.centreX(cell.x), geometry.centreY(cell.y));
-            const double          seconds = (field.travelTo(index) / planner.travel_speed) +
+            if (near.empty())
+            {
+                continue;
+            }
+            const double seconds = (field.travelTo(index) / planner.travel_speed) +
                                    planner.dwell_time + planner.goal_overhead;
             for (int turn = 0; turn < planner.heading_count; ++turn)
             {
