@@ -204,6 +204,7 @@ std::string ViewStore::open(double shift_s)
         bytes_ += view->bytes;
         views_.push_back(std::move(*view));
     }
+    index.close();  // writeIndex() replaces the file; one still open lingers on a network drive.
     std::vector<std::filesystem::path> strays;
     for (const auto& entry : std::filesystem::directory_iterator(directory_, error))
     {
