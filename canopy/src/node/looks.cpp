@@ -102,6 +102,7 @@ bool WorldModelNode::takesStreamed(
         return false;
     }
     camera.streamed.take(*view, stamp, rule);
+    noteKept(camera, stamp);
     return true;
 }
 

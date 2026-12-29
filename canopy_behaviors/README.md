@@ -43,7 +43,8 @@ on without it. `service_name` overrides the default service.
 | `WithPace` | `/canopy/set_pace` | Decorator. In: `pace` (`explore` or `routine`), `robot`, `hold_s` (30 s). Holds how often canopy looks while its child runs, and lets canopy pick again when the child ends or is halted, or `hold_s` after the tree dies. The child runs whether canopy is there or not. |
 | `SaveWorld` | `/canopy/save` | Fails when canopy cannot save. |
 | `CleanUpWorld` | `/canopy/clean_up` | Fails when canopy reports a failure. |
-| `LookAround` | Nav2's `spin` action | In: `headings`, `dwell_s` (2 s), `turn_allowance_s` (15 s), `action_name` (`spin`). Starts facing the first heading, as walking to `NextViewpoint`'s `goal` leaves the robot, turns by the difference to each next one and dwells at each. A turn Nav2 does not finish is logged and the look goes on; a halt cancels the turn under way, one sent but not yet answered included. |
+| `Dwell` | `/canopy/looked` | In: `dwell_s` (2 s), `looked` (the topic; empty to stand the whole time). Stands until canopy has a still view from each of the robot's cameras, `dwell_s` at most: for a tree that turns the robot with nodes of its own. |
+| `LookAround` | Nav2's `spin` action | In: `headings`, `dwell_s` (2 s) and `looked` as `Dwell`'s, `turn_allowance_s` (15 s), `action_name` (`spin`). Starts facing the first heading, as walking to `NextViewpoint`'s `goal` leaves the robot, turns by the difference to each next one and dwells at each. A turn Nav2 does not finish is logged and the look goes on; a halt cancels the turn under way, one sent but not yet answered included. |
 
 Walking and backing off use Nav2's own tree nodes (`NavigateToPose`, `BackUp`).
 

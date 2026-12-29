@@ -67,11 +67,20 @@ class TestLookNow(unittest.TestCase):
         self.assertIn("routine", answer.message)
         self.stage.play(1.5)
         self.stage.requests.clear()
+        self.stage.looked.clear()
         self.stage.play(2 * VIEW_PERIOD_S)
         # A frame a period, where exploring takes one each 5 s and a second look costs more.
         self.assertLessEqual(len(self.stage.requests), 2)
         self.assertGreaterEqual(len(self.stage.requests), 1)
         self.assertFalse(any(request.urgent for request in self.stage.requests))
+        # Whoever turns the robot to look hears of each view as it is kept.
+        kept = [request.image.header.stamp for request in self.stage.requests]
+        looked = [header.stamp for header in self.stage.looked]
+        self.assertEqual(len(looked), len(kept))
+        for heard, stamp in zip(looked, kept, strict=True):
+            self.assertEqual(
+                (heard.sec, heard.nanosec // 10**6), (stamp.sec, stamp.nanosec // 10**6)
+            )
 
     def test_2_what_is_new_is_confirmed_in_the_look_that_finds_it(self) -> None:
         self.stage.requests.clear()

@@ -613,6 +613,34 @@ TEST_F(CanopyNodes, LookAroundTurnsByTheDifferenceToEachNextHeading)
             ::testing::FloatNear(static_cast<float>(2.0 * std::numbers::pi - 4.5), 1e-5F)));
 }
 
+/// Says on canopy's `looked`, ten times a second, that it has had still views since @p ago.
+rclcpp::TimerBase::SharedPtr
+sayLooked(const rclcpp::Node::SharedPtr& node, const rclcpp::Duration& ago)
+{
+    const auto publisher = node->create_publisher<std_msgs::msg::Header>("/canopy/looked", 1);
+    return node->create_wall_timer(100ms, [node, publisher, ago] {
+        std_msgs::msg::Header looked;
+        looked.stamp = node->now() - ago;
+        publisher->publish(looked);
+    });
+}
+
+TEST_F(CanopyNodes, DwellEndsWithTheCamerasViewsAndNotWithThoseFromBefore)
+{
+    const auto dwelt = [](const rclcpp::Duration& ago, const std::string& ports) {
+        Stubs      stubs;
+        const auto saying = sayLooked(stubs.server, ago);
+        stubs.start();
+        auto       tree    = stubs.factory().createTreeFromText(treeOf("<Dwell " + ports + "/>"));
+        const auto started = std::chrono::steady_clock::now();
+        EXPECT_EQ(run(tree), BT::NodeStatus::SUCCESS);
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    };
+    EXPECT_LT(dwelt(rclcpp::Duration(0ns), R"(dwell_s="4.0")"), 3.0);
+    EXPECT_GE(dwelt(rclcpp::Duration(60s), R"(dwell_s="1.0")"), 1.0);
+    EXPECT_GE(dwelt(rclcpp::Duration(0ns), R"(dwell_s="1.0" looked="")"), 1.0);
+}
+
 TEST_F(CanopyNodes, LookAroundHaltedBeforeItsTurnIsAnsweredCancelsTheTurn)
 {
     using Spin = nav2_msgs::action::Spin;

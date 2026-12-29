@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "canopy_behaviors/explained.hpp"
+#include "canopy_behaviors/look_stop.hpp"
 #include "canopy_behaviors/ros_handle.hpp"
 #include "canopy_behaviors/service_node.hpp"
 
@@ -210,9 +211,35 @@ private:
     BT::NodeStatus judge(const Response& response) override;
 };
 
+/// The ports of a stop to look: how long at most, and where canopy says that it has looked.
+BT::PortsList dwellPorts();
+
+/**
+ * @class Dwell
+ * @brief Stands until canopy has a still view from each of the robot's cameras, `dwell_s` at most.
+ * @details For a tree that turns the robot with nodes of its own, after each turn. Always succeeds.
+ */
+class Dwell : public BT::StatefulActionNode
+{
+public:
+    Dwell(const std::string& name, const BT::NodeConfig& config, std::optional<RosHandle> ros);
+    static BT::PortsList providedPorts();
+
+    BT::NodeStatus onStart() override;
+    BT::NodeStatus onRunning() override;
+    void           onHalted() override {}
+
+private:
+    RosHandle                                 ros_;
+    rclcpp::CallbackGroup::SharedPtr          group_;
+    rclcpp::executors::SingleThreadedExecutor executor_;
+    LookStop                                  stop_;
+};
+
 /**
  * @class LookAround
- * @brief Faces each heading of a viewpoint in turn with Nav2's spin action, dwelling at each.
+ * @brief Faces each heading of a viewpoint in turn with Nav2's spin action, dwelling at each as
+ *        Dwell does.
  * @details Starts facing the first heading, as walking to next_viewpoint's pose leaves the robot,
  * and turns by the difference to each next one. A turn Nav2 does not finish is logged and the
  * look goes on from wherever it stopped. A halt cancels the turn under way.
@@ -232,6 +259,8 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
 
+    /// Stands at the heading faced now.
+    void dwell();
     /// Sends the turn to heading @p index; false when the spin server is not there in time.
     bool turnTo(std::size_t index);
 
@@ -242,9 +271,10 @@ private:
     std::string                               action_;  // The client's action name.
     std::vector<double>                       headings_;
     std::size_t                               next_ = 0;  // The heading to turn to after the dwell.
-    Clock::duration                           dwell_{};
+    LookStop                                  stop_;
+    std::string                               looked_;  // canopy's topic that ends a dwell.
+    double                                    dwell_s_ = 0.0;
     Clock::duration                           allowance_{};
-    Clock::time_point                         dwell_until_;
     std::shared_future<rclcpp_action::ClientGoalHandle<Spin>::SharedPtr>     goal_;
     rclcpp_action::ClientGoalHandle<Spin>::SharedPtr                         handle_;
     std::shared_future<rclcpp_action::ClientGoalHandle<Spin>::WrappedResult> result_;
@@ -254,7 +284,7 @@ private:
  * @brief Registers every canopy node with @p factory, on @p ros or, when it is empty, on the node
  *        each tree leaves under its root blackboard's `node`.
  * @details Registers NextViewpoint, ReportViewpoint, FindObjects, GetApproachPose, LookNow,
- * ReportPicked, ReportPlaced, WithPace, SaveWorld, CleanUpWorld and LookAround.
+ * ReportPicked, ReportPlaced, WithPace, SaveWorld, CleanUpWorld, LookAround and Dwell.
  */
 void registerNodes(BT::BehaviorTreeFactory& factory, const std::optional<RosHandle>& ros = {});
 

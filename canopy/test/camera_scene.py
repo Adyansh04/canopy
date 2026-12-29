@@ -21,6 +21,7 @@ from launch_ros.actions import LifecycleNode, Node
 from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image, RegionOfInterest as Roi
+from std_msgs.msg import Header
 from tf2_ros import TransformBroadcaster
 
 from canopy_msgs.msg import DetectRequest, InstanceMask, InstanceMaskArray, ObjectEvent
@@ -218,6 +219,7 @@ class Stage:
         self.body: dict[str, tuple[float, float, float]] = {}  # Frames of the robot, in the map.
         self.requests: list[DetectRequest] = []
         self.events: list[ObjectEvent] = []
+        self.looked: list[Header] = []  # Since when the camera has kept a still view.
         # The scene of each frame lately streamed, by its stamp: what its masks are cut from.
         self._streamed: deque[tuple[Time, list[Box], np.ndarray]] = deque(maxlen=100)
         self._map = self.node.create_publisher(OccupancyGrid, "/map", _LATCHED)
@@ -231,6 +233,7 @@ class Stage:
             DetectRequest, "/canopy/head/still_request", self._detect, _DEEP
         )
         self.node.create_subscription(ObjectEvent, "/canopy/object_events", self.events.append, 200)
+        self.node.create_subscription(Header, "/canopy/looked", self.looked.append, 10)
         self.node.create_timer(0.1, self._stream)
         self._map.publish(room_map(self.node.get_clock().now().to_msg()))
 

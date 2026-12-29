@@ -18,6 +18,7 @@ find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_eigen REQUIRED)
@@ -153,6 +154,7 @@ target_link_libraries(canopy_node PUBLIC
   ${nav_msgs_TARGETS}
   ${sensor_msgs_TARGETS}
   ${vision_msgs_TARGETS}
+  ${std_msgs_TARGETS}
   ${std_srvs_TARGETS}
   ${visualization_msgs_TARGETS}
 )
@@ -417,6 +419,7 @@ ament_export_dependencies(
   OpenCV
   rclcpp
   sensor_msgs
+  std_msgs
   std_srvs
   tf2_eigen
   tf2_ros

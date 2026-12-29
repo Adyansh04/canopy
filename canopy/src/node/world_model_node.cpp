@@ -320,6 +320,7 @@ void WorldModelNode::advertise()
     events_pub_ = create_publisher<canopy_msgs::msg::ObjectEvent>(
         "~/object_events",
         rclcpp::QoS(rclcpp::KeepLast(200)).reliable());
+    looked_pub_ = create_publisher<std_msgs::msg::Header>("~/looked", rclcpp::QoS(1).reliable());
 
     using NextViewpointSrv   = canopy_msgs::srv::NextViewpoint;
     using ReportViewpointSrv = canopy_msgs::srv::ReportViewpoint;

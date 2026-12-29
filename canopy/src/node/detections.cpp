@@ -22,6 +22,7 @@ namespace canopy
 
 using detail::bgrArea;
 using detail::seconds;
+using detail::stampOf;
 
 namespace
 {
@@ -99,6 +100,7 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
         }
         camera.force_keyframe = camera.force_keyframe && !second;
         camera.given.take(*view, stamp, rule);
+        noteKept(camera, stamp);
         for (ActiveLook& look : looks_)
         {
             if (look.look.wants(camera.place, stamp))
@@ -120,6 +122,27 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
             detect->urgent = asked;
             camera.request_pub->publish(std::move(detect));
         }
+    }
+}
+
+void WorldModelNode::noteKept(CameraFeed& camera, double stamp)
+{
+    camera.kept_s = std::max(camera.kept_s, stamp);
+    double since  = camera.kept_s;
+    for (const CameraFeed& other : cameras_)
+    {
+        // One that no detector reads keeps none, and is not waited for.
+        if (other.robot == camera.robot && (other.keyframesRead() || std::isfinite(other.kept_s)))
+        {
+            since = std::min(since, other.kept_s);
+        }
+    }
+    if (std::isfinite(since))
+    {
+        std_msgs::msg::Header looked;
+        looked.stamp    = stampOf(since);
+        looked.frame_id = robots_[camera.robot].base_frame;
+        looked_pub_->publish(looked);
     }
 }
 

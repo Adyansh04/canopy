@@ -310,6 +310,7 @@ multi-threaded`, or the queries wait for fusion.
 | Pub | `~/describe_requests` | `canopy_msgs/DescribeRequest`, with `describe:=true` |
 | Pub | `~/object_events` | `canopy_msgs/ObjectEvent`, reliable, keep last 200: each change to an object as it is fused (appeared, moved with where from, missing, seen again, removed, merged, rode along) |
 | Pub | `~/timing` | `diagnostic_msgs/DiagnosticArray` every `timing_period_s` (10 s): count, mean, p50, p90, p99 and maximum of the depth, mask, cloud, observations, state and plan work since the last, and each robot's pace with the keyframes given out |
+| Pub | `~/looked` | `std_msgs/Header`, reliable: since when each camera of a robot (`frame_id`, its base) has kept a still view. A robot that has turned somewhere to look may turn on once this is later than it stopped, rather than after a time long enough for any view |
 | Pub | `~/<camera>/still_request` | `canopy_msgs/DetectRequest`, reliable: that camera's keyframes, one per view from a still base and camera (`keyframe.*`, `pace.*`), while a detector with `still_frames` reads them, with the words to look for besides its list; each is kept with its depth and poses until its masks come back, so a slow detector's masks still land |
 | Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: the same keyframes as plain images, to show a detector's masks on |
 | Srv | `~/next_viewpoint`, `~/report_viewpoint` | the exploration loop |

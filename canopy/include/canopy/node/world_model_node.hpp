@@ -62,6 +62,7 @@
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <set>
+#include <std_msgs/msg/header.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <string>
 #include <string_view>
@@ -254,6 +255,8 @@ private:
         double          fused_s = -std::numeric_limits<double>::infinity();  // The last answer's.
         // The next still frame is a keyframe whatever the rules say: a second look's first.
         bool force_keyframe = false;
+        // Its newest still frame that a detector gets, or whose detections were used, s.
+        double kept_s = -std::numeric_limits<double>::infinity();
 
         /// Something reads its keyframes.
         [[nodiscard]] bool keyframesRead() const
@@ -456,6 +459,9 @@ private:
     [[nodiscard]] bool atSecondLook(double stamp) const;
     /// Publishes the colour frames up to @p horizon that are keyframes, and keeps them.
     void takeKeyframes(CameraFeed& camera, double horizon);
+    /// Notes the still frame @p camera kept at @p stamp, and says since when each of its robot's
+    /// cameras has kept one.
+    void noteKept(CameraFeed& camera, double stamp);
     void integrateMasks(CameraFeed& camera, const canopy_msgs::msg::InstanceMaskArray& masks);
     /// Re-segments the rooms on the walls-only map and publishes it with the floor plan.
     void resegment();
@@ -924,6 +930,7 @@ private:
     rclcpp_lifecycle::LifecyclePublisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr
                                                                                    timing_pub_;
     rclcpp_lifecycle::LifecyclePublisher<canopy_msgs::msg::ObjectEvent>::SharedPtr events_pub_;
+    rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Header>::SharedPtr         looked_pub_;
 
     rclcpp::Service<canopy_msgs::srv::NextViewpoint>::SharedPtr   next_viewpoint_srv_;
     rclcpp::Service<canopy_msgs::srv::ReportViewpoint>::SharedPtr report_viewpoint_srv_;
