@@ -39,8 +39,8 @@ WorldModelNode::CameraFeed::CameraFeed(std::string feed_name, bool credits_cover
   : name(std::move(feed_name))
   , coverage(credits_coverage)
   // The 64 held span history_s: a frame per 0.1 s, or sparser for a longer history, which a slow
-  // detector's late masks need. Masks are used only from a still robot, so the frame kept beside
-  // a dropped one is the same view: a match within the spacing, not just the frame's own stamp.
+  // detector's late masks need. From a still robot the frame kept beside a dropped one is the same
+  // view: a match within the spacing, not just the frame's own stamp.
   , depth_history(history_s, spacing(history_s), 64, spacing(history_s))
   , color_history(history_s, spacing(history_s), 64, spacing(history_s))
 {}

@@ -92,6 +92,9 @@ inline cv::Mat bgrImage(const sensor_msgs::msg::Image& image)
 /// Two stamps nearer than this are one frame's, s: seconds as a double lose the last nanoseconds.
 inline constexpr double kSameStampS = 1e-4;
 
+/// Frames of one camera, colour and depth, this close in time show the same even on the move, s.
+inline constexpr double kSameViewS = 0.02;
+
 /// An rgb8 or bgr8 image's pixels where they are, or none for any other encoding.
 inline ColourImage colourImage(const sensor_msgs::msg::Image& image)
 {

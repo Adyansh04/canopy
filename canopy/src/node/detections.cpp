@@ -207,7 +207,11 @@ void WorldModelNode::integrateMasks(
             ++mask_tally_.idle;
             return;
         }
-        depth = camera.depth_history.at(stamp);
+        const auto beside = [&](const canopy_perception::DepthHistory& frames) {
+            return motion == FrameMotion::kMoving ? frames.at(stamp, detail::kSameViewS) :
+                                                    frames.at(stamp);
+        };
+        depth = beside(camera.depth_history);
         if (depth == nullptr)
         {
             ++mask_tally_.no_depth;
@@ -216,7 +220,7 @@ void WorldModelNode::integrateMasks(
         pose  = mapFrom(depth->header.frame_id, depth->header.stamp);
         base  = mapFrom(robots_[camera.robot].base_frame, masks.header.stamp);
         body  = bodyAt(camera.robot, masks.header.stamp);
-        color = camera.color_history.at(stamp);
+        color = beside(camera.color_history);
     }
     auto view = depthView(*depth);
     if (!pose || !view || masks.image_width != depth->width || masks.image_height != depth->height)

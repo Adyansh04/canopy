@@ -22,6 +22,7 @@ namespace canopy
 
 using detail::colourImage;
 using detail::kSameStampS;
+using detail::kSameViewS;
 using detail::maskInputs;
 using detail::middleOf;
 using detail::seconds;
@@ -108,7 +109,7 @@ void WorldModelNode::askTracked(
     CameraFeed& camera, const sensor_msgs::msg::Image::ConstSharedPtr& color)
 {
     const double stamp = seconds(color->header.stamp);
-    const auto   depth = camera.depth_history.at(stamp);
+    const auto   depth = camera.depth_history.at(stamp, kSameViewS);
     const auto   pose = depth ? mapFrom(depth->header.frame_id, depth->header.stamp) : std::nullopt;
     if (!pose)
     {
