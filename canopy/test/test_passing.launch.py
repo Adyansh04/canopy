@@ -22,7 +22,7 @@ import rclpy
 from std_srvs.srv import Trigger
 
 from canopy_msgs.msg import PasserArray, WorldObject
-from canopy_msgs.srv import FindObjects
+from canopy_msgs.srv import FindObjects, SetPace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import camera_scene as scene  # noqa: E402
@@ -59,6 +59,7 @@ class TestPassing(unittest.TestCase):
         node.create_subscription(PasserArray, "/canopy/passing", cls.passing.append, 10)
         cls.find = node.create_client(FindObjects, "/canopy/find_objects")
         cls.save = node.create_client(Trigger, "/canopy/save")
+        cls.set_pace = node.create_client(SetPace, "/canopy/set_pace")
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -81,6 +82,16 @@ class TestPassing(unittest.TestCase):
         answer = self.stage.call(self.find, FindObjects.Request(query="person"))
         self.assertEqual((answer.found, list(answer.objects)), (False, []))
         self.assertIn("on no map; seen: one at (2.", answer.message)
+
+    def test_1_who_stands_there_stays_in_sight_at_the_routine_pace(self) -> None:
+        routine = SetPace.Request(pace=SetPace.Request.ROUTINE, for_s=60.0)
+        self.assertTrue(self.stage.call(self.set_pace, routine).success)
+        self.passing.clear()
+        self.stage.play(3.0 * FORGET_S)
+        self.assertGreater(len(self.passing), 3)
+        self.assertTrue(all(said.passers for said in self.passing))
+        auto = SetPace.Request(pace=SetPace.Request.AUTO)
+        self.assertTrue(self.stage.call(self.set_pace, auto).success)
 
     def test_2_the_picture_kept_of_the_room_shows_nobody(self) -> None:
         self.assertTrue(self.stage.until(lambda: any(VIEWS.glob("*.jpg"))))
@@ -109,7 +120,7 @@ class TestPassing(unittest.TestCase):
         self.assertTrue(self.stage.until(lambda: not self.passing[-1].passers, FORGET_S + 3.0))
         self.assertNotIn("person", [event.label for event in self.stage.events])
         answer = self.stage.call(self.find, FindObjects.Request(query="person"))
-        self.assertIn("none seen in the last 2 s", answer.message)
+        self.assertRegex(answer.message, r"none was in sight when a camera last looked, \d s ago")
         self.assertTrue(self.stage.call(self.save, Trigger.Request()).success)
         written = [path for path in Path(WORLD_DIR).rglob("*") if path.is_file()]
         self.assertGreater(len(written), 3)

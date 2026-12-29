@@ -33,6 +33,7 @@ std::vector<HiddenArea> WorldModelNode::takePassers(
     const CameraFeed& camera, std::vector<MaskInput>& masks, const FrameInput& frame,
     const sensor_msgs::msg::Image::ConstSharedPtr& color)
 {
+    passers_sought_s_ = frame.stamp;
     std::map<std::string, std::vector<Sighting>> shown;
     std::vector<HiddenArea>                      hidden;
     const cv::Size                               size(frame.depth.width, frame.depth.height);
@@ -154,11 +155,18 @@ WorldModelNode::whoPasses(const WorldSnapshot& snapshot, const std::string& quer
             room != nullptr ? " in " + room->id + " " + roomWord(room->name, room->type) : "",
             now().seconds() - passer.tracker.seenAt());
     }
+    if (!seen.empty())
+    {
+        return std::format("a {} passes and is on no map; seen: {}", *asked, seen);
+    }
+    const double sought_s = passers_sought_s_;
     return std::format(
         "a {} passes and is on no map; {}",
         *asked,
-        seen.empty() ? std::format("none seen in the last {:.0f} s", passing_forget_s_) :
-                       "seen: " + seen);
+        sought_s > 0.0 ? std::format(
+                             "none was in sight when a camera last looked, {:.0f} s ago",
+                             std::max(now().seconds() - sought_s, 0.0)) :
+                         "no camera has looked yet");
 }
 
 }  // namespace canopy

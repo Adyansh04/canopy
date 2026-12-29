@@ -10,6 +10,7 @@
 #include <ranges>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "canopy/node/world_model_node.hpp"
 
@@ -31,7 +32,11 @@ Pace WorldModelNode::paceOf(std::size_t robot) const
 
 const KeyframeRule& WorldModelNode::keyframeRuleOf(const CameraFeed& camera) const
 {
-    return paceOf(camera.robot) == Pace::kRoutine ? routine_rule_ : keyframe_rule_;
+    // Somebody in sight is looked at as often as while exploring: at the routine pace one who
+    // stands there would be forgotten between two looks.
+    const std::vector<Passer>& seen = passers_->seen();
+    const bool company = std::ranges::find(seen, camera.robot, &Passer::robot) != seen.end();
+    return paceOf(camera.robot) == Pace::kRoutine && !company ? routine_rule_ : keyframe_rule_;
 }
 
 void WorldModelNode::notePaces()

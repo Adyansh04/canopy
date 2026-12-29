@@ -946,6 +946,8 @@ private:
     std::vector<std::string> passing_labels_;
     double                   passing_forget_s_ = 8.0;
     std::optional<Passers>   passers_;  // Set once the parameters are read.
+    // The last frame whose detections were searched for them, s; 0 before the first.
+    std::atomic<double> passers_sought_s_{ 0.0 };
     // passers_ as last published, for the snapshots.
     std::shared_ptr<const std::vector<Passer>> seen_passers_ =
         std::make_shared<const std::vector<Passer>>();

@@ -137,6 +137,7 @@ ObjectMapParams objectMapParams(rclcpp_lifecycle::LifecycleNode& node)
     ExistenceParams& existence = objects.existence;
     declareInto(node, "objects.existence.stale_below", existence.stale_below);
     declareInto(node, "objects.existence.remove_below", existence.remove_below);
+    declareInto(node, "objects.existence.staying_share", existence.staying_share);
     existence.default_mean_life_s = 3600.0 * node.declare_parameter<double>(
                                                  "objects.existence.default_mean_life_h",
                                                  existence.default_mean_life_s / 3600.0);
@@ -163,11 +164,12 @@ ObjectMapParams objectMapParams(rclcpp_lifecycle::LifecycleNode& node)
         existence.mean_life_s.push_back(3600.0 * life_h);
     }
     if (!(existence.default_mean_life_s > 0.0) || !(existence.remove_below > 0.0) ||
-        !(existence.remove_below < existence.stale_below) || !(existence.stale_below < 1.0))
+        !(existence.remove_below < existence.stale_below) || !(existence.stale_below < 1.0) ||
+        !(existence.staying_share >= 0.0) || !(existence.staying_share < 1.0))
     {
         throw std::invalid_argument(
-            "objects.existence: default_mean_life_h must be positive and 0 < remove_below < "
-            "stale_below < 1");
+            "objects.existence: default_mean_life_h must be positive, 0 < remove_below < "
+            "stale_below < 1, and staying_share at least 0 and below 1");
     }
     declareInto(node, "objects.merge_gap", objects.merge_gap);
     declareInto(node, "objects.support_merge_gap", objects.support_merge_gap);

@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "canopy/objects/existence_belief.hpp"
+#include "canopy/objects/object_map.hpp"
 
 namespace canopy
 {
@@ -15,10 +16,31 @@ constexpr double            kHour = 3600.0;
 
 TEST(ExistenceBelief, DecaysAsItsPriorWithNothingSeen)
 {
-    const ExistenceBelief mug(SurvivalPrior{ .mean_life_s = 4.0 * kHour }, 100.0);
+    const ExistenceBelief mug(SurvivalPrior{ .mean_life_s = 4.0 * kHour, .staying = 0.2 }, 100.0);
     EXPECT_DOUBLE_EQ(mug.probability(100.0), 1.0);
-    EXPECT_NEAR(mug.probability(100.0 + (4.0 * kHour)), std::exp(-1.0), 1e-12);
+    EXPECT_NEAR(mug.probability(100.0 + (4.0 * kHour)), 0.2 + (0.8 * std::exp(-1.25)), 1e-12);
+    // In the first minutes as if all of them would leave.
+    EXPECT_NEAR(mug.probability(100.0 + (0.04 * kHour)), std::exp(-0.01), 1e-4);
     EXPECT_DOUBLE_EQ(mug.probability(50.0), 1.0);  // Before its last update: as then.
+}
+
+TEST(ExistenceBelief, OneLookSettlesNothingAgainstAThingOfAnOldMapAndOneForItDoes)
+{
+    constexpr double      kMonths = 75.0 * 24.0 * kHour;
+    const ExistenceBelief clock(SurvivalPrior{}, 0.0);
+    const ExistenceParams limits;
+    EXPECT_GT(clock.probability(kMonths), limits.stale_below);
+
+    ExistenceBelief seen = clock;
+    seen.observe(kMonths, true, kCamera);
+    EXPECT_GT(seen.probability(kMonths), 0.9);
+
+    ExistenceBelief missed = clock;
+    missed.observe(kMonths, false, kCamera);
+    EXPECT_GT(missed.probability(kMonths), limits.remove_below);
+    EXPECT_LT(missed.probability(kMonths), limits.stale_below);
+    missed.observe(kMonths + 1.0, false, kCamera);
+    EXPECT_LT(missed.probability(kMonths + 1.0), limits.remove_below);
 }
 
 TEST(ExistenceBelief, AFewAbsencesTakeItAwayAndADetectionBringsItBack)

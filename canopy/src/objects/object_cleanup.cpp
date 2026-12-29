@@ -45,6 +45,15 @@ double jointExtent(const MappedObject& a, const MappedObject& b)
     return (high - low).maxCoeff();
 }
 
+/// Whether @p old was looked for since it was last seen, most of its place in view, and not found
+/// there, and @p found turned up only after that sighting: they are no two ends of one thing.
+bool leftBehind(const MappedObject& old, const MappedObject& found)
+{
+    constexpr float kMostly = 0.5F;
+    return found.first_seen > old.last_seen && old.look.stamp > old.last_seen &&
+           old.look.shown >= kMostly;
+}
+
 }  // namespace
 
 void ObjectMap::mergeInto(MappedObject& keep, MappedObject& drop) const
@@ -229,7 +238,8 @@ int ObjectMap::mergeDuplicates()
             const bool parts =
                 same && (touching(a, b, params_.merge_gap) || nested(a, b) ||
                          (isSupport(a.label()) && touching(a, b, params_.support_merge_gap) &&
-                          jointExtent(a, b) <= params_.max_merged_extent));
+                          jointExtent(a, b) <= params_.max_merged_extent && !leftBehind(a, b) &&
+                          !leftBehind(b, a)));
             if (!overlapping && !parts)
             {
                 continue;

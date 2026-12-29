@@ -81,10 +81,10 @@ SurvivalPrior ExistenceParams::priorFor(std::string_view label) const
     {
         if (labels[i] == label)
         {
-            return { .mean_life_s = mean_life_s[i] };
+            return { .mean_life_s = mean_life_s[i], .staying = staying_share };
         }
     }
-    return { .mean_life_s = default_mean_life_s };
+    return { .mean_life_s = default_mean_life_s, .staying = staying_share };
 }
 
 void ObjectMap::setReliabilities(std::vector<SensorReliability> reliabilities)

@@ -89,8 +89,9 @@ Along the way:
   by side, each with a mask of its own, stay two however close they stand (a row of cubes), until
   one mask covers both. Tables and shelves, which one frame shows in pieces, merge all the same.
 - Whether an object is still there is a belief, a persistence filter: detections raise it, a view
-  that sees through where it stood lowers it, and time wears it down by its label's mean lifetime
-  (`objects.existence.*`). A camera's frames of one stop count as one look
+  that sees through where it stood lowers it, and time wears it down by its label's mean lifetime,
+  to no less than the share of things nobody ever moves (`objects.existence.*`): on a map months old,
+  too, one look alone strikes nothing off. A camera's frames of one stop count as one look
   (`objects.view_absence_gap_s`), as a LiDAR's scans do. Below `stale_below` the object is stale,
   below `remove_below` removed, once a view has seen through where it stood since it was last
   detected: time alone only lowers the belief, which `~/objects` reports as `existence`.
@@ -251,7 +252,9 @@ asks the detectors for those words with every still frame, and for each one foun
 - it becomes no object, and an older world that holds one drops it when it is loaded;
 - its place goes out on `~/passing` with an id and a speed, and expires `passing.forget_s` after the
   last sighting; RViz shows it as a fading column, and `find_objects` for "person" says in its message
-  where somebody was seen;
+  where somebody was seen, or how long ago a camera last looked and saw nobody;
+- while they are in sight, that robot's cameras are looked through as often as when it explores, at the
+  routine pace too: who stands there stays on `~/passing`;
 - it is blurred past recognition, with a rim around it, in every picture canopy keeps or hands to the
   describer, and its pixels have no depth there;
 - what it hides counts as not seen, so nothing behind it goes missing.

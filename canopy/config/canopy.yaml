@@ -373,11 +373,14 @@
       position_tolerance: 0.35
       # Whether an object is still there is a belief (Rosen et al.'s persistence filter):
       # detections raise it, views that see through its place lower it, and time wears it down by
-      # its label's mean lifetime, h. Below stale_below it is stale, below remove_below removed.
-      # labels and mean_life_h are two lists of one length.
+      # its label's mean lifetime, h, down to staying_share, the share of things nobody ever moves:
+      # on a map months old, too, one look past a thing makes it stale and only the next removes it.
+      # One looked past is stale below stale_below and removed below remove_below. labels and
+      # mean_life_h are two lists of one length.
       existence:
         stale_below: 0.3
         remove_below: 0.05
+        staying_share: 0.35
         default_mean_life_h: 72.0
         labels: ["cup", "mug", "bottle", "book", "chair", "table", "sofa", "bed", "cabinet"]
         mean_life_h: [4.0, 4.0, 8.0, 24.0, 24.0, 720.0, 2160.0, 2160.0, 2160.0]

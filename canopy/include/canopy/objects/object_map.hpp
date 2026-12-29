@@ -50,6 +50,7 @@ struct ExistenceParams
 {
     double stale_below         = 0.3;       ///< Below this belief an object is stale.
     double remove_below        = 0.05;      ///< Below this it is removed.
+    double staying_share       = 0.35;      ///< Of all things, those that nobody ever moves.
     double default_mean_life_s = 259200.0;  ///< A label's lifetime unless listed, s (72 h).
     /// Lifetimes by label, as two lists of one length: a cup moves within hours, a table rarely.
     std::vector<std::string> labels;

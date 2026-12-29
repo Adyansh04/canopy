@@ -3,7 +3,8 @@
 # The strategy to plan with, one of canopy's `strategies`: "frontier" closes the map under SLAM,
 # "coverage" makes the cameras see what the map holds, "two_pass" does one, then the other,
 # "room_by_room" closes the map, then sees one room after another, "target_search" looks for
-# the target. Empty takes canopy's `default_strategy`.
+# the target, "reverify" goes round a building it knows for what changed. Empty takes canopy's
+# `default_strategy`.
 string strategy
 
 # What a searching strategy looks for, such as "mug": "target_search" needs one, the others

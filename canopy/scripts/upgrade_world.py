@@ -12,7 +12,7 @@
 Everything is checked before anything is written, so a world is never left half upgraded. --check
 reports what would change and writes nothing. Exits 1 when a file is missing or in neither format.
 
-Python rather than C++: a one-off fix of two files, run by hand on a saved world.
+Python rather than C++: a one-off fix, run by hand on a saved world.
 """
 
 from __future__ import annotations

@@ -7,6 +7,7 @@
 
 #include <numbers>
 #include <tuple>
+#include <vector>
 
 #include "canopy/objects/object_map.hpp"
 #include "object_scene.hpp"
@@ -182,6 +183,28 @@ TEST(ObjectMap, JoinsTwoGlimpsesOfATableBeforeDroppingEither)
 
     ASSERT_EQ(countActive(map), 1);
     EXPECT_GT(byLabel(map, "table")->box_size.maxCoeff(), 2.5);
+}
+
+TEST(ObjectMap, KeepsAMovedNightstandApartFromThePlaceItLeft)
+{
+    // 0.8 m from where it stood to where it turned up: as near as the two ends of a table.
+    ObjectMap    map;
+    MappedObject was = solid(map, 1, "nightstand", 10.0F, { 0.0, 0.0, 0.0 }, { 0.6, 0.6, 0.72 });
+    MappedObject is  = solid(map, 2, "nightstand", 10.0F, { 0.0, 1.4, 0.0 }, { 0.6, 2.0, 0.72 });
+    was.first_seen   = 1.0;
+    was.last_seen    = 50.0;
+    is.first_seen    = 100.0;
+    is.last_seen     = 120.0;
+    map.restore({ was, is }, 3);
+    EXPECT_EQ(map.mergeDuplicates(), 1);  // Nobody looked where it stood: it may be one long one.
+
+    was.look = { .stamp = 90.0, .shown = 0.7F, .hidden = 0.3F, .behind = 0 };
+    for (const auto& both : { std::vector{ was, is }, std::vector{ is, was } })
+    {
+        ObjectMap looked;
+        looked.restore(both, 3);
+        EXPECT_EQ(looked.mergeDuplicates(), 0);
+    }
 }
 
 TEST(ObjectMap, KeepsTwoObjectsAnOperatorToldApart)

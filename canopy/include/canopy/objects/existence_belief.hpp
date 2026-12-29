@@ -6,7 +6,8 @@
  * @brief How sure the map is that an object is still there: the persistence filter.
  *
  * Rosen, Mason and Leonard, "Towards Lifelong Feature-Based Mapping in Semi-Static
- * Environments" (ICRA 2016), with an exponential survival prior. That prior is memoryless, so the
+ * Environments" (ICRA 2016), with a survival prior of two parts: an exponential one for things that
+ * get moved, and a share of them that stays for good. It is taken anew from each look on, so the
  * filter needs only the probability at its last update and that update's time: each detection or
  * absence is a Bayes update on the prior decayed to its stamp, in constant time and memory.
  */
@@ -14,10 +15,11 @@
 namespace canopy
 {
 
-/// How long an object of a label tends to stay put: an exponential survival prior.
+/// How long an object of a label tends to stay put.
 struct SurvivalPrior
 {
-    double mean_life_s = 259200.0;  ///< 72 h.
+    double mean_life_s = 259200.0;  ///< Of a thing, going by how many are moved at first: 72 h.
+    double staying     = 0.35;      ///< The share that never is, however long nobody looks.
 
     friend bool operator==(const SurvivalPrior&, const SurvivalPrior&) = default;
 };
@@ -33,8 +35,8 @@ struct SensorReliability
  * @class ExistenceBelief
  * @brief The probability that an object still exists, from its detections, its absences and the
  *        time since.
- * @details Starts certain at the stamp of the first sighting and decays as exp(-dt / mean_life)
- * while nothing is seen. A detection raises it, an absence lowers it, each by the source's
+ * @details Starts certain at the stamp of the first sighting and decays towards the prior's staying
+ * share while nothing is seen. A detection raises it, an absence lowers it, each by the source's
  * reliability.
  */
 class ExistenceBelief

@@ -16,7 +16,11 @@ namespace
 /// The share of a belief at @p from that survives to @p to under @p prior.
 double survival(const SurvivalPrior& prior, double from, double to)
 {
-    return std::exp(-std::max(0.0, to - from) / std::max(prior.mean_life_s, 1e-9));
+    // Those that leave do so the sooner the more stay, so that of all of them as many leave at
+    // first as mean_life_s says.
+    const double leaving = 1.0 - prior.staying;
+    const double life_s  = std::max(prior.mean_life_s * leaving, 1e-9);
+    return prior.staying + (leaving * std::exp(-std::max(0.0, to - from) / life_s));
 }
 
 }  // namespace
