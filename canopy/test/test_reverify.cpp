@@ -286,6 +286,31 @@ TEST(Reverify, LooksWhereAMissingThingMayBe)
     EXPECT_LE(std::hypot(look.plan.viewpoint.x - 8.5, look.plan.viewpoint.y - 6.0), 3.0);
 }
 
+TEST(Reverify, LooksAtTheOtherPlaceOnceTheLikelierIsFoundEmpty)
+{
+    Patrol patrol = Patrol::fresh();
+    auto   gone   = std::make_shared<MappedObject>(*thing(4, 2.5, 1.0, 0.0));
+    gone->state   = ObjectState::kRemoved;
+    gone->existence.observe(patrol.now_s - 900.0, false, {});
+    gone->expected.resize(2);
+    gone->expected[0].box      = { { 8.5, 6.0 }, { 0.5, 0.5 }, 0.0 };
+    gone->expected[1].box      = { { 1.0, 6.0 }, { 0.5, 0.5 }, 0.0 };
+    gone->expected[1].times    = 4;
+    patrol.snapshot.objects    = { gone };
+    const std::string likelier = patrol.roomAt(1.0, 6.0);
+    for (int look = 0; look < 2; ++look)
+    {
+        const Viewpoint at = patrol.next().plan.viewpoint;
+        EXPECT_EQ(patrol.roomAt(at.x, at.y), likelier) << look;
+    }
+    gone->expected[1].last_empty = patrol.now_s;
+    const StrategyPlan other     = patrol.next();
+    ASSERT_EQ(other.plan.status, PlanStatus::kViewpoint) << other.plan.reason;
+    EXPECT_EQ(
+        patrol.roomAt(other.plan.viewpoint.x, other.plan.viewpoint.y),
+        patrol.roomAt(8.5, 6.0));
+}
+
 TEST(Reverify, LooksAtATopNobodyHasSeenForLong)
 {
     Patrol patrol = Patrol::fresh({ { "additions_mean_h", 24.0 } });

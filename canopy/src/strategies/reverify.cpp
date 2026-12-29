@@ -305,7 +305,6 @@ private:
                     want({ object.id, 1 }, object, box, object.top, *added);
                 }
             }
-            int number = 2;
             for (const LikelyPlace& at : likelyPlaces(
                      object.expected,
                      object.box(),
@@ -313,7 +312,9 @@ private:
                      context.now_s,
                      *context.expectation))
             {
+                // By where it stands in the object's own list: how likely each is changes with looks.
                 const ExpectedPlace& place = *at.place;
+                const auto number = 2 + static_cast<int>(at.place - object.expected.data());
                 if (place.room.empty() && at.share >= kLeastShare)
                 {
                     want(
@@ -323,7 +324,6 @@ private:
                         0.5 * (place.z_min + place.z_max),
                         matters * at.share);
                 }
-                ++number;
             }
         }
         return wanted;
