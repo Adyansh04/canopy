@@ -30,10 +30,15 @@ from world_files import (
     world_lock,
     write_atomically,
 )
-from world_geometry import centre_of, fit_box, inside, key_of, shell, z_range
+from world_geometry import centre_of, fit_box, inside, key_of, lattice, shell, z_range
 from world_suggestions import suggestions
 
 UNDO_DEPTH = 100
+
+# A drawn room is the one there is when they share this much of the floor of both, as canopy itself
+# knows a room again (rooms/room_model.cpp); one whose floor drawn rooms take this much of is gone.
+SAME_ROOM_SHARE = 0.2
+GONE_SHARE = 0.5
 
 # What canopy's loadWorld takes for a field an older world.yaml lacks (store/world_load.cpp).
 OBJECT_DEFAULTS = {
@@ -176,6 +181,8 @@ class World:
             # Past every id canopy handed out, torn ones too: crops and edits.log name objects by
             # id, so none is used twice.
             self.next_object = max(int(body.get("next_object") or 1), max(records, default=0) + 1)
+            numbers = (int(r[1:]) for r in rooms if r[:1] == "R" and r[1:].isdigit())
+            self.next_room = max(int(body.get("next_room") or 1), max(numbers, default=0) + 1)
             self.history.clear()
             self.future.clear()
             self.edits.clear()
@@ -206,7 +213,7 @@ class World:
                     "canopy saved the world since the editor read it: rebase to make your edits "
                     "again on its version, or reload to drop them."
                 )
-            body = {**self.yaml, "next_object": self.next_object}
+            body = {**self.yaml, "next_object": self.next_object, "next_room": self.next_room}
             body["rooms"] = list(self.rooms.values())
             body["objects"] = [
                 {k: v for k, v in record.items() if not k.startswith("_")}
@@ -273,7 +280,7 @@ class World:
             self._catch_up()
             objects, rooms = self._touched(op)
             before = self._image(objects, rooms)
-            known = set(self.objects)
+            known, known_rooms = set(self.objects), set(self.rooms)
             try:
                 created = handler(op) or []
             except BaseException:
@@ -281,10 +288,14 @@ class World:
                 self._restore(before)
                 for object_id in set(self.objects) - known:
                     del self.objects[object_id]
+                for room_id in set(self.rooms) - known_rooms:
+                    del self.rooms[room_id]
                 raise
             # What an edit made did not exist before it: undo takes it away again.
+            made_rooms = set(self.rooms) - known_rooms
             before["objects"].update(dict.fromkeys(created))
-            after = self._image(objects | set(created), rooms)
+            before["rooms"].update(dict.fromkeys(made_rooms))
+            after = self._image(objects | set(created), rooms | made_rooms)
             self.history.append((before, after))
             del self.history[:-UNDO_DEPTH]
             self.future.clear()
@@ -320,12 +331,13 @@ class World:
         if isinstance(op.get("ids"), list):
             ids.update(self._object(value) for value in op["ids"])
         rooms = {self._room(op["room"])} if "room" in op else set()
-        return ids, rooms
+        # A plan's rooms can take the place of any there is.
+        return ids, set(self.rooms) if op["op"] == "plan" else rooms
 
     def _image(self, objects: Iterable[int], rooms: Iterable[str]) -> dict[str, dict[Any, Any]]:
         return {
             "objects": {i: copy.deepcopy(self.objects.get(i)) for i in objects},
-            "rooms": {r: copy.deepcopy(self.rooms[r]) for r in rooms},
+            "rooms": {r: copy.deepcopy(self.rooms.get(r)) for r in rooms},
         }
 
     def _restore(self, image: dict[str, dict[Any, Any]]) -> None:
@@ -335,7 +347,10 @@ class World:
             else:
                 self.objects[object_id] = copy.deepcopy(record)
         for room_id, record in image["rooms"].items():
-            self.rooms[room_id] = copy.deepcopy(record)
+            if record is None:
+                self.rooms.pop(room_id, None)
+            else:
+                self.rooms[room_id] = copy.deepcopy(record)
 
     def _object(self, value: object) -> int:
         digits = str(value).lstrip("O")
@@ -568,6 +583,56 @@ class World:
             type_confidence=1.0 if kind else 0.0,
             type_source="operator" if kind else "",
         )
+
+    def _op_plan(self, op: dict[str, Any]) -> None:
+        """Takes rooms from a floor plan: outlines that hold over the map's walls, and their names.
+
+        Each is the room there is where it lies, or a new one; a room whose floor they take is gone.
+        """
+        drawn = []
+        for entry in op["rooms"]:
+            outline = entry.get("outline")
+            if not isinstance(outline, list) or len(outline) < 3:
+                raise EditError("a room needs an outline of three corners or more")
+            outline = [pair(corner, "a corner") for corner in outline]
+            floor = lattice(outline)
+            if not floor:
+                raise EditError(f"the outline of {text(entry.get('name')) or 'a room'} is too thin")
+            drawn.append((entry, outline, floor))
+        if not drawn:
+            raise EditError("the plan has no room to take")
+        floors = {i: lattice(r.get("outline") or []) for i, r in self.rooms.items()}
+        shares = sorted(
+            (len(floor & floors[room]) / len(floor | floors[room]), room, slot)
+            for slot, (_, _, floor) in enumerate(drawn)
+            for room in floors
+        )
+        rooms = {}
+        for share, room, slot in reversed(shares):
+            if share >= SAME_ROOM_SHARE and slot not in rooms and room not in rooms.values():
+                rooms[slot] = room
+        taken = set().union(*(floor for _, _, floor in drawn))
+        for room, floor in floors.items():
+            if room not in rooms.values() and len(floor & taken) > GONE_SHARE * len(floor):
+                del self.rooms[room]
+        for slot, (entry, outline, floor) in enumerate(drawn):
+            if slot not in rooms:
+                rooms[slot] = f"R{self.next_room}"
+                self.next_room += 1
+            room = self.rooms.setdefault(rooms[slot], {**ROOM_DEFAULTS, "id": rooms[slot]})
+            middle = [sum(axis) / len(floor) for axis in zip(*floor, strict=True)]
+            x, y = min(floor, key=lambda point: math.dist(point, middle))
+            room.update(drawn=outline, outline=outline, x=x, y=y)
+            name = text(entry.get("name")).strip()
+            room["name"] = name or room["name"] or f"room {rooms[slot][1:]}"
+            # Its type was of another shape: the plan's own, or canopy types it again.
+            if entry.get("type") or room["type_source"] != "operator":
+                self._op_room_type({"room": rooms[slot], "type": entry.get("type")})
+
+    def _op_room_walls(self, op: dict[str, Any]) -> None:
+        # Its walls shape the room again once canopy has read the world.
+        if self.rooms[self._room(op["room"])].pop("drawn", None) is None:
+            raise EditError(f"{op['room']} has no outline from a plan")
 
     def _op_room_check(self, op: dict[str, Any]) -> None:
         self.rooms[self._room(op["room"])]["checked"] = bool(op.get("checked", True))

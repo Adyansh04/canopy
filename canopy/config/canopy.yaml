@@ -554,6 +554,9 @@
       # them: the facility's rooms open onto its hub through 2.6 m gaps.
       max_pinch_ratio: 0.7
       min_room_area: 2.0
+      # A room an operator drew, such as from the building's floor plan (the map editor), ends at the
+      # wall that stands within this many metres of its outline, and at the outline where none does.
+      drawn_slack: 0.45
 
     # Rooms are segmented on walls alone: cells the LiDAR hits between these heights. Tables, sofas
     # and beds never reach the band, so they stop cutting rooms into pieces.

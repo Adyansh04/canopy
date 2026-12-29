@@ -38,9 +38,11 @@ from world_files import CONFIG, HERE
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/floor_plan.js": ("floor_plan.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 LOOPBACK = {"127.0.0.1", "localhost"}
+CONTENT_POLICY = "default-src 'self'; img-src 'self' blob:; style-src 'self' 'unsafe-inline'"
 
 
 def handler_for(world: World) -> type[BaseHTTPRequestHandler]:
@@ -157,6 +159,8 @@ def handler_for(world: World) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            # A floor plan can be anybody's SVG: nothing in it runs or calls out.
+            self.send_header("Content-Security-Policy", CONTENT_POLICY)
             self.end_headers()
             self.wfile.write(body)
 

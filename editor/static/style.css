@@ -67,17 +67,32 @@ main {
 #stage {
   position: relative;
   flex: 1;
+  display: flex;
   min-width: 0;
 }
 
 canvas {
   display: block;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   height: 100%;
   cursor: grab;
 }
 
 canvas.drawing { cursor: crosshair; }
+
+/* The plan stands beside the map while the same points are clicked on both. */
+#plan {
+  display: none;
+  background: #fff;
+  border-right: 2px solid var(--line);
+}
+
+#stage.placing #plan { display: block; }
+
+/* Where an SVG plan stands, unseen, while its text is measured. */
+.measured { position: fixed; top: 0; left: 0; visibility: hidden; }
+#stage canvas.next { box-shadow: inset 0 0 0 3px var(--accent); }
 
 .hint {
   position: absolute;
@@ -201,6 +216,23 @@ img.crop {
   border-radius: 6px;
   border: 1px solid var(--line);
 }
+
+#plan-rooms {
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+#plan-rooms li {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 2px 8px;
+  margin: 6px 0;
+}
+
+#plan-rooms input[type="checkbox"] { width: auto; }
+#plan-rooms .reasons { grid-column: 2 / 4; margin: 0; padding: 0; list-style: none; font-size: 12px; }
 
 #review, #removed {
   margin: 0;

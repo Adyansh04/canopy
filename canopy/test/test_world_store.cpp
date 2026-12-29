@@ -61,6 +61,7 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     // What a map editor adds: a reviewed room with its outline, an operator's label and box.
     snapshot.rooms.back().checked = true;
     snapshot.rooms.back().outline = { { 0.0, 0.0 }, { 1.0, 0.0 }, { 1.0, 1.5 } };
+    snapshot.rooms.back().drawn   = { { -0.1, 0.0 }, { 1.1, 0.0 }, { 1.0, 1.6 } };
     MappedObject object;
     object.id              = 12;
     object.votes           = { { "dustbin", 2.5F }, { "bucket", 0.4F } };
@@ -139,6 +140,7 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     EXPECT_TRUE(loaded->rooms[0].checked);
     ASSERT_EQ(loaded->rooms[0].outline.size(), 3U);
     EXPECT_DOUBLE_EQ(loaded->rooms[0].outline[2].y(), 1.5);
+    EXPECT_EQ(loaded->rooms[0].drawn, snapshot.rooms.back().drawn);
     ASSERT_EQ(loaded->objects.size(), 1U);  // Not the torn one.
     const MappedObject& back = loaded->objects[0];
     EXPECT_EQ(back.id, 12);

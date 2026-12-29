@@ -32,6 +32,10 @@ saving) and wires them to topics and services.
   walls parts it when what stands on the two sides fits two types, such as a kitchen and a living room
   (`open_plan` in `config/room_types.yaml`), far better than all of it fits one
   (`rooms.uses.min_gain`). The line is saved with the world. A room an operator typed stays whole.
+- A room can also be drawn: the [map editor](../editor) takes outlines and names from the building's
+  floor plan. Such a room is what its outline holds, up to the walls the map has within
+  `rooms.drawn_slack` (0.45 m) of its lines, so a plan need not be exact, and up to the line where no
+  wall is. It keeps its id, name and outline in every later map, and nothing parts it further.
 - A room's type comes from the objects in it (a bed makes a bedroom), or from the describer when
   they leave it in doubt, until more of them settle on another type. A long, narrow room is a
   hallway whatever stands in it.
@@ -388,8 +392,8 @@ multi-threaded`, or the queries wait for fusion.
 | `scene_graph.json` | The building as a scene graph for tools outside ROS: rooms with outlines, doorways and neighbours, and the objects canopy shows, with their rooms, boxes, beliefs, last sightings and what each rests on. `schema/scene_graph.schema.json` (installed in the package's share) defines it as `canopy.scene_graph/1`. |
 
 A later run with the same `world_dir` on the same map picks all of it up and carries on. What an
-operator fixed with the [map editor](../editor) stays fixed: their labels, boxes and room types
-win over later votes, the room typer and the describer.
+operator fixed with the [map editor](../editor) stays fixed: their labels, boxes, room types and
+drawn rooms win over later votes, the room typer, the describer and the map's walls.
 
 Saved times go on in the loading run's clock. A simulation's clock starts again with each run, so
 the saved stamps move back by the wall-clock time since the save (`world.yaml`'s `saved`): beliefs

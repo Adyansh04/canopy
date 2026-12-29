@@ -274,6 +274,65 @@ class EditorTest(unittest.TestCase):
         cleared = self.world.rooms[room]
         self.assertEqual((cleared["type_source"], cleared["type_confidence"]), ("", 0.0))
 
+    def test_takes_a_plans_rooms_and_gives_them_back(self):
+        before = {i: dict(room) for i, room in self.world.rooms.items()}
+        living = max(before.values(), key=lambda room: len(geometry.lattice(room["outline"])))
+        xs, ys = zip(*living["outline"], strict=True)
+        middle = (min(ys) + max(ys)) / 2.0
+        # The living room is two on the plan, the south one larger by a metre.
+        south, north = (
+            [[min(xs), low], [max(xs), low], [max(xs), high], [min(xs), high]]
+            for low, high in ((min(ys), middle + 0.5), (middle + 0.5, max(ys)))
+        )
+        plan = {
+            "op": "plan",
+            "rooms": [
+                {"name": "Lounge", "outline": south, "type": "Living Room"},
+                {"name": "Dining corner", "outline": north},
+            ],
+        }
+        self.world.apply(plan)
+        lounge = self.world.rooms[living["id"]]
+        self.assertEqual((lounge["name"], lounge["drawn"]), ("Lounge", south))
+        self.assertEqual((lounge["type"], lounge["type_source"]), ("living room", "operator"))
+        self.assertTrue(geometry.inside(south, lounge["x"], lounge["y"]))
+        (made,) = set(self.world.rooms) - set(before)
+        self.assertEqual(self.world.rooms[made]["name"], "Dining corner")
+        self.assertEqual(self.world.rooms[made]["type"], "")
+        # Unless somebody typed it, a room the plan does not type is canopy's to type again.
+        self.world.apply({"op": "plan", "rooms": [{"name": "Lounge", "outline": south}]})
+        self.assertEqual(self.world.rooms[living["id"]]["type"], "living room")
+        self.world.undo()
+
+        self.world.undo()
+        self.assertEqual(self.world.rooms, before)
+        self.world.redo()
+        self.assertEqual(self.world.rooms[made]["drawn"], north)
+
+        # One hands its shape back to the walls; the other survives the file.
+        self.world.apply({"op": "room_walls", "room": living["id"]})
+        self.assertNotIn("drawn", self.world.rooms[living["id"]])
+        with self.assertRaises(edits.EditError):
+            self.world.apply({"op": "room_walls", "room": living["id"]})
+        self.world.save()
+        again = edits.World(self.directory)
+        self.assertEqual(again.rooms[made]["drawn"], north)
+        self.assertGreater(again.next_room, int(made[1:]))
+
+    def test_a_plans_room_takes_the_place_of_those_it_covers(self):
+        living = max(self.world.rooms.values(), key=lambda r: len(geometry.lattice(r["outline"])))
+        everything = [corner for room in self.world.rooms.values() for corner in room["outline"]]
+        xs, ys = zip(*everything, strict=True)
+        whole = [[min(xs), min(ys)], [max(xs), min(ys)], [max(xs), max(ys)], [min(xs), max(ys)]]
+        self.world.apply({"op": "plan", "rooms": [{"name": "Hall", "outline": whole}]})
+        self.assertEqual([r["name"] for r in self.world.rooms.values()], ["Hall"])
+        self.assertIn(living["id"], self.world.rooms)
+        self.world.undo()
+        self.assertGreater(len(self.world.rooms), 3)
+        for rooms in ([], [{"name": "x", "outline": [[0, 0], [1, 1]]}], [{"outline": "square"}]):
+            with self.assertRaises(edits.EditError):
+                self.world.apply({"op": "plan", "rooms": rooms})
+
     def test_flags_the_floor_and_takes_checked_things_off_the_list(self):
         slab = self.add("table", z_min=0.0, z_max=0.08)
         self.world.apply({"op": "check", "id": slab, "checked": False})

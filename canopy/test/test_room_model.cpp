@@ -182,7 +182,7 @@ TEST_F(OpenRoomTest, AKitchenThatOpensOntoTheLivingRoomIsARoom)
 
     // Saved and taken up again.
     RoomModel resumed;
-    resumed.restoreCuts(model_.cuts());
+    resumed.restoreShapes(model_.cuts(), model_.records());
     resumed.resegment(cells_, geometry_, {});
     EXPECT_EQ(resumed.rooms().size(), 2U);
 
@@ -216,6 +216,35 @@ TEST_F(OpenRoomTest, ARoomAPersonNamedStaysWhole)
     things.insert(things.end(), living_.begin(), living_.end());
     EXPECT_FALSE(part(things));
     EXPECT_EQ(model_.rooms().size(), 1U);
+}
+
+TEST_F(OpenRoomTest, ADrawnRoomKeepsItsIdNameAndOutline)
+{
+    // The building's plan calls the west half the kitchen, though nothing stands in it yet.
+    std::vector<RoomRecord> records = model_.records();
+    records[0].name                 = "kitchen";
+    records[0].drawn                = { { 0.0, 0.0 }, { 4.0, 0.0 }, { 4.0, 6.0 }, { 0.0, 6.0 } };
+    RoomModel resumed;
+    resumed.reserveIds(model_.nextRoom());
+    resumed.restoreShapes({}, records);
+    resumed.resegment(cells_, geometry_, {});
+    resumed.applyRecords(records);
+
+    const Room* kitchen = resumed.byText("kitchen");
+    ASSERT_NE(kitchen, nullptr);
+    EXPECT_EQ(kitchen->id, records[0].id);
+    EXPECT_NEAR(kitchen->region.area, 24.0, 1.5);
+    ASSERT_EQ(resumed.rooms().size(), 2U);
+    EXPECT_NE(resumed.byLabel(resumed.labelAt(8.0, 3.0))->id, kitchen->id);
+    EXPECT_EQ(resumed.openSpaceAt(8.0, 3.0), resumed.openSpaceAt(2.0, 3.0));
+
+    // What stands in it parts it no further, and it is the same room on the next map.
+    std::vector<Furnishing> things = kitchen_;
+    things.insert(things.end(), living_.begin(), living_.end());
+    EXPECT_FALSE(resumed.partByUse(cells_, geometry_, {}, things, 0.0, table_, {}));
+    resumed.resegment(cells_, geometry_, {});
+    EXPECT_EQ(resumed.byText("kitchen")->id, records[0].id);
+    EXPECT_EQ(resumed.records()[0].drawn, records[0].drawn);
 }
 
 }  // namespace

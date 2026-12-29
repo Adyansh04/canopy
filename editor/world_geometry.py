@@ -97,6 +97,19 @@ def inside(polygon: Sequence[Sequence[float]], x: float, y: float) -> bool:
     return hit
 
 
+def lattice(polygon: Sequence[Sequence[float]], step: float = 0.2) -> set[tuple[float, float]]:
+    """The points inside a polygon on a grid of ``step`` metres all polygons share."""
+    if len(polygon) < 3:
+        return set()
+    (x0, x1), (y0, y1) = ((min(v), max(v)) for v in zip(*polygon, strict=True))
+    return {
+        (i * step, j * step)
+        for i in range(math.ceil(x0 / step), math.floor(x1 / step) + 1)
+        for j in range(math.ceil(y0 / step), math.floor(y1 / step) + 1)
+        if inside(polygon, i * step, j * step)
+    }
+
+
 def box_corners(centre: Sequence[float], size: Sequence[float], yaw: float) -> list[list[float]]:
     c, s = math.cos(yaw), math.sin(yaw)
     return [

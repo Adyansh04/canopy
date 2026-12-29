@@ -68,6 +68,16 @@ ObjectState stateOf(const std::string& name)
     return name == "removed" ? ObjectState::kRemoved : ObjectState::kActive;
 }
 
+RoomOutline outlineFrom(const YAML::Node& corners)
+{
+    RoomOutline outline;
+    for (const YAML::Node& corner : corners)
+    {
+        outline.emplace_back(corner[0].as<double>(), corner[1].as<double>());
+    }
+    return outline;
+}
+
 /// An expected place as saved; nullopt for a reason this build does not know, from a newer one.
 std::optional<ExpectedPlace> placeFrom(const YAML::Node& node)
 {
@@ -201,10 +211,8 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
             record.x               = room["x"].as<double>(0.0);
             record.y               = room["y"].as<double>(0.0);
             record.checked         = room["checked"].as<bool>(false);
-            for (const YAML::Node& point : room["outline"])
-            {
-                record.outline.emplace_back(point[0].as<double>(), point[1].as<double>());
-            }
+            record.drawn           = outlineFrom(room["drawn"]);
+            record.outline         = outlineFrom(room["outline"]);
             world.rooms.push_back(std::move(record));
         }
         for (const YAML::Node& node : yaml["objects"])

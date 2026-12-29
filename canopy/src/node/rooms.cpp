@@ -145,7 +145,7 @@ bool WorldModelNode::applyRestore()
     walls_.restore(std::move(snapshot.structure_hits), std::move(snapshot.band_clear));
     // Fresh ids for regions no record lands in start past the saved ones, so none repeats.
     rooms_.reserveIds(snapshot.next_room);
-    rooms_.restoreCuts(std::move(snapshot.room_cuts));
+    rooms_.restoreShapes(std::move(snapshot.room_cuts), snapshot.rooms);
     resegment();
     // Names and types follow the room that now contains their point.
     rooms_.applyRecords(snapshot.rooms);

@@ -13,7 +13,8 @@ package. How to use each part, with screenshots: [doc/guide.md](doc/guide.md).
 | `world_files.py` | The world directory's files: the lock canopy shares, save stamps, the map, atomic writes. |
 | `world_geometry.py` | canopy's voxel keys, and the boxes and footprints edits refit. |
 | `static/` | The page: the map on a canvas, the selection panel, and the review and removed lists. |
-| `test_canopy_editor.py` | Unit tests against canopy's example world; no ROS. |
+| `static/floor_plan.js` | Reads a drawn floor plan: where it lies on the map, its rooms, and where the two agree. |
+| `test_canopy_editor.py`, `test_floor_plan.mjs` | Unit tests, against canopy's example world and a small flat; no ROS. |
 | `doc/` | The guide and its screenshots. |
 
 ## Running
@@ -38,6 +39,11 @@ ros2 service call /canopy/reload std_srvs/srv/Trigger  # if canopy is still runn
   a part off by drawing a box; move, turn or resize its box; add one the models missed.
 - **Rooms:** set the type and the name; mark it checked. Clearing a type hands the room back to
   canopy's typer.
+- **Floor plan:** load the building's plan, any picture the browser draws, and click three corners on
+  it and on the map. The page moves it onto the walls, finds its rooms between their doors, and takes
+  the names an SVG has written in them; type the others. Rooms the map bears out are taken with their
+  outline, name and type in one edit. Where the two differ, the wall one of them lacks is marked red
+  and the room is left out unless you tick it. The map's walls and the plan's may be up to 0.45 m apart.
 - **Review:** each object and room that looks wrong, and why: a weakly seen phantom, the floor
   itself, the describer disagreeing with the label, a split vote, a piece inside something much
   stronger, a room typed with low confidence. Checking an item takes it off the list. **Remove the
@@ -75,6 +81,8 @@ The page is one client of a JSON API; anything else can drive the same edits.
 | `add` | `label`, `centre`, `size`, `yaw`, `z_min`, `z_max` |
 | `remove`, `restore` | `ids`; `remove` also `reason` |
 | `room_type`, `room_name`, `room_check` | `room`, and `type`, `name` or `checked` |
+| `plan` | `rooms`: each an `outline` with its `name`, and a `type` if it has one. A room takes the place of the one it lies on, or is new. |
+| `room_walls` | `room`: drops the outline a plan gave it, and the map's walls shape it again |
 
 Coordinates are metres in the map frame, and yaws are radians. Off loopback, a client sends the
 token as the `canopy_token` cookie.
@@ -88,4 +96,5 @@ on it. It needs nothing but PyYAML.
 
 ```bash
 python3 -m unittest editor/test_canopy_editor.py
+node --test editor/test_floor_plan.mjs   # the page's own code, on node 20 or later
 ```

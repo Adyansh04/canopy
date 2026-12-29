@@ -89,6 +89,16 @@ void putPlace(YAML::Emitter& yaml, const ExpectedPlace& place)
     yaml << YAML::EndMap;
 }
 
+void putOutline(YAML::Emitter& yaml, const char* key, const RoomOutline& outline)
+{
+    yaml << YAML::Key << key << YAML::Value << YAML::BeginSeq;
+    for (const Eigen::Vector2d& corner : outline)
+    {
+        yaml << YAML::BeginSeq << corner.x() << corner.y() << YAML::EndSeq;
+    }
+    yaml << YAML::EndSeq;
+}
+
 }  // namespace
 
 std::string saveWorld(const std::string& directory, const SavedWorld& world)
@@ -137,12 +147,11 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
         yaml << YAML::Key << "x" << YAML::Value << room.x;
         yaml << YAML::Key << "y" << YAML::Value << room.y;
         yaml << YAML::Key << "checked" << YAML::Value << room.checked;
-        yaml << YAML::Key << "outline" << YAML::Value << YAML::BeginSeq;
-        for (const Eigen::Vector2d& point : room.outline)
+        if (!room.drawn.empty())
         {
-            yaml << YAML::BeginSeq << point.x() << point.y() << YAML::EndSeq;
+            putOutline(yaml, "drawn", room.drawn);
         }
-        yaml << YAML::EndSeq;
+        putOutline(yaml, "outline", room.outline);
         yaml << YAML::EndMap;
     }
     yaml << YAML::EndSeq;

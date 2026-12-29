@@ -100,6 +100,14 @@ jobs:
           python3 -m unittest canopy/bench/test_compare_bench.py
           python3 -m unittest canopy/scripts/test_upgrade_world.py
 
+      # The editor's page reads floor plans in the browser: its JavaScript runs under node here.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: The editor's page
+        working-directory: src/canopy
+        run: node --test editor/test_floor_plan.mjs
+
   bench:
     # Times canopy's core in Release before and after a pull request, by turns on this one machine,
     # and fails when a benchmark got more than 10 % slower (canopy/bench/compare_bench.py). GitHub's

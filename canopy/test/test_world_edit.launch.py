@@ -3,7 +3,7 @@
 
 The node resumes canopy's example world on its own map. The map editor then relabels an object,
 deletes another and retypes a room on disk: the node must refuse to save over that, take it with
-~/reload, publish it, and keep it through its own next save.
+~/reload, publish it, and keep it through its own next save. So must it a plan's rooms.
 """
 
 import json
@@ -173,6 +173,48 @@ class WorldEditTest(unittest.TestCase):
         # And the node still knows its own world, so the next save is not refused either.
         third = self.call(self.save)
         self.assertTrue(third.success, third.message)
+
+    def test_takes_rooms_from_a_plan_and_keeps_them(self):
+        self.assertTrue(
+            self.spin_until(lambda: self.rooms is not None and self.rooms.rooms, 60.0),
+            "the world model never resumed the example world",
+        )
+        world = edits.World(WORLD_DIR)
+        # The plan parts the largest room, where no wall does, down its middle.
+        whole = max(self.rooms.rooms, key=lambda room: room.area)
+        xs, ys = zip(*((p.x, p.y) for p in whole.outline.points), strict=True)
+        low, high, middle = min(ys), max(ys), (min(ys) + max(ys)) / 2.0
+        halves = [
+            [[min(xs), a], [max(xs), a], [max(xs), b], [min(xs), b]]
+            for a, b in ((low, middle), (middle, high))
+        ]
+        named = [
+            {"name": name, "outline": outline}
+            for name, outline in zip(("the south end", "the north end"), halves, strict=True)
+        ]
+        world.apply({"op": "plan", "rooms": named})
+        world.save()
+
+        self.assertTrue(self.call(self.reload).success)
+        names = {"the south end", "the north end"}
+        self.assertTrue(
+            self.spin_until(lambda: names <= {r.name for r in self.rooms.rooms}, 30.0),
+            f"the plan's rooms never came: {[r.name for r in self.rooms.rooms]}",
+        )
+        ends = [r for r in self.rooms.rooms if r.name in names]
+        self.assertEqual(len(ends), 2)
+        self.assertIn(whole.id, {r.id for r in ends})
+        self.assertEqual(len({r.id for r in self.rooms.rooms}), len(self.rooms.rooms))
+        for end in ends:
+            # Neither goes over the line, nor beyond the walls it had before.
+            self.assertAlmostEqual(end.area, whole.area / 2.0, delta=0.2 * whole.area)
+
+        # They stay so in what the node saves itself.
+        self.assertTrue(self.call(self.save).success)
+        with open(os.path.join(WORLD_DIR, "world.yaml")) as stream:
+            saved = {r["name"]: r for r in yaml.safe_load(stream)["rooms"]}
+        for room in named:
+            self.assertEqual(saved[room["name"]]["drawn"], room["outline"])
 
     def test_takes_an_edited_world_and_keeps_it(self):
         self.assertTrue(

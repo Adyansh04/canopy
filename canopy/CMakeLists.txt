@@ -80,6 +80,7 @@ add_library(canopy_core
   src/planning/view_prediction.cpp
   src/planning/viewpoint_planner.cpp
   src/registry/params.cpp
+  src/rooms/drawn_rooms.cpp
   src/rooms/room_matching.cpp
   src/rooms/room_model.cpp
   src/rooms/room_outlines.cpp

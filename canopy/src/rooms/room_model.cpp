@@ -32,6 +32,32 @@ constexpr std::size_t kMostCuts = 8;
 constexpr double kSameLineM = 0.75;
 constexpr double kSameWay   = 0.95;
 
+/// Gives @p room what @p record says of it, all but its place on the map.
+void takeRecord(Room& room, const RoomRecord& record)
+{
+    room.id              = record.id;
+    room.name            = record.name;
+    room.type            = record.type;
+    room.type_confidence = record.type_confidence;
+    room.type_source     = record.type_source;
+    room.checked         = record.checked;
+    room.drawn           = record.drawn;
+}
+
+/// The outlines operators drew, in the order of the rooms that have one.
+std::vector<RoomOutline> outlinesOf(const std::vector<Room>& rooms)
+{
+    std::vector<RoomOutline> drawn;
+    for (const Room& room : rooms)
+    {
+        if (!room.drawn.empty())
+        {
+            drawn.push_back(room.drawn);
+        }
+    }
+    return drawn;
+}
+
 /// "room A" .. "room Z", then "room 27" and on: short names people can say.
 std::string roomAlias(int number)
 {
@@ -48,15 +74,34 @@ void RoomModel::resegment(
     const cv::Mat& walls_only, const GridGeometry& geometry, const RoomSegmentationParams& params)
 {
     ++version_;
-    Segmentation segmentation = segmentRooms(walls_only, geometry, params, cuts_);
+    Segmentation segmentation =
+        segmentRooms(walls_only, geometry, params, cuts_, outlinesOf(rooms_));
 
-    const int              previous_count = static_cast<int>(rooms_.size());
-    const std::vector<int> match          = matchRegions(
+    const int        previous_count = static_cast<int>(rooms_.size());
+    std::vector<int> match          = matchRegions(
         labels_,
         previous_count,
         segmentation.labels,
         static_cast<int>(segmentation.regions.size()),
         kSameRoomIoU);
+    // An outline says itself whose it is, whatever its region resembles.
+    std::vector<int> with_outline;
+    for (int number = 1; number <= previous_count; ++number)
+    {
+        if (!rooms_[static_cast<std::size_t>(number - 1)].drawn.empty())
+        {
+            with_outline.push_back(number);
+        }
+    }
+    for (std::size_t slot = 0; slot < segmentation.regions.size(); ++slot)
+    {
+        if (const auto filled = segmentation.regions[slot].drawn)
+        {
+            const int room = with_outline[*filled];
+            std::ranges::replace(match, room, 0);
+            match[slot] = room;
+        }
+    }
 
     std::vector<Room> rooms;
     rooms.reserve(segmentation.regions.size());
@@ -108,13 +153,15 @@ bool RoomModel::partByUse(
     const std::vector<Furnishing>& things, double yaw, const RoomTypeTable& table,
     const RoomUseParams& uses)
 {
-    const auto theirs = [this](const Region& region) {
+    const std::vector<RoomOutline> drawn  = outlinesOf(rooms_);
+    const auto                     theirs = [this](const Region& region) {
         const Room* room = byLabel(labelAt(region.centroid_x, region.centroid_y));
-        return room != nullptr && (room->type_source == TypeSource::kOperator || room->checked);
+        return region.drawn ||
+               (room != nullptr && (room->type_source == TypeSource::kOperator || room->checked));
     };
     // Whether the line parts the building into one room more, each part worth the name.
     const auto parts = [&](const std::vector<RoomCut>& cuts, const Segmentation& before) {
-        const Segmentation after = segmentRooms(walls_only, geometry, params, cuts);
+        const Segmentation after = segmentRooms(walls_only, geometry, params, cuts, drawn);
         const auto         large = [&](const Segmentation& rooms) {
             return std::ranges::count_if(rooms.regions, [&](const Region& region) {
                 return region.area >= uses.min_area;
@@ -127,7 +174,7 @@ bool RoomModel::partByUse(
     for (bool found = uses.enabled; found && cuts.size() < kMostCuts;)
     {
         found                    = false;
-        const Segmentation rooms = segmentRooms(walls_only, geometry, params, cuts);
+        const Segmentation rooms = segmentRooms(walls_only, geometry, params, cuts, drawn);
         for (const Region& region : rooms.regions)
         {
             if (region.area < 2.0 * uses.min_area || theirs(region))
@@ -168,10 +215,19 @@ bool RoomModel::partByUse(
     return true;
 }
 
-void RoomModel::restoreCuts(std::vector<RoomCut> cuts)
+void RoomModel::restoreShapes(std::vector<RoomCut> cuts, const std::vector<RoomRecord>& records)
 {
     ++version_;
     cuts_ = std::move(cuts);
+    labels_.release();
+    rooms_.clear();
+    for (const RoomRecord& record : records)
+    {
+        if (!record.drawn.empty())
+        {
+            takeRecord(rooms_.emplace_back(), record);
+        }
+    }
 }
 
 void RoomModel::resample(const GridGeometry& geometry)
@@ -196,17 +252,14 @@ void RoomModel::applyRecords(const std::vector<RoomRecord>& records)
     for (const RoomRecord& record : records)
     {
         const int label = labelAt(record.x, record.y);
-        if (label <= 0 || label > static_cast<int>(rooms_.size()))
+        if (label <= 0 || label > static_cast<int>(rooms_.size()) || !record.drawn.empty())
         {
             continue;
         }
-        Room& room           = rooms_[static_cast<std::size_t>(label - 1)];
-        room.id              = record.id;
-        room.name            = record.name;
-        room.type            = record.type;
-        room.type_confidence = record.type_confidence;
-        room.type_source     = record.type_source;
-        room.checked         = record.checked;
+        if (Room& room = rooms_[static_cast<std::size_t>(label - 1)]; room.drawn.empty())
+        {
+            takeRecord(room, record);
+        }
     }
 }
 
@@ -225,6 +278,7 @@ std::vector<RoomRecord> RoomModel::records() const
                                       .x               = inside.x(),
                                       .y               = inside.y(),
                                       .checked         = room.checked,
+                                      .drawn           = room.drawn,
                                       .outline         = {} };
         record.outline.reserve(room.region.outline.size());
         for (const cv::Point2d& corner : room.region.outline)

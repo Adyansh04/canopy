@@ -5,6 +5,7 @@
 
 #include <gmock/gmock.h>
 
+#include <algorithm>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <set>
@@ -357,6 +358,81 @@ TEST(RoomSegmentation, GivesFloorOutsideEveryRoomToTheRoomItBordersMost)
     EXPECT_EQ(claimed.at<int>(0, 9), 2);
     EXPECT_EQ(claimed.at<int>(4, 17), 0);
     EXPECT_EQ(claimed.at<int>(8, 5), 0);  // Solid stays outside.
+}
+
+RoomOutline rectangle(double x0, double y0, double x1, double y1)
+{
+    return { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } };
+}
+
+/// The region that fills outline @p slot, or nullptr.
+const Region* filling(const Segmentation& rooms, std::size_t slot)
+{
+    const auto found = std::ranges::find_if(rooms.regions, [slot](const Region& region) {
+        return region.drawn == slot;
+    });
+    return found == rooms.regions.end() ? nullptr : &*found;
+}
+
+TEST(DrawnRooms, PartAnOpenRoomAtTheLine)
+{
+    cv::Mat cells(cellsOf(6.2), cellsOf(10.2), CV_8UC1, cv::Scalar(kOccupied));
+    fill(cells, 0.1, 0.1, 10.1, 6.1, kFree);
+    const std::vector<RoomOutline> drawn{ rectangle(0.1, 0.1, 4.0, 6.1),
+                                          rectangle(4.0, 0.1, 10.1, 6.1) };
+    const Segmentation             result = segmentRooms(cells, geometryOf(cells), {}, {}, drawn);
+    ASSERT_EQ(result.regions.size(), 2U);
+    ASSERT_NE(filling(result, 0), nullptr);
+    EXPECT_NEAR(filling(result, 0)->area, 3.9 * 6.0, 0.5);
+    EXPECT_NEAR(filling(result, 1)->area, 6.1 * 6.0, 0.5);
+}
+
+TEST(DrawnRooms, EndAtTheWallNotAtTheLine)
+{
+    // The wall and its door stand at x 5.1 to 5.2; the plan has them 0.3 m off, either way.
+    const cv::Mat cells = twoRooms(1.0);
+    for (const double off : { -0.3, 0.3 })
+    {
+        const std::vector<RoomOutline> drawn{ rectangle(0.1, 0.1, 5.15 + off, 4.1),
+                                              rectangle(5.15 + off, 0.1, 10.2, 4.1) };
+        const Segmentation result = segmentRooms(cells, geometryOf(cells), {}, {}, drawn);
+        ASSERT_EQ(result.regions.size(), 2U) << off;
+        EXPECT_NEAR(filling(result, 0)->area, 20.0, 0.5) << off;
+        EXPECT_NEAR(filling(result, 1)->area, 20.0, 0.5) << off;
+        ASSERT_EQ(result.regions[0].contacts.size(), 1U) << off;
+        EXPECT_NEAR(result.regions[0].contacts[0].x, 5.15, 0.1) << off;
+    }
+}
+
+TEST(DrawnRooms, KeepOneTheWallsWouldNotMake)
+{
+    // A store room 1.2 m deep, behind a door: too small for a room of its own by the walls.
+    cv::Mat cells(cellsOf(5.6), cellsOf(5.2), CV_8UC1, cv::Scalar(kOccupied));
+    fill(cells, 0.1, 0.1, 5.1, 4.1, kFree);
+    fill(cells, 1.0, 4.2, 2.4, 5.4, kFree);
+    fill(cells, 1.3, 4.1, 2.1, 4.2, kFree);
+    ASSERT_EQ(segmentRooms(cells, geometryOf(cells), {}).regions.size(), 1U);
+
+    const std::vector<RoomOutline> drawn{ rectangle(1.0, 4.2, 2.4, 5.4) };
+    const Segmentation             result = segmentRooms(cells, geometryOf(cells), {}, {}, drawn);
+    ASSERT_EQ(result.regions.size(), 2U);
+    ASSERT_NE(filling(result, 0), nullptr);
+    EXPECT_NEAR(filling(result, 0)->area, 1.4 * 1.2, 0.4);
+}
+
+TEST(DrawnRooms, HoldInAHallNobodyDividesAndAreNothingWhereNoFloorIs)
+{
+    const cv::Mat          cells = twoRooms(1.0);
+    RoomSegmentationParams params;
+    params.split = false;
+    const std::vector<RoomOutline> drawn{ rectangle(1.0, 1.0, 4.0, 3.0),
+                                          rectangle(20.0, 1.0, 24.0, 3.0) };
+    const Segmentation result = segmentRooms(cells, geometryOf(cells), params, {}, drawn);
+    ASSERT_EQ(result.regions.size(), 2U);
+    ASSERT_NE(filling(result, 0), nullptr);
+    EXPECT_EQ(filling(result, 1), nullptr);
+    // No wall stands near its lines: it ends at them.
+    EXPECT_NEAR(filling(result, 0)->area, 6.0, 0.4);
 }
 
 }  // namespace

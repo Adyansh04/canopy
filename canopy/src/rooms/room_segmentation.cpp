@@ -17,6 +17,7 @@
 namespace canopy
 {
 
+using detail::applyOutlines;
 using detail::compactLabels;
 using detail::findContacts;
 using detail::mergeSmallRegions;
@@ -135,7 +136,7 @@ cv::Mat clearFreestanding(const cv::Mat& cells, const cv::Mat& walls)
 
 Segmentation segmentRooms(
     const cv::Mat& cells, const GridGeometry& geometry, const RoomSegmentationParams& params,
-    std::span<const RoomCut> cuts)
+    std::span<const RoomCut> cuts, std::span<const RoomOutline> drawn)
 {
     Segmentation result;
     const double cell_area      = geometry.resolution * geometry.resolution;
@@ -149,18 +150,39 @@ Segmentation segmentRooms(
         mergeSmallRegions(result.labels, count, min_room_cells);
         count = splitCorridors(result.labels, count, clearance, geometry, params);
         count = applyCuts(result.labels, count, geometry, cuts);
-        // A corridor's floor at a door can stay with the room the corridor left, cut off from it.
-        count = separatePieces(result.labels, count, min_room_cells);
-        count = compactLabels(result.labels, count);
     }
     else
     {
         result.labels = cv::Mat::zeros(cells.size(), CV_32S);
         result.labels.setTo(1, cells == kFree);
-        count = cv::countNonZero(result.labels) > 0 ? 1 : 0;
+        count = 1;
     }
+    const int first_drawn = count + 1;
+    if (!drawn.empty())
+    {
+        count = applyOutlines(result.labels, count, cells, geometry, drawn, params.drawn_slack);
+    }
+    if (params.split)
+    {
+        // A corridor's floor at a door can stay with the room the corridor left, cut off from it.
+        count = separatePieces(result.labels, count, min_room_cells);
+    }
+    if (!drawn.empty())
+    {
+        // What the outlines left over of a region is no room, unless it is large.
+        const cv::Range theirs(first_drawn, first_drawn + static_cast<int>(drawn.size()));
+        mergeSmallRegions(result.labels, count, min_room_cells, theirs);
+    }
+    const std::vector<int> relabel = compactLabels(result.labels, count);
 
-    result.regions.resize(static_cast<std::size_t>(count));
+    result.regions.resize(static_cast<std::size_t>(*std::ranges::max_element(relabel)));
+    for (std::size_t slot = 0; slot < drawn.size(); ++slot)
+    {
+        if (const int label = relabel[static_cast<std::size_t>(first_drawn) + slot]; label > 0)
+        {
+            result.regions[static_cast<std::size_t>(label - 1)].drawn = slot;
+        }
+    }
     std::vector<double> sum_x(result.regions.size(), 0.0);
     std::vector<double> sum_y(result.regions.size(), 0.0);
     std::vector<int>    cell_count(result.regions.size(), 0);
