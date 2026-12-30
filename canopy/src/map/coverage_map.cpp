@@ -416,6 +416,14 @@ bool CoverageMap::restoreLayers(
     return true;
 }
 
+double CoverageMap::newestSeen() const
+{
+    const auto newest = [](const std::vector<float>& seen) {
+        return seen.empty() ? kNeverSeen : std::ranges::max(seen);
+    };
+    return origin_s_ + std::max(newest(seen_at_), newest(surface_seen_at_));
+}
+
 void CoverageMap::forgetBefore(double stamp_s)
 {
     ++version_;

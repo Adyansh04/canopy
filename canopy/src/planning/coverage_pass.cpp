@@ -97,7 +97,8 @@ std::optional<Plan> ViewpointPlanner::planCoverage(
         plan.viewpoint = std::move(*first);
     }
     coverage.setPlanned(round.predictedAny());
-    plan.viewpoint.coverage = true;
+    plan.viewpoint.coverage  = true;
+    plan.viewpoint.seen_by_s = coverage.newestSeen();
     issue(plan.viewpoint);
     return plan;
 }
@@ -148,7 +149,8 @@ Plan ViewpointPlanner::nextCoverageInRoom(
         plan.viewpoint = std::move(*first);
     }
     coverage.setPlanned(round.predictedAny());
-    plan.viewpoint.coverage = true;
+    plan.viewpoint.coverage  = true;
+    plan.viewpoint.seen_by_s = coverage.newestSeen();
     issue(plan.viewpoint);
     return plan;
 }

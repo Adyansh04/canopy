@@ -57,8 +57,9 @@ struct PlanningContext
     const SearchParams*           search      = nullptr;  ///< Not null: how a target is matched.
     const ApproachParams*         approach    = nullptr;  ///< Not null: how to stand at things.
     const ExpectationParams*      expectation = nullptr;  ///< Not null: where else things may be.
-    std::string                   robot_id;          ///< The robot asking; empty with one robot.
-    RoomClaims*                   claims = nullptr;  ///< The robots' shared claims; null with one.
+    bool new_run = false;  ///< Nobody asked on for long: what the last run was at is given up.
+    std::string robot_id;  ///< The robot asking; empty with one robot.
+    RoomClaims* claims = nullptr;  ///< The robots' shared claims; null with one.
 };
 
 /// A search that looked all through some rooms for a target and did not find it.

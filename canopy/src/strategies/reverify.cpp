@@ -145,6 +145,10 @@ public:
 
     [[nodiscard]] StrategyPlan next(PlanningContext& context) override
     {
+        if (context.new_run)
+        {
+            restart();
+        }
         const double began = began_s_.value_or(context.now_s);
         began_s_           = began;
         if (budget_s_ > 0.0 && context.now_s - began >= budget_s_)
@@ -197,14 +201,19 @@ public:
     }
 
 private:
+    void restart()
+    {
+        looks_.clear();
+        looked_round_.clear();
+        began_s_.reset();
+    }
+
     [[nodiscard]] StrategyPlan finish(std::string reason)
     {
         Plan done;
         done.status = PlanStatus::kDone;
         done.reason = std::move(reason);
-        looks_.clear();
-        looked_round_.clear();
-        began_s_.reset();
+        restart();
         return { .plan = std::move(done), .used_second_look = false, .pass = "reverify" };
     }
 

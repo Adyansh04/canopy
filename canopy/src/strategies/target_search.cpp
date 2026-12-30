@@ -17,6 +17,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -29,6 +30,9 @@ namespace canopy::detail
 {
 namespace
 {
+
+/// Places of one moment this near each other, m, are one.
+constexpr double kPlaceCellM = 0.25;
 
 class TargetSearchStrategy final : public ExplorationStrategy
 {
@@ -64,7 +68,7 @@ public:
 
     [[nodiscard]] StrategyPlan next(PlanningContext& context) override
     {
-        if (context.target != target_)
+        if (context.new_run || context.target != target_)
         {
             restart(context.target);
         }
@@ -160,7 +164,10 @@ public:
         }
         for (const auto& [room, area] : searched_)
         {
-            in_vain.rooms.push_back(room);
+            if (!unreached_.contains(room))
+            {
+                in_vain.rooms.push_back(room);
+            }
         }
         restart(target_);
         return { .plan             = std::move(done),
@@ -178,10 +185,20 @@ private:
         Footprint            box;
         double               share = 0.0;  ///< How likely it is there, 0 to 1.
 
-        /// Tells it from every other place in this search.
-        [[nodiscard]] std::pair<int, double> key() const
+        using Key = std::tuple<int, double, int, int>;
+
+        /// Tells it from every other place in this search: one picture may show several, all of the
+        /// same moment.
+        [[nodiscard]] Key key() const
         {
-            return { object, place != nullptr ? place->since : 0.0 };
+            if (place == nullptr)
+            {
+                return { object, 0.0, 0, 0 };
+            }
+            return { object,
+                     place->since,
+                     static_cast<int>(std::lround(box.centre.x() / kPlaceCellM)),
+                     static_cast<int>(std::lround(box.centre.y() / kPlaceCellM)) };
         }
     };
 
@@ -194,6 +211,7 @@ private:
         glanced_.clear();
         entered_.clear();
         searched_.clear();
+        unreached_.clear();
     }
 
     /// Done: @p match is the find, @p note added to the reason; the next request starts a new
@@ -455,6 +473,15 @@ private:
                                      .pass             = "room " + room->id };
             }
             searched_[room->id] = room->region.area;
+            // A room nobody gets into has not been searched, whatever is left to try in it.
+            const std::vector<CoverageTally> seen = context.coverage->tally(
+                world.rooms->labels(),
+                static_cast<int>(world.rooms->rooms().size()) + 1);
+            const CoverageTally& here = seen[static_cast<std::size_t>(room->region.label)];
+            if (here.floor_seen == 0 || 2 * here.floor_seen < here.floor)
+            {
+                unreached_.insert(room->id);
+            }
             if (context.claims != nullptr)
             {
                 context.claims->release(room->id, context.robot_id);
@@ -536,6 +563,7 @@ private:
                 room.region.area > searched->second * (1.0 + reopen_area_share_))
             {
                 searched_.erase(searched);
+                unreached_.erase(room.id);
                 entered_.erase(room.id);
             }
         }
@@ -571,10 +599,11 @@ private:
     double                verify_planned_s_ = 0.0;    // When, s: older sightings prove nothing.
     std::optional<double> began_s_;                   // When this search did, s.
     std::string           target_;
-    std::set<std::pair<int, double>> looked_at_;  // Places looked at up close (Spot::key).
-    std::set<int>                    glanced_;
-    std::set<std::string>            entered_;
-    std::map<std::string, double>    searched_;  // Room id to its area when searched, m^2.
+    std::set<Spot::Key>   looked_at_;  // Up close.
+    std::set<int>         glanced_;
+    std::set<std::string> entered_;
+    std::map<std::string, double> searched_;   // Room id to its area when searched, m^2.
+    std::set<std::string>         unreached_;  // Those of them most of whose floor stayed unseen.
 };
 
 }  // namespace

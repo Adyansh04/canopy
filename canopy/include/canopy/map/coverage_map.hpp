@@ -300,6 +300,9 @@ public:
     /// none ever is.
     [[nodiscard]] double freshSince(double now_s) const;
 
+    /// When any target or surface was last seen well, s; minus infinity if none ever was.
+    [[nodiscard]] double newestSeen() const;
+
     /// When the target at @p index was last seen well, s; minus infinity if never.
     [[nodiscard]] double seenAt(int index) const
     {

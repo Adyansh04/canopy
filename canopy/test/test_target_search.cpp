@@ -62,7 +62,8 @@ struct Search
     ExpectationParams                    expectation;
     std::unique_ptr<ExplorationStrategy> strategy;
     Pose2D                               robot;
-    double                               now_s = 0.0;
+    double                               now_s   = 0.0;
+    bool                                 new_run = false;
 
     explicit Search(Pose2D start)
       : robot(start)
@@ -78,12 +79,15 @@ struct Search
         strategy = registry.make("target_search", Params("strategy.target_search", {}));
     }
 
+    /// Plans on a copy of the coverage map and keeps what the plan wrote off, as the node does.
     [[nodiscard]] StrategyPlan next()
     {
+        CoverageMap copy = coverage;
+        copy.startJournal();
         PlanningContext context{ .world       = &snapshot,
                                  .robot       = robot,
                                  .planner     = &planner,
-                                 .coverage    = &coverage,
+                                 .coverage    = &copy,
                                  .second_look = std::nullopt,
                                  .floor_known = world.cells == kFree,
                                  .target      = "mug",
@@ -92,8 +96,11 @@ struct Search
                                  .room_types  = &types,
                                  .search      = &search,
                                  .approach    = &approach,
-                                 .expectation = &expectation };
-        return strategy->next(context);
+                                 .expectation = &expectation,
+                                 .new_run     = new_run };
+        StrategyPlan    plan = strategy->next(context);
+        coverage.replay(copy.takeJournal());
+        return plan;
     }
 
     /// Stands at @p view and lets the cameras see from it, as the exploration loop does.
@@ -325,6 +332,25 @@ TEST(TargetSearch, LooksFirstWhereAPersonSaidItIs)
     EXPECT_LE(std::hypot(second.plan.viewpoint.x - 2.6, second.plan.viewpoint.y - 4.4), 2.5);
 }
 
+TEST(TargetSearch, LooksAtEachOfTheThingsOnePictureShows)
+{
+    Search run({ 7.5, 4.0, 0.0 });
+    run.snapshot.told = std::make_shared<const std::vector<ToldThing>>(std::vector<ToldThing>{
+        { .words  = "mug",
+          .places = { expectedAt(ExpectedPlace::Why::kSeenThen, 7.4, 4.4),
+                      expectedAt(ExpectedPlace::Why::kSeenThen, 2.6, 4.4) } } });
+    std::set<bool> looked;  // Whether in the room of the second.
+    for (int look = 0; look < 2; ++look)
+    {
+        const StrategyPlan plan = run.next();
+        ASSERT_EQ(plan.plan.status, PlanStatus::kViewpoint) << plan.plan.reason;
+        EXPECT_EQ(plan.plan.viewpoint.kind, ViewpointKind::kVerify) << plan.plan.reason;
+        looked.insert(plan.plan.viewpoint.x < 5.0);
+        run.visit(plan.plan.viewpoint);
+    }
+    EXPECT_EQ(looked.size(), 2U);
+}
+
 TEST(TargetSearch, LooksWhereAGoneOneStoodBeforeAndTakesAnyFindThere)
 {
     Search     run({ 7.5, 4.0, 0.0 });
@@ -415,6 +441,64 @@ TEST(TargetSearch, LooksThroughABuildingAnewThatWasSeenBeforeTheSearch)
     }
     EXPECT_EQ(planned.plan.status, PlanStatus::kDone) << planned.plan.reason;
     EXPECT_EQ(searched.size(), run.rooms->rooms().size());
+}
+
+TEST(TargetSearch, GivesUpOnFloorThatSomethingNewHides)
+{
+    Search run({ 7.5, 4.0, 0.0 });
+    for (int step = 0; step < 80; ++step)
+    {
+        const Plan plan = run.planner.nextCoverage(run.coverage, run.rooms->labels(), run.robot);
+        if (plan.status != PlanStatus::kViewpoint)
+        {
+            break;
+        }
+        run.visit(plan.viewpoint);
+    }
+    // A box stands where the map has floor, which the cameras saw before it came.
+    run.world.box(7.0, 4.0, 8.0, 5.0, 1.0F);
+    run.now_s         = 3600.0;
+    StrategyPlan plan = run.next();
+    for (int step = 0; step < 80 && plan.plan.status == PlanStatus::kViewpoint; ++step)
+    {
+        run.visit(plan.plan.viewpoint);
+        run.now_s += 5.0;
+        plan = run.next();
+    }
+    EXPECT_EQ(plan.plan.status, PlanStatus::kDone) << plan.plan.reason;
+}
+
+TEST(TargetSearch, ARoomNobodyGetsIntoWasNotSearchedInVain)
+{
+    Search     run({ 7.5, 0.9, 0.0 });
+    const auto shut   = run.roomAt(2.5, 4.0);
+    const auto open   = run.roomAt(7.5, 4.0);
+    run.snapshot.plan = run.world.cells.clone();
+    // Its doorway is blocked.
+    run.snapshot.plan(cv::Rect(cellsOf(1.8), cellsOf(1.6), cellsOf(1.4), cellsOf(0.3)))
+        .setTo(kOccupied);
+    StrategyPlan plan = run.next();
+    for (int step = 0; step < 80 && plan.plan.status == PlanStatus::kViewpoint; ++step)
+    {
+        run.visit(plan.plan.viewpoint);
+        run.now_s += 1.0;
+        plan = run.next();
+    }
+    ASSERT_EQ(plan.plan.status, PlanStatus::kDone) << plan.plan.reason;
+    ASSERT_TRUE(plan.in_vain.has_value());
+    EXPECT_THAT(plan.in_vain->rooms, ::testing::Contains(open));
+    EXPECT_THAT(plan.in_vain->rooms, ::testing::Not(::testing::Contains(shut)));
+}
+
+TEST(TargetSearch, StartsAnewOnceTheLastSearchWasGivenUp)
+{
+    Search             run({ 2.5, 0.9, 0.0 });
+    const StrategyPlan first = run.next();
+    ASSERT_EQ(first.plan.viewpoint.kind, ViewpointKind::kLookAround);  // On entering the corridor.
+    run.visit(first.plan.viewpoint);
+    EXPECT_NE(run.next().plan.viewpoint.kind, ViewpointKind::kLookAround);
+    run.new_run = true;
+    EXPECT_EQ(run.next().plan.viewpoint.kind, ViewpointKind::kLookAround);
 }
 
 TEST(TargetSearch, EndsWhenEveryRoomIsSearchedWithoutAFind)

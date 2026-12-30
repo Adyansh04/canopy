@@ -140,8 +140,10 @@ struct Viewpoint
     double              cost   = 0.0;  ///< Predicted time, s.
     std::vector<int>    predicted;     ///< Target cells it should see; surfaces offset by cells.
     GridGeometry        grid;          ///< The grid `predicted` indexes.
-    bool                coverage = false;  ///< Of the camera pass, whose outcomes rooms count.
-    ViewpointKind       kind     = ViewpointKind::kCoverage;
+    /// When the newest thing seen before it was planned was seen, s: what is seen since is its.
+    double        seen_by_s = -std::numeric_limits<double>::infinity();
+    bool          coverage  = false;  ///< Of the camera pass, whose outcomes rooms count.
+    ViewpointKind kind      = ViewpointKind::kCoverage;
 };
 
 enum class PlanStatus : std::uint8_t

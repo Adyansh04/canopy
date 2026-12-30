@@ -249,6 +249,9 @@ void ViewpointPlanner::report(CoverageMap& coverage, std::uint32_t id, bool reac
         const GridGeometry& grid      = coverage.geometry();
         const bool          same_grid = grid == issued->grid;
         const int           count     = static_cast<int>(issued->grid.cellCount());
+        // A search plans on a copy that forgot what was seen before it began: what the live map
+        // counts as seen since then alone was seen.
+        const auto unseen = [&](double seen_s) { return seen_s <= issued->seen_by_s; };
         for (const int target : issued->predicted)
         {
             const bool surface = target >= count;
@@ -260,13 +263,16 @@ void ViewpointPlanner::report(CoverageMap& coverage, std::uint32_t id, bool reac
             }
             if (!surface)
             {
-                if (coverage.pending(index) && coverage.countAttempt(index) >= params_.max_attempts)
+                if (coverage.kind(index) != TargetKind::kNone && !coverage.unobservable(index) &&
+                    (coverage.pending(index) || unseen(coverage.seenAt(index))) &&
+                    coverage.countAttempt(index) >= params_.max_attempts)
                 {
                     coverage.markUnobservable(index);
                 }
             }
             else if (
-                coverage.surfacePending(index) &&
+                coverage.surfaceAt(index) >= 0 && !coverage.surfaceUnobservable(index) &&
+                (coverage.surfacePending(index) || unseen(coverage.surfaceSeenAt(index))) &&
                 coverage.countSurfaceAttempt(index) >= params_.max_attempts)
             {
                 coverage.markSurfaceUnobservable(index);

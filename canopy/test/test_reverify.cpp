@@ -49,7 +49,8 @@ struct Patrol
     ExpectationParams                    expectation;
     std::unique_ptr<ExplorationStrategy> strategy;
     Pose2D                               robot{ 2.5, 3.0, 0.0 };
-    double                               now_s = 3.0 * kDay;
+    double                               now_s   = 3.0 * kDay;
+    bool                                 new_run = false;
     std::optional<SecondLookView>        second_look;  // One that is due.
 
     explicit Patrol(std::map<std::string, ParamValue> params = {})
@@ -98,7 +99,8 @@ struct Patrol
                                  .room_types  = &types,
                                  .search      = &search,
                                  .approach    = &approach,
-                                 .expectation = &expectation };
+                                 .expectation = &expectation,
+                                 .new_run     = new_run };
         return strategy->next(context);
     }
 
@@ -368,6 +370,16 @@ TEST(Reverify, EndsWhenItsTimeIsUp)
     patrol.now_s += 61.0;
     EXPECT_EQ(patrol.next().plan.status, PlanStatus::kDone);
     // The next patrol has its own.
+    EXPECT_EQ(patrol.next().plan.status, PlanStatus::kViewpoint);
+}
+
+TEST(Reverify, StartsAnewOnceTheLastPatrolWasGivenUp)
+{
+    Patrol patrol           = Patrol::fresh({ { "budget_s", 60.0 } });
+    patrol.snapshot.objects = { thing(4, 8.5, 6.0, 0.0), thing(5, 1.0, 6.0, 0.0) };
+    EXPECT_EQ(patrol.next().plan.status, PlanStatus::kViewpoint);
+    patrol.now_s += 600.0;
+    patrol.new_run = true;
     EXPECT_EQ(patrol.next().plan.status, PlanStatus::kViewpoint);
 }
 
