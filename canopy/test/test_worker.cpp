@@ -5,6 +5,7 @@
 #include <chrono>
 #include <future>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -69,6 +70,16 @@ TEST(Worker, RunsWhatIsQueuedBeforeItStops)
         }
     }
     EXPECT_EQ(ran.load(), 5);
+}
+
+TEST(Worker, AJobThatFailsEndsOnlyItself)
+{
+    std::atomic<int> ran{ 0 };
+    Worker           worker("canopy_test", 10);
+    ASSERT_TRUE(worker.post([] { throw std::runtime_error("no such picture"); }));
+    ASSERT_TRUE(worker.post([&] { ++ran; }));
+    worker.flush();
+    EXPECT_EQ(ran.load(), 1);
 }
 
 TEST(Worker, RunsJobsOffTheCallersThread)

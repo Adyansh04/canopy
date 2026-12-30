@@ -230,6 +230,7 @@ private:
         double                                  stamp_s = 0.0;
         sensor_msgs::msg::Image::ConstSharedPtr color;
         std::vector<HiddenArea>                 hidden;
+        Eigen::Vector2d                         from{ 0.0, 0.0 };  // The camera, map frame.
     };
 
     /// A camera_masks source as it runs: its depth, camera info, colour and instance-mask topics,
@@ -238,21 +239,26 @@ private:
     {
         CameraFeed(std::string feed_name, bool credits_coverage, double history_s);
 
-        std::string                     name;
-        std::size_t                     place  = 0;  // Its place in cameras_, as looks name it.
-        SourceId                        source = 0;  // Its place among the sources.
-        std::size_t                     robot  = 0;  // Index into robots_ of its robot.
-        std::string                     depth_topic;
-        std::string                     info_topic;
-        std::string                     color_topic;
-        std::string                     masks_topic;
-        bool                            coverage    = true;   // Its depth credits camera coverage.
-        bool                            mount_moves = false;  // On an arm: read again where held.
+        std::string name;
+        std::size_t place  = 0;  // Its place in cameras_, as looks name it.
+        SourceId    source = 0;  // Its place among the sources.
+        std::size_t robot  = 0;  // Index into robots_ of its robot.
+        std::string depth_topic;
+        std::string info_topic;
+        std::string color_topic;
+        std::string masks_topic;
+        bool        coverage    = true;   // Its depth credits camera coverage.
+        bool        mount_moves = false;  // On an arm: read again where held.
+        // Its detector takes the stream, so that masks come of a robot that walks, too.
+        bool                            on_the_move = false;
         std::optional<Intrinsics>       intrinsics;
         std::optional<CameraModel>      model;  // Its mount, once TF has it.
         std::string                     frame;  // The depth frame's id.
         canopy_perception::DepthHistory depth_history;
         canopy_perception::DepthHistory color_history;
+        // Every frame of the last moments, for the masks of a detector on the stream (on_the_move).
+        canopy_perception::DepthHistory                                      every_depth;
+        canopy_perception::DepthHistory                                      every_color;
         std::deque<sensor_msgs::msg::Image::ConstSharedPtr>                  pending_depth;
         std::deque<canopy_msgs::msg::InstanceMaskArray::ConstSharedPtr>      pending_masks;
         rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr             depth_sub;
@@ -267,8 +273,10 @@ private:
         std::deque<sensor_msgs::msg::Image::ConstSharedPtr> pending_color;
         // Keyframes given to the detector whose masks have not come back, oldest first.
         std::deque<Keyframe> keyframes;
-        // The frame its detector looks for the tracked thing in, until it answers.
+        // The frame its detector looks for the tracked thing in, until it answers; and the stamps
+        // of all such frames whose answers are still out, those of earlier targets too.
         std::optional<Keyframe> tracked;
+        std::vector<double>     track_asked;
         // Its newest still picture that a detector has looked at, and who passes in it.
         std::optional<ShownFrame> shown;
         KeyframeChooser           given;  // Which of its frames become keyframes.
@@ -558,6 +566,7 @@ private:
         SavedWorld                world;
         Crops                     crops;
         cv::Mat                   plan;         // The floor plan.
+        cv::Mat                   kept_out;     // Its cells the keep-out mask closes, non-zero.
         cv::Mat                   room_labels;  // The rooms on the plan, for the picture.
         std::vector<RenderRoom>   rooms;
         std::vector<RouteRoom>    route_rooms;  // By room label, from 1.
@@ -651,8 +660,11 @@ private:
     void storeCrop(
         const MappedObject& object, const sensor_msgs::msg::Image& color, const MaskInput& mask,
         double score, double bearing);
-    /// Keeps the newest colour frame of robot @p robot as a view of the room it stands in.
+    /// Keeps a picture of the room robot @p robot stands in: the newest, or the one whose masks
+    /// come next.
     void storeRoomView(std::size_t robot);
+    /// Keeps a frame as a view of the room it was taken in.
+    void pictureRoom(const ShownFrame& shown);
     /// A second look chosen on the fusion thread: where to stand, and which glimpses to face.
     struct SecondLook
     {
@@ -676,7 +688,8 @@ private:
         std::string                           target;
         std::string                           room_id;
         double                                now_s            = 0.0;
-        double                                map_changed_s    = 0.0;  // SLAM's last new map.
+        bool                                  new_run          = false;  // As PlanningContext's.
+        double                                map_changed_s    = 0.0;    // SLAM's last new map.
         std::uint64_t                         journals_applied = 0;
         std::chrono::steady_clock::time_point started;
     };
@@ -738,9 +751,17 @@ private:
         CameraFeed& camera, const DepthView& seen,
         const sensor_msgs::msg::Image::ConstSharedPtr& color,
         const std::vector<HiddenArea>&                 hidden);
-    /// The ids of the rooms a view shows a good part of.
-    [[nodiscard]] std::vector<std::string>
-    roomsShown(const DepthImage& depth, const Intrinsics& k, const Eigen::Isometry3d& pose) const;
+    /// The views of a room, nullptr for all, and of a time, zero for an open end.
+    [[nodiscard]] ViewFilter filterOf(
+        const Room* room, const builtin_interfaces::msg::Time& since,
+        const builtin_interfaces::msg::Time& until) const;
+    /// A view as messages have it, with the rooms it shows a good part of as they are now.
+    [[nodiscard]] canopy_msgs::msg::SavedView messageOf(const SavedView& view) const;
+    /// Whether somebody has asked to forget the pictures of @p at, map frame, taken at @p stamp_s,
+    /// while its masks were out.
+    [[nodiscard]] bool isForgotten(double stamp_s, const Eigen::Vector2d& at) const;
+    /// The same for what a whole frame shows.
+    [[nodiscard]] bool isForgotten(const DepthView& seen) const;
     /// Reads the search's next view, or ends the search.
     void lookThroughNextView();
     /// Asks the segmenter about view @p number, as read.
@@ -753,9 +774,9 @@ private:
     void finishViewSearch();
     /// Gives up on a view the segmenter does not answer for.
     void stepViewSearch();
-    /// The object the map has at @p point, map frame, other than a table or shelf; nullptr for
-    /// none.
-    [[nodiscard]] const MappedObject* objectAt(const Eigen::Vector3d& point) const;
+    /// The object the map has where something of box @p box, map frame, was found, and of about its
+    /// size, other than a table or shelf; nullptr for none.
+    [[nodiscard]] const MappedObject* objectLike(const Eigen::AlignedBox3d& box) const;
     /// A picture kept of a place, as messages have it.
     struct Picture
     {
@@ -894,9 +915,15 @@ private:
     std::vector<std::size_t> source_robots_;   // Each source's robot, by source id.
     std::vector<std::string> strategy_names_;  // The strategies parameter.
     std::string              default_strategy_ = "room_by_room";
-    // Made at configure; next() runs on the planner's thread only.
-    // Each robot's own strategies, by name: a strategy keeps the state of one exploration.
-    std::vector<std::map<std::string, std::unique_ptr<ExplorationStrategy>, std::less<>>> strategies_;
+    /// A strategy, whose next() runs on the planner's thread only, and when it was last asked, s.
+    struct StrategyRun
+    {
+        std::unique_ptr<ExplorationStrategy> strategy;
+        double                               asked_s = -std::numeric_limits<double>::infinity();
+    };
+    // Each robot's own strategies, by name, made at configure: a strategy keeps the state of one
+    // exploration.
+    std::vector<std::map<std::string, StrategyRun, std::less<>>> strategies_;
     std::vector<SourceFeed> sources_;  // Besides cameras, configure to cleanup.
 
     std::deque<CameraFeed> cameras_;  // A deque: callbacks hold references into it.
@@ -904,11 +931,13 @@ private:
     /// A robot the world model serves: its base for its pose, its odometry for its stillness.
     struct RobotFeed
     {
-        std::string                                              id;  // Empty with one robot.
-        std::string                                              base_frame;
-        std::string                                              odom_topic;
-        PaceKeeper                                               pace;
-        std::deque<MotionSample>                                 motion{};
+        std::string              id;  // Empty with one robot.
+        std::string              base_frame;
+        std::string              odom_topic;
+        PaceKeeper               pace;
+        std::deque<MotionSample> motion{};
+        /// When it stopped for a look whose masks are to bring its room's picture, s.
+        double room_view_due_s = -std::numeric_limits<double>::infinity();
         rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odometry_sub{};
         std::optional<Pace>                                      noted_pace{};  // Last logged.
         /// TF frames of its arms and hands: a detection around one is the robot itself.
@@ -947,7 +976,7 @@ private:
     TargetTrackerParams      track_params_;
     double                   track_max_depth_ = 8.0;  // Farther depth is no use for a target, m.
     double                   track_answer_s_ = 1.0;  // An answer later than this is not waited for.
-    std::vector<std::string> passing_labels_;
+    std::vector<std::string> passing_labels_{ "person" };
     double                   passing_forget_s_ = 8.0;
     std::optional<Passers>   passers_;  // Set once the parameters are read.
     // The last frame whose detections were searched for them, s; 0 before the first.
@@ -1062,7 +1091,9 @@ private:
     // The pictures kept; null without a world_dir or with views.enabled off. The saver's thread
     // writes and reads their files.
     std::unique_ptr<ViewStore>  views_;
-    std::unique_ptr<ViewSearch> view_search_;  // While one is under way.
+    bool                        views_open_ = false;  // Whether they are those of this map.
+    std::unique_ptr<ViewSearch> view_search_;         // While one is under way.
+    std::vector<ViewFilter>     forgotten_;  // Asked for lately, for frames still on their way.
     KeyframeRule view_rule_{ .min_turn_rad = 0.26, .min_move_m = 0.5, .period_s = 300.0 };
     bool         views_enabled_      = true;
     double       views_max_mb_       = 2000.0;

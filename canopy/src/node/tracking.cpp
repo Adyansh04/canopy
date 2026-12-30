@@ -122,6 +122,10 @@ void WorldModelNode::askTracked(
                   .map_from_camera = *pose,
                   .map_from_base   = mapFrom(robots_[camera.robot].base_frame, color->header.stamp),
                   .body            = bodyAt(camera.robot, color->header.stamp) };
+    std::erase_if(camera.track_asked, [&](double asked) {
+        return stamp - asked > keyframe_max_age_s_;
+    });
+    camera.track_asked.push_back(stamp);
     auto detect       = std::make_unique<canopy_msgs::msg::DetectRequest>();
     detect->image     = *color;
     detect->also      = { tracking_->label };
@@ -132,10 +136,17 @@ void WorldModelNode::askTracked(
 
 bool WorldModelNode::takeTracked(CameraFeed& camera, const canopy_msgs::msg::InstanceMaskArray& masks)
 {
-    if (!camera.tracked ||
-        std::abs(camera.tracked->stamp_s - seconds(masks.header.stamp)) > kSameStampS)
+    const double stamp = seconds(masks.header.stamp);
+    const auto   same  = [stamp](double asked) { return std::abs(asked - stamp) <= kSameStampS; };
+    if (std::erase_if(camera.track_asked, same) == 0)
     {
         return false;
+    }
+    // Late, or for an earlier target. The detector was asked for that target alone: whoever stands
+    // in view, and all else, is missing from its answer, so it is no frame for the map either.
+    if (!camera.tracked || !same(camera.tracked->stamp_s))
+    {
+        return true;
     }
     const Keyframe frame = std::move(*camera.tracked);
     camera.tracked.reset();

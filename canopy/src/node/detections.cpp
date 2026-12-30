@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <opencv2/imgcodecs.hpp>
@@ -207,11 +208,9 @@ void WorldModelNode::integrateMasks(
             ++mask_tally_.idle;
             return;
         }
-        const auto beside = [&](const canopy_perception::DepthHistory& frames) {
-            return motion == FrameMotion::kMoving ? frames.at(stamp, detail::kSameViewS) :
-                                                    frames.at(stamp);
-        };
-        depth = beside(camera.depth_history);
+        camera.on_the_move = true;
+        const bool moving  = motion == FrameMotion::kMoving;
+        depth              = (moving ? camera.every_depth : camera.depth_history).at(stamp);
         if (depth == nullptr)
         {
             ++mask_tally_.no_depth;
@@ -220,7 +219,7 @@ void WorldModelNode::integrateMasks(
         pose  = mapFrom(depth->header.frame_id, depth->header.stamp);
         base  = mapFrom(robots_[camera.robot].base_frame, masks.header.stamp);
         body  = bodyAt(camera.robot, masks.header.stamp);
-        color = beside(camera.color_history);
+        color = (moving ? camera.every_color : camera.color_history).at(stamp);
     }
     auto view = depthView(*depth);
     if (!pose || !view || masks.image_width != depth->width || masks.image_height != depth->height)
@@ -342,7 +341,8 @@ void WorldModelNode::integrateMasks(
             continue;
         }
         const double bearing = bearingTo(object->box_centre, eye);
-        if (outcome.best_view || crops_.wants(object->id, outcome.view_score, bearing))
+        if ((outcome.best_view || crops_.wants(object->id, outcome.view_score, bearing)) &&
+            !isForgotten(stamp, object->box_centre))
         {
             storeCrop(*object, *color, inputs[lifted_from[index]], outcome.view_score, bearing);
         }
@@ -354,10 +354,19 @@ void WorldModelNode::integrateMasks(
         cropUnseen(seen, *color);
     }
     coverage_.setSurfaces(objects_.surfaces());
-    if (motion == FrameMotion::kStill)
+    if (motion == FrameMotion::kStill && !isForgotten(seen))
     {
         keepView(camera, seen, color, hidden);
-        camera.shown = ShownFrame{ .stamp_s = stamp, .color = color, .hidden = hidden };
+        camera.shown = ShownFrame{ .stamp_s = stamp,
+                                   .color   = color,
+                                   .hidden  = hidden,
+                                   .from    = seen.map_from_camera.translation().head<2>() };
+        double& due  = robots_[camera.robot].room_view_due_s;
+        if (color != nullptr && std::abs(stamp - due) < kRoomViewAge)
+        {
+            due = -std::numeric_limits<double>::infinity();
+            pictureRoom(*camera.shown);
+        }
     }
 }
 
@@ -367,7 +376,8 @@ void WorldModelNode::cropUnseen(const DepthView& view, const sensor_msgs::msg::I
     for (const MappedObject& object : std::as_const(objects_).objects())
     {
         if (taken >= kCropsPerFrame || object.state != ObjectState::kActive ||
-            !objects_.confirmed(object) || crops_.contains(object.id))
+            !objects_.confirmed(object) || crops_.contains(object.id) ||
+            isForgotten(view.stamp, object.box_centre))
         {
             continue;
         }
@@ -437,11 +447,9 @@ void WorldModelNode::storeCrop(
 
 void WorldModelNode::storeRoomView(std::size_t robot)
 {
-    const auto  pose = robotPose(robot);
-    const Room* room = pose ? rooms_.byLabel(rooms_.labelAt(pose->x, pose->y)) : nullptr;
+    const double now_s = now().seconds();
     // Its first camera listed that has colour: a room is typed from one view per stop. With people
     // to hide it is a picture a detector has looked at, taken here.
-    ShownFrame shown;
     for (const CameraFeed& camera : cameras_)
     {
         if (camera.robot != robot)
@@ -450,17 +458,30 @@ void WorldModelNode::storeRoomView(std::size_t robot)
         }
         if (passing_labels_.empty())
         {
-            shown.color = camera.color_history.atOrBefore(now().seconds());
+            const auto pose  = robotPose(robot);
+            const auto color = camera.color_history.atOrBefore(now_s);
+            if (pose && color != nullptr)
+            {
+                pictureRoom({ .stamp_s = now_s,
+                              .color   = color,
+                              .hidden  = {},
+                              .from    = { pose->x, pose->y } });
+                return;
+            }
         }
-        else if (camera.shown && now().seconds() - camera.shown->stamp_s < kRoomViewAge)
+        else if (camera.shown && now_s - camera.shown->stamp_s < kRoomViewAge)
         {
-            shown = *camera.shown;
-        }
-        if (shown.color != nullptr)
-        {
-            break;
+            pictureRoom(*camera.shown);
+            return;
         }
     }
+    // The detector still has this stop's frame: its answer brings the picture.
+    robots_[robot].room_view_due_s = now_s;
+}
+
+void WorldModelNode::pictureRoom(const ShownFrame& shown)
+{
+    const Room* room = rooms_.byLabel(rooms_.labelAt(shown.from.x(), shown.from.y()));
     if (room == nullptr || shown.color == nullptr)
     {
         return;

@@ -46,7 +46,7 @@ protected:
         SavedView made;
         made.stamp_s         = stamp_s;
         made.camera          = "head";
-        made.rooms           = { "R1" };
+        made.shows           = { { 0, 0, 10 } };
         made.intrinsics      = camera_.intrinsics;
         made.map_from_camera = camera_.pose(x, 0.0, yaw);
         return made;
@@ -86,7 +86,7 @@ protected:
 TEST_F(SavedViews, ComeBackAsTheyWereSaved)
 {
     SavedView kept = view(100.25, 1.5, 0.7);
-    kept.rooms     = { "R1", "R4" };
+    kept.shows     = { { -3, 0, 7 }, { 12, -1, 2 } };
     kept.robot     = "a";
     {
         ViewStore store(directory_, kRoomy);
@@ -98,7 +98,7 @@ TEST_F(SavedViews, ComeBackAsTheyWereSaved)
     const SavedView back = store.views()[0];
     EXPECT_EQ(back.id, "100250_head");
     EXPECT_NEAR(back.stamp_s, 1100.25, 1e-6) << "carried to this session's clock";
-    EXPECT_EQ(back.rooms, kept.rooms);
+    EXPECT_EQ(back.shows, kept.shows);
     EXPECT_EQ(back.robot, "a");
     EXPECT_EQ(back.intrinsics.width, kept.intrinsics.width);
     EXPECT_NEAR(back.intrinsics.fx, kept.intrinsics.fx, 1e-3);
@@ -153,6 +153,23 @@ TEST_F(SavedViews, WhatIsForgottenLeavesNothing)
     EXPECT_EQ(files(), 1U);
 }
 
+TEST_F(SavedViews, ClearedNoFileIsLeftThatAnIndexDoesNotName)
+{
+    ViewStore store(directory_, kRoomy);
+    EXPECT_EQ(store.clear(), 0U);  // There is no folder yet.
+    ASSERT_EQ(keep(store, view(1.0)), "");
+    std::ofstream(directory_ / "views.csv") << "of another form\n";
+    ViewStore later(directory_, kRoomy);
+    EXPECT_NE(later.open(0.0), "");
+    EXPECT_EQ(files(), 3U);  // Not canopy's to judge, until somebody wants all gone.
+    EXPECT_EQ(later.clear(), 0U);
+    EXPECT_EQ(files(), 1U);
+    ASSERT_EQ(keep(later, view(2.0)), "");
+    EXPECT_EQ(later.clear(), 1U);
+    EXPECT_EQ(later.bytes(), 0U);
+    EXPECT_EQ(files(), 1U);
+}
+
 TEST_F(SavedViews, ACrashLeavesNoHalfView)
 {
     {
@@ -194,9 +211,9 @@ TEST_F(SavedViews, OfOneOutlookOnlyTheNewestIsSearched)
                                         view(5.0, 4.1) };
     EXPECT_THAT(viewsToSearch(views, {}, 10), ElementsAre(4U, 3U, 2U));
     EXPECT_THAT(viewsToSearch(views, {}, 2), ElementsAre(4U, 3U));
-    const ViewFilter early{ .room = "", .from_s = 1.5, .to_s = 3.5 };
+    const ViewFilter early{ .in_place = {}, .from_s = 1.5, .to_s = 3.5 };
     EXPECT_THAT(viewsToSearch(views, early, 10), ElementsAre(2U, 1U));
-    const ViewFilter elsewhere{ .room = "R9" };
+    const ViewFilter elsewhere{ .in_place = [](double x, double) { return x > 3.0; } };
     EXPECT_THAT(viewsToSearch(views, elsewhere, 10), IsEmpty());
 }
 
@@ -244,7 +261,53 @@ TEST_F(SavedViews, TheBestViewShowsAThingWholeAndNear)
     const auto next   = bestViewOf(views, {}, mug, 0.75, 0.87, hidden);
     ASSERT_TRUE(next);
     EXPECT_EQ(next->first, 0U);
-    EXPECT_FALSE(bestViewOf(views, { .room = "", .from_s = 2.5 }, mug, 0.75, 0.87, any));
+    EXPECT_FALSE(bestViewOf(views, { .in_place = {}, .from_s = 2.5 }, mug, 0.75, 0.87, any));
+}
+
+TEST_F(SavedViews, AViewIsOfThePlacesItShowsAGoodPartOf)
+{
+    // Nine pixels in ten of it lie in the west, one in the east; a row further off shows nothing.
+    SavedView shown = view(1.0);
+    shown.shows     = { { 0, 0, 60 }, { 1, 0, 31 }, { 8, 2, 9 } };
+    const auto in   = [&](double low, double high) {
+        const ViewFilter filter{ .in_place = [=](double x, double) { return x > low && x < high; } };
+        return filter.passes(shown);
+    };
+    EXPECT_TRUE(in(-1.0, 2.0));
+    EXPECT_FALSE(in(3.0, 9.0)) << "a glimpse through a door";
+    EXPECT_FALSE(in(20.0, 30.0));
+    EXPECT_TRUE(ViewFilter{}.passes(shown));
+
+    // What the depth of a camera on the floor plan's edge shows, all of it ahead.
+    const std::vector<float>     flat(static_cast<std::size_t>(64 * 48), 2.0F);
+    const DepthImage             depth{ flat.data(), 64, 48, 64 };
+    const Intrinsics             k{ 32.0, 32.0, 32.0, 24.0, 64, 48 };
+    const std::vector<ShownCell> cells = cellsShown(depth, k, camera_.pose(0.0, 0.0, 0.0));
+    int                          all   = 0;
+    for (const ShownCell& cell : cells)
+    {
+        EXPECT_GE(cell.x, 0);
+        all += cell.samples;
+    }
+    EXPECT_EQ(all, 16 * 9);
+}
+
+TEST_F(SavedViews, AnotherSessionsInstantOverwritesNothing)
+{
+    {
+        ViewStore store(directory_, kRoomy);
+        ASSERT_EQ(keep(store, view(5.0)), "");
+    }
+    // A simulator's clock starts at zero again.
+    ViewStore store(directory_, kRoomy);
+    ASSERT_EQ(store.open(-100.0), "");
+    ASSERT_EQ(keep(store, view(5.0)), "");
+    EXPECT_THAT(stampsOf(store), ElementsAre(-95.0, 5.0));
+    EXPECT_FALSE(store.picture("5000_head").empty());
+    EXPECT_FALSE(store.picture("5000_head_2").empty());
+    // The same instant of this session still takes the first one's place.
+    ASSERT_EQ(keep(store, view(5.0)), "");
+    EXPECT_THAT(stampsOf(store), ElementsAre(-95.0, 5.0));
 }
 
 }  // namespace

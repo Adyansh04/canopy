@@ -176,7 +176,7 @@ std::optional<SavedWorld> loadWorld(const std::string& directory, std::string& e
  * that does not fit this map is kept rather than saved over.
  * @return An empty string on success, else what failed.
  */
-std::string setAsideWorld(const std::string& directory, std::string& aside);
+std::string setAsideWorld(const std::string& directory, std::string& aside, bool with_views = true);
 
 }  // namespace canopy
 

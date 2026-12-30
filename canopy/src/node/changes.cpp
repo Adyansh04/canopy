@@ -160,10 +160,11 @@ void WorldModelNode::onChangeReport(
         const bool   unseen = change.kind == Change::Kind::kUnseen;
         const double until  = fresh ? change.stamp - kMoment : change.seen_before + kMoment;
         // Of its new place, only from when it is sure to stand there.
-        const double from = moved && !object.sighting_stamps.empty() ?
-                                object.sighting_stamps.front() :
-                            unseen ? since :
-                                     change.stamp;
+        const double from =
+            moved && !object.sighting_stamps.empty() ?
+                std::max(object.sighting_stamps.front(), change.seen_before + (2.0 * kMoment)) :
+            unseen ? since :
+                     change.stamp;
         if (const auto before = pictureOf(views, -kEver, until, change.before, false))
         {
             out.before     = before->view;
@@ -214,12 +215,14 @@ void WorldModelNode::onJudgeChange(
     const double      now_s = now().seconds();
     const std::string by    = request->said_by.empty() ? "a person" : request->said_by;
     const bool        gone  = *kind == Kind::kMissing || *kind == Kind::kReplaced;
-    if (*kind == Kind::kMoved && object->cameFrom() == nullptr)
+    // What is only taken to have moved with its table has left no place of its own.
+    const bool rode_along = object->guess() != nullptr;
+    if (*kind == Kind::kMoved && !rode_along && object->cameFrom() == nullptr)
     {
         response->message = std::format("{} was not moved from anywhere", request->object_id);
         return;
     }
-    if (*kind == Kind::kMoved && !request->right)
+    if (*kind == Kind::kMoved && !request->right && !rode_along)
     {
         const int other = objects_.partMove(id, by, now_s);
         // The crop shows what was found at the new place.

@@ -117,7 +117,7 @@ void WorldModelNode::onNextViewpoint(
         return;
     }
     robots_[*asker].pace.exploring(now().seconds());
-    ExplorationStrategy& strategy = *found->second;
+    ExplorationStrategy& strategy = *found->second.strategy;
     const StrategyNeeds  needs    = strategy.needs();
     if (needs.target && request->target.empty())
     {
@@ -132,6 +132,9 @@ void WorldModelNode::onNextViewpoint(
         refuse(Response::STATUS_UNAVAILABLE, "no camera mount on TF yet");
         return;
     }
+    // Nobody says when a run is given up: it is once the robot no longer counts as exploring.
+    const double now_s   = now().seconds();
+    const bool   new_run = now_s - std::exchange(found->second.asked_s, now_s) > pace_idle_s_;
     // The plan reads the world as it is now, journals replayed here included.
     publishSnapshot();
     PlanJob job{ .strategy         = &strategy,
@@ -142,7 +145,8 @@ void WorldModelNode::onNextViewpoint(
                  .floor_known      = {},
                  .target           = request->target,
                  .room_id          = request->room_id,
-                 .now_s            = now().seconds(),
+                 .now_s            = now_s,
+                 .new_run          = new_run,
                  .map_changed_s    = last_map_change_.seconds(),
                  .journals_applied = journals_applied_,
                  .started          = std::chrono::steady_clock::now() };
@@ -204,6 +208,7 @@ WorldModelNode::PlanOutcome WorldModelNode::runPlan(PlanJob job)
                              .search      = &search_,
                              .approach    = &robots_[job.asker].approach,
                              .expectation = &objects_.params().expectation,
+                             .new_run     = job.new_run,
                              .robot_id    = robots_[job.asker].id,
                              .claims      = claims_.get() };
     if (job.second_look)

@@ -12,6 +12,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <map>
 #include <opencv2/imgcodecs.hpp>
 #include <set>
 #include <sstream>
@@ -30,12 +31,15 @@ constexpr const char* kIndex   = "views.csv";
 constexpr const char* kPicture = ".jpg";
 constexpr const char* kDepth   = ".png";
 constexpr const char* kHeading =
-    "id,stamp_s,camera,robot,rooms,width,height,fx,fy,cx,cy,x,y,z,qx,qy,qz,qw";
+    "id,stamp_s,camera,robot,shows,width,height,fx,fy,cx,cy,x,y,z,qx,qy,qz,qw";
 constexpr std::size_t kFields = 18;
 
 /// Views from this near one another, this much the same way, show the same.
 constexpr double kSamePlaceM = 0.6;
 constexpr double kSameWayRad = 0.35;
+
+/// Depth past this, m, is too coarse to tell what a view shows.
+constexpr double kShownDepthM = 6.0;
 
 /// A box that shows smaller than this, pixels, cannot be made out.
 constexpr int kSmallest = 14;
@@ -45,10 +49,10 @@ constexpr std::size_t kMostRead = 6;
 
 std::string rowOf(const SavedView& view)
 {
-    std::string rooms;
-    for (const std::string& room : view.rooms)
+    std::string shows;
+    for (const ShownCell& cell : view.shows)
     {
-        rooms += (rooms.empty() ? "" : ";") + room;
+        shows += std::format("{}{}:{}:{}", shows.empty() ? "" : ";", cell.x, cell.y, cell.samples);
     }
     const Intrinsics&        k = view.intrinsics;
     const Eigen::Vector3d    t = view.map_from_camera.translation();
@@ -60,7 +64,7 @@ std::string rowOf(const SavedView& view)
         view.stamp_s,
         view.camera,
         view.robot,
-        rooms,
+        shows,
         k.width,
         k.height,
         k.fx,
@@ -99,11 +103,16 @@ std::optional<SavedView> viewFrom(const std::string& row)
     {
         const auto number = [&](std::size_t at) { return std::stod(field[at]); };
         SavedView  view;
-        view.id         = field[0];
-        view.stamp_s    = number(1);
-        view.camera     = field[2];
-        view.robot      = field[3];
-        view.rooms      = split(field[4], ';');
+        view.id      = field[0];
+        view.stamp_s = number(1);
+        view.camera  = field[2];
+        view.robot   = field[3];
+        for (const std::string& cell : split(field[4], ';'))
+        {
+            const std::vector<std::string> part = split(cell, ':');
+            view.shows.push_back(
+                { std::stoi(part.at(0)), std::stoi(part.at(1)), std::stoi(part.at(2)) });
+        }
         view.intrinsics = { number(7),  number(8),           number(9),
                             number(10), std::stoi(field[5]), std::stoi(field[6]) };
         const Eigen::Quaterniond turn(number(17), number(14), number(15), number(16));
@@ -148,6 +157,29 @@ void ViewStore::erase(const SavedView& view) const
     std::filesystem::remove(fileOf(view.id, kDepth), ignored);
 }
 
+void ViewStore::sweep() const
+{
+    std::set<std::string> known{ kIndex };
+    for (const SavedView& view : views_)
+    {
+        known.insert(view.id + kPicture);
+        known.insert(view.id + kDepth);
+    }
+    std::error_code                    error;
+    std::vector<std::filesystem::path> strays;
+    for (const auto& entry : std::filesystem::directory_iterator(directory_, error))
+    {
+        if (!known.contains(entry.path().filename().string()))
+        {
+            strays.push_back(entry.path());
+        }
+    }
+    for (const std::filesystem::path& stray : strays)
+    {
+        std::filesystem::remove(stray, error);
+    }
+}
+
 std::string ViewStore::writeIndex() const
 {
     std::string text = std::string(kHeading) + "\n";
@@ -175,7 +207,6 @@ std::string ViewStore::open(double shift_s)
     {
         return (directory_ / kIndex).string() + " is not an index of views";
     }
-    std::set<std::string> known{ kIndex };
     while (std::getline(index, row))
     {
         std::optional<SavedView> view = viewFrom(row);
@@ -199,24 +230,11 @@ std::string ViewStore::open(double shift_s)
             continue;
         }
         view->stamp_s += shift_s;
-        known.insert(view->id + kPicture);
-        known.insert(view->id + kDepth);
         bytes_ += view->bytes;
         views_.push_back(std::move(*view));
     }
     index.close();  // writeIndex() replaces the file; one still open lingers on a network drive.
-    std::vector<std::filesystem::path> strays;
-    for (const auto& entry : std::filesystem::directory_iterator(directory_, error))
-    {
-        if (!known.contains(entry.path().filename().string()))
-        {
-            strays.push_back(entry.path());
-        }
-    }
-    for (const std::filesystem::path& stray : strays)
-    {
-        std::filesystem::remove(stray, error);
-    }
+    sweep();
     std::ranges::stable_sort(views_, {}, &SavedView::stamp_s);
     return writeIndex();
 }
@@ -232,8 +250,21 @@ std::string ViewStore::add(SavedView view, const cv::Mat& colour, const cv::Mat&
     {
         return "not a picture with its depth";
     }
-    view.id    = std::format("{}_{}", std::llround(view.stamp_s * 1e3), view.camera);
-    view.bytes = picture.size() + distances.size();
+    const std::string instant = std::format("{}_{}", std::llround(view.stamp_s * 1e3), view.camera);
+    view.id                   = instant;
+    view.bytes                = picture.size() + distances.size();
+    {
+        const std::scoped_lock lock(mutex_);
+        // A simulator's clock starts again: the same instant of an earlier session is another view.
+        const auto taken = [&] {
+            const auto same = std::ranges::find(views_, view.id, &SavedView::id);
+            return same != views_.end() && same->stamp_s != view.stamp_s;
+        };
+        for (int n = 2; taken(); ++n)
+        {
+            view.id = std::format("{}_{}", instant, n);
+        }
+    }
     std::error_code error;
     std::filesystem::create_directories(directory_, error);
     if (error || !detail::writeWhole(fileOf(view.id, kPicture), textOf(picture)).empty() ||
@@ -324,6 +355,17 @@ std::size_t ViewStore::forget(const std::function<bool(const SavedView&)>& which
     return forgotten;
 }
 
+std::size_t ViewStore::clear()
+{
+    const std::scoped_lock lock(mutex_);
+    const std::size_t      count = views_.size();
+    views_.clear();
+    bytes_ = 0;
+    sweep();
+    std::ignore = writeIndex();
+    return count;
+}
+
 std::uint64_t ViewStore::bytes() const
 {
     const std::scoped_lock lock(mutex_);
@@ -332,8 +374,51 @@ std::uint64_t ViewStore::bytes() const
 
 bool ViewFilter::passes(const SavedView& view) const
 {
-    return view.stamp_s >= from_s && view.stamp_s <= to_s &&
-           (room.empty() || std::ranges::find(view.rooms, room) != view.rooms.end());
+    if (view.stamp_s < from_s || view.stamp_s > to_s)
+    {
+        return false;
+    }
+    int in  = 0;
+    int all = 0;
+    for (const ShownCell& cell : view.shows)
+    {
+        all += cell.samples;
+        in += in_place && in_place((cell.x + 0.5) * kShownCellM, (cell.y + 0.5) * kShownCellM) ?
+                  cell.samples :
+                  0;
+    }
+    return !in_place || (in > 0 && in >= kShownShare * all);
+}
+
+std::vector<ShownCell> cellsShown(
+    const DepthImage& depth, const Intrinsics& intrinsics, const Eigen::Isometry3d& map_from_camera)
+{
+    std::map<std::pair<int, int>, int> cells;
+    constexpr int                      kAcross = 16;
+    constexpr int                      kDown   = 9;
+    for (int n = 0; n < kAcross * kDown; ++n)
+    {
+        const int   u = ((2 * (n % kAcross)) + 1) * depth.width / (2 * kAcross);
+        const int   v = ((2 * (n / kAcross)) + 1) * depth.height / (2 * kDown);
+        const float z = depth.at(u, v);
+        if (!std::isfinite(z) || z <= 0.0F || z > kShownDepthM)
+        {
+            continue;
+        }
+        const Eigen::Vector3d point = map_from_camera * Eigen::Vector3d(
+                                                            (u - intrinsics.cx) * z / intrinsics.fx,
+                                                            (v - intrinsics.cy) * z / intrinsics.fy,
+                                                            z);
+        ++cells[{ static_cast<int>(std::floor(point.x() / kShownCellM)),
+                  static_cast<int>(std::floor(point.y() / kShownCellM)) }];
+    }
+    std::vector<ShownCell> shown;
+    shown.reserve(cells.size());
+    for (const auto& [at, samples] : cells)
+    {
+        shown.push_back({ at.first, at.second, samples });
+    }
+    return shown;
 }
 
 std::vector<std::size_t>

@@ -220,6 +220,7 @@ class Stage:
         # The detector reads the camera itself, twice a second, and answers no request.
         self.streams = False
         self._frame_count = 0
+        self.held: list[InstanceMaskArray] | None = None  # Answers kept back, while it is a list.
         self.grey: np.ndarray | None = None  # What its colour pictures show, for one grey else.
         self.body: dict[str, tuple[float, float, float]] = {}  # Frames of the robot, in the map.
         self.requests: list[DetectRequest] = []
@@ -274,7 +275,14 @@ class Stage:
         words = [*self.listed, *request.also]
         for stamp, boxes, shown in self._streamed:
             if stamp == request.image.header.stamp:
-                self._masks.publish(masks_of(boxes, shown, words, request.image))
+                self.answer(masks_of(boxes, shown, words, request.image))
+
+    def answer(self, masks: InstanceMaskArray) -> None:
+        """The detector's answer goes out, or is kept back."""
+        if self.held is None:
+            self._masks.publish(masks)
+        else:
+            self.held.append(masks)
 
     def show(self, *boxes: Box) -> None:
         """Puts boxes into the scene, and plays on until all its images show them."""

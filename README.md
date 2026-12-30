@@ -14,9 +14,9 @@ names one.
 
 **Maps a building**
 
-- Rooms and the doorways between them, cut from the SLAM map and typed by what is in them
-  (kitchen, office), with a floor plan whose walls are closed. An open room people use as two is two,
-  and a drawing of the building outlines and names them all in three clicks.
+- Rooms and the doorways between them, cut from the SLAM map and typed by what is in them (kitchen,
+  office), with a floor plan whose walls are closed. An open room people use as two is two, and a
+  drawing of the building outlines and names them all in three clicks.
 - Objects from an open-vocabulary detector: masks and depth lifted into 3D boxes, confirmed by a
   second sighting, merged when two views see one thing, and named by a vision-language model.
 - Camera coverage: how much of each room's floor the cameras have seen, and when.

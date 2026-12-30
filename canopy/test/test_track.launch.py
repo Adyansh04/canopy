@@ -82,7 +82,26 @@ class TestTrack(unittest.TestCase):
         self.stage.play(1.0)
         self.assertEqual(self.roll("cart", [2.5], 3.0), [])
 
-    def test_3_what_it_cannot_do_it_says(self) -> None:
+    def test_3_an_answer_that_comes_too_late_is_no_frame_for_the_map(self) -> None:
+        cart = scene.on_table("cart", 2.5, 3.0, (0.2, 0.2, 0.2))
+        self.assertTrue(
+            self.stage.call(self.track, Track.Request(target="cart", for_s=30.0)).success
+        )
+        self.stage.held = []
+        self.stage.show(cart)
+        self.stage.play(3.5)  # One request each track.answer_s, 1 s.
+        late, self.stage.held = self.stage.held, None
+        self.assertTrue(self.stage.call(self.track, Track.Request()).success)
+        self.assertGreaterEqual(
+            sum(any(mask.label == "cart" for mask in one.instances) for one in late), 2
+        )
+        for masks in late:
+            self.stage.answer(masks)
+        self.stage.play(1.5)
+        self.stage.take_away(cart)
+        self.assertNotIn("cart", [event.label for event in self.stage.events])
+
+    def test_4_what_it_cannot_do_it_says(self) -> None:
         answer = self.stage.call(self.track, Track.Request(target="cart", robot="tiago"))
         self.assertFalse(answer.success)
         self.assertIn("tiago", answer.message)

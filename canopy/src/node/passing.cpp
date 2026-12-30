@@ -131,8 +131,11 @@ void WorldModelNode::publishPassers()
 std::optional<std::string>
 WorldModelNode::whoPasses(const WorldSnapshot& snapshot, const std::string& query) const
 {
+    // By whole words: a personal computer is nobody.
+    const std::vector<std::string> words = wordsOf(query);
     const auto asked = std::ranges::find_if(passing_labels_, [&](const std::string& label) {
-        return containsWord(query, label);
+        return !std::ranges::search(words, wordsOf(label)).empty() ||
+               !std::ranges::search(words, wordsOf(label + "s")).empty();
     });
     if (asked == passing_labels_.end())
     {

@@ -98,13 +98,16 @@ bool WorldModelNode::applyRestore()
     {
         // Kept, not saved over: the next autosave writes this run's world in its place.
         std::string       aside;
-        const std::string failure = setAsideWorld(world_dir_, aside);
+        const std::string failure = setAsideWorld(world_dir_, aside, !views_open_);
         RCLCPP_WARN(
             get_logger(),
             "the saved world was built %s; starting empty, %s",
             other_voxel ? "with another voxel size" : "on a different map",
             failure.empty() ? ("the old one moved to " + aside).c_str() : failure.c_str());
-        openViews(0.0);
+        if (!views_open_)
+        {
+            openViews(0.0);
+        }
         return false;
     }
     // Everything kept per object id belongs to the world being replaced; the crops come back from

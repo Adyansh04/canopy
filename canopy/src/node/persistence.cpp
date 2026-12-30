@@ -36,6 +36,10 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
         std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
     world.cells.assign(cells_.datastart, cells_.dataend);
     job.plan = floorPlan();
+    if (plan_cells_.size() == cells_.size() && !cells_.empty())
+    {
+        cv::compare(plan_cells_, cells_, job.kept_out, cv::CMP_NE);
+    }
     world.plan.assign(job.plan.datastart, job.plan.dataend);
     const bool walls     = walls_.hits().size() == geometry_.cellCount();
     world.structure_hits = walls ? walls_.hits() : std::vector<std::uint16_t>(world.cells.size());
@@ -155,7 +159,12 @@ WorldModelNode::SaveOutcome WorldModelNode::writeSave(const SaveJob& job) const
     }
     if (outcome.failure.empty())
     {
-        const RouteGraph  routes = layRoutes(job.plan, geometry, route_params_);
+        cv::Mat plan = job.plan.clone();
+        if (!job.kept_out.empty())
+        {
+            plan.setTo(cv::Scalar(kOccupied), job.kept_out);
+        }
+        const RouteGraph  routes = layRoutes(plan, geometry, route_params_);
         const std::string json =
             routeGraphJson(routes, job.room_labels, geometry, job.route_rooms, map_frame_);
         outcome.failure = writeRouteGraph(directory, json, outcome.new_routes);
@@ -310,7 +319,8 @@ void WorldModelNode::createViews()
     {
         return;
     }
-    views_ = std::make_unique<ViewStore>(
+    views_open_ = false;
+    views_      = std::make_unique<ViewStore>(
         std::filesystem::path(world_dir_) / "views",
         static_cast<std::uint64_t>(views_max_mb_ * 1e6));
     // Those of a world to resume are taken in with it, once its map is here.
@@ -332,6 +342,7 @@ void WorldModelNode::openViews(double shift_s)
     {
         RCLCPP_WARN(get_logger(), "the pictures kept cannot be read: %s", failure.c_str());
     }
+    views_open_ = true;
 }
 
 }  // namespace canopy

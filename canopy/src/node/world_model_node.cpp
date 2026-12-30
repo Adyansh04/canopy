@@ -642,6 +642,12 @@ void WorldModelNode::release()
     track_srv_.reset();
     report_handling_srv_.reset();
     tell_place_srv_.reset();
+    if (view_search_ && search_views_srv_)
+    {
+        canopy_msgs::srv::SearchViews::Response response;
+        response.message = "canopy is shutting down";
+        search_views_srv_->send_response(*view_search_->header, response);
+    }
     search_views_srv_.reset();
     get_view_srv_.reset();
     forget_views_srv_.reset();

@@ -27,7 +27,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_srvs.srv import Trigger
 
 from canopy_msgs.msg import RoomArray, WorldObjectArray
-from canopy_msgs.srv import FindObjects
+from canopy_msgs.srv import FindObjects, ForgetViews
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGE = os.path.dirname(HERE)
@@ -42,6 +42,20 @@ from saved_map import occupancy_grid  # noqa: E402
 WORLD_DIR = tempfile.mkdtemp(prefix="canopy_world_edit_")
 for name in ("world.yaml", "objects.bin", "coverage.bin", "map.pgm", "map.yaml"):
     shutil.copy(os.path.join(EXAMPLE, name), WORLD_DIR)
+# A picture of an earlier session, from before views were switched off.
+VIEWS = os.path.join(WORLD_DIR, "views")
+os.mkdir(VIEWS)
+for name, content in (
+    (
+        "views.csv",
+        "id,stamp_s,camera,robot,shows,width,height,fx,fy,cx,cy,x,y,z,qx,qy,qz,qw\n"
+        "1000_head,1.0,head,,0:0:9,8,8,8,8,4,4,0,0,1,0,0,0,1\n",
+    ),
+    ("1000_head.jpg", "jpeg"),
+    ("1000_head.png", "png"),
+):
+    with open(os.path.join(VIEWS, name), "w") as stream:
+        stream.write(content)
 LATCHED = QoSProfile(
     depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL
 )
@@ -63,6 +77,7 @@ def generate_test_description():
                 "world_dir": WORLD_DIR,
                 "autosave_period_s": 0.0,
                 "route_graph.server": "/route_server",
+                "views.enabled": False,
             },
         ],
     )
@@ -113,9 +128,9 @@ class WorldEditTest(unittest.TestCase):
             rclpy.spin_once(self.node, timeout_sec=0.1)
         return condition()
 
-    def call(self, client):
+    def call(self, client, request=None):
         self.assertTrue(client.wait_for_service(timeout_sec=20.0), client.srv_name)
-        future = client.call_async(Trigger.Request())
+        future = client.call_async(request or Trigger.Request())
         self.assertTrue(self.spin_until(future.done, 20.0), client.srv_name)
         return future.result()
 
@@ -137,6 +152,14 @@ class WorldEditTest(unittest.TestCase):
             self.assertTrue(
                 answer.message.startswith(f"{len(inside)} objects in {room}"), answer.message
             )
+
+    def test_the_pictures_of_earlier_sessions_can_go_with_views_switched_off(self):
+        self.assertTrue(self.spin_until(lambda: self.rooms is not None, 60.0))
+        forget = self.node.create_client(ForgetViews, "/canopy/forget_views")
+        answer = self.call(forget, ForgetViews.Request(everything=True))
+        self.assertTrue(answer.success, answer.message)
+        self.assertEqual(answer.views, 1)
+        self.assertEqual(os.listdir(VIEWS), ["views.csv"])
 
     def test_a_route_server_gets_the_saved_worlds_lanes_and_again_when_it_restarts(self):
         self.assertTrue(

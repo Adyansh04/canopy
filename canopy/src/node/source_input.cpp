@@ -352,7 +352,7 @@ void WorldModelNode::createStrategies()
                 throw ConfigError(
                     std::format("strategy.{} has keys it does not read: {}", name, keys));
             }
-            strategies.emplace(name, std::move(strategy));
+            strategies[name].strategy = std::move(strategy);
         }
     }
     if (!strategies_.front().contains(default_strategy_))

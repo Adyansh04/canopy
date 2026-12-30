@@ -29,33 +29,19 @@ using detail::stampOf;
 namespace
 {
 
-/// A room is one a view shows when it has this share of the view's depth, and depth past this, m,
-/// is too coarse to count.
-constexpr double kShownShare = 0.1;
-constexpr double kShownDepth = 6.0;
-
 /// Two finds this near each other, m, are one thing seen twice.
 constexpr double kOnePlaceM = 0.5;
 
-/// What is found this near an object, m, is that object by another name.
-constexpr double kSameThingM = 0.15;
+/// What is found this near an object, m, and is no more than this many times larger or smaller, is
+/// that object by another name.
+constexpr double kSameThingM    = 0.15;
+constexpr double kSameThingSize = 4.0;
+
+/// For a store that is only to be emptied.
+constexpr std::uint64_t kNoLimit = std::numeric_limits<std::uint64_t>::max();
 
 /// The least of a thing's box that must show for a view to show the thing, by depth samples.
 constexpr double kReachedShare = 0.4;
-
-ViewFilter filterOf(
-    const Room* room, const builtin_interfaces::msg::Time& since,
-    const builtin_interfaces::msg::Time& until)
-{
-    const auto given = [](const builtin_interfaces::msg::Time& at) {
-        return at.sec != 0 || at.nanosec != 0;
-    };
-    ViewFilter filter;
-    filter.room   = room != nullptr ? room->id : std::string{};
-    filter.from_s = given(since) ? seconds(since) : -std::numeric_limits<double>::infinity();
-    filter.to_s   = given(until) ? seconds(until) : std::numeric_limits<double>::infinity();
-    return filter;
-}
 
 sensor_msgs::msg::RegionOfInterest regionOf(const cv::Rect& area)
 {
@@ -67,15 +53,15 @@ sensor_msgs::msg::RegionOfInterest regionOf(const cv::Rect& area)
     return region;
 }
 
+/// All but its rooms.
 canopy_msgs::msg::SavedView viewMessage(const SavedView& view)
 {
     canopy_msgs::msg::SavedView message;
-    message.id       = view.id;
-    message.stamp    = stampOf(view.stamp_s);
-    message.camera   = view.camera;
-    message.robot    = view.robot;
-    message.pose     = tf2::toMsg(view.map_from_camera);
-    message.room_ids = view.rooms;
+    message.id     = view.id;
+    message.stamp  = stampOf(view.stamp_s);
+    message.camera = view.camera;
+    message.robot  = view.robot;
+    message.pose   = tf2::toMsg(view.map_from_camera);
     return message;
 }
 
@@ -83,6 +69,10 @@ canopy_msgs::msg::SavedView viewMessage(const SavedView& view)
 cv::Mat metres(const cv::Mat& millimetres)
 {
     cv::Mat out;
+    if (millimetres.empty())
+    {
+        return out;
+    }
     millimetres.convertTo(out, CV_32F, 1e-3);
     out.setTo(std::numeric_limits<float>::quiet_NaN(), millimetres == 0);
     return out;
@@ -90,37 +80,69 @@ cv::Mat metres(const cv::Mat& millimetres)
 
 }  // namespace
 
-std::vector<std::string> WorldModelNode::roomsShown(
-    const DepthImage& depth, const Intrinsics& k, const Eigen::Isometry3d& pose) const
+ViewFilter WorldModelNode::filterOf(
+    const Room* room, const builtin_interfaces::msg::Time& since,
+    const builtin_interfaces::msg::Time& until) const
 {
-    std::map<int, int> shown;
-    int                samples = 0;
-    constexpr int      kAcross = 16;
-    constexpr int      kDown   = 9;
-    for (int n = 0; n < kAcross * kDown; ++n)
+    const auto given = [](const builtin_interfaces::msg::Time& at) {
+        return at.sec != 0 || at.nanosec != 0;
+    };
+    ViewFilter filter;
+    if (room != nullptr)
     {
-        const int   u = ((2 * (n % kAcross)) + 1) * depth.width / (2 * kAcross);
-        const int   v = ((2 * (n / kAcross)) + 1) * depth.height / (2 * kDown);
-        const float z = depth.at(u, v);
-        if (!std::isfinite(z) || z <= 0.0F || z > kShownDepth)
-        {
-            continue;
-        }
-        const Eigen::Vector3d point =
-            pose * Eigen::Vector3d((u - k.cx) * z / k.fx, (v - k.cy) * z / k.fy, z);
-        ++shown[rooms_.labelAt(point.x(), point.y())];
-        ++samples;
+        filter.in_place = [this, id = room->id](double x, double y) {
+            const Room* there = rooms_.byLabel(rooms_.labelAt(x, y));
+            return there != nullptr && there->id == id;
+        };
     }
-    std::vector<std::string> ids;
-    for (const auto& [label, count] : shown)
+    filter.from_s = given(since) ? seconds(since) : -std::numeric_limits<double>::infinity();
+    filter.to_s   = given(until) ? seconds(until) : std::numeric_limits<double>::infinity();
+    return filter;
+}
+
+canopy_msgs::msg::SavedView WorldModelNode::messageOf(const SavedView& view) const
+{
+    canopy_msgs::msg::SavedView message = viewMessage(view);
+    std::map<int, int>          samples;
+    int                         all = 0;
+    for (const ShownCell& cell : view.shows)
+    {
+        const double x = (cell.x + 0.5) * kShownCellM;
+        const double y = (cell.y + 0.5) * kShownCellM;
+        samples[rooms_.labelAt(x, y)] += cell.samples;
+        all += cell.samples;
+    }
+    for (const auto& [label, count] : samples)
     {
         const Room* room = rooms_.byLabel(label);
-        if (room != nullptr && count >= kShownShare * samples)
+        if (room != nullptr && count >= kShownShare * all)
         {
-            ids.push_back(room->id);
+            message.room_ids.push_back(room->id);
         }
     }
-    return ids;
+    return message;
+}
+
+bool WorldModelNode::isForgotten(double stamp_s, const Eigen::Vector2d& at) const
+{
+    return std::ranges::any_of(forgotten_, [&](const ViewFilter& filter) {
+        return stamp_s >= filter.from_s && stamp_s <= filter.to_s &&
+               (!filter.in_place || filter.in_place(at.x(), at.y()));
+    });
+}
+
+bool WorldModelNode::isForgotten(const DepthView& seen) const
+{
+    if (forgotten_.empty())
+    {
+        return false;
+    }
+    SavedView view;
+    view.stamp_s = seen.stamp;
+    view.shows   = cellsShown(seen.depth, seen.intrinsics, seen.map_from_camera);
+    return std::ranges::any_of(forgotten_, [&](const ViewFilter& filter) {
+        return filter.passes(view);
+    });
 }
 
 void WorldModelNode::keepView(
@@ -140,7 +162,7 @@ void WorldModelNode::keepView(
     view.robot           = robots_[camera.robot].id;
     view.intrinsics      = seen.intrinsics;
     view.map_from_camera = seen.map_from_camera;
-    view.rooms           = roomsShown(depth, seen.intrinsics, seen.map_from_camera);
+    view.shows           = cellsShown(depth, seen.intrinsics, seen.map_from_camera);
     // No depth, NaN, becomes 0. OpenCV takes no pointer to const, and only reads through this one.
     const cv::Mat metric(
         depth.height,
@@ -153,7 +175,10 @@ void WorldModelNode::keepView(
     // Encoded and written on the saver's thread; a full queue drops this view.
     std::ignore = saver_worker_->post([this, view = std::move(view), color, millimetres, hidden] {
         cv::Mat picture = bgrImage(*color);
-        blur(picture, hidden);
+        if (!picture.empty())
+        {
+            blur(picture, hidden);
+        }
         if (const std::string failure = views_->add(view, picture, millimetres); !failure.empty())
         {
             postCompletion([this, failure] {
@@ -228,8 +253,10 @@ void WorldModelNode::lookThroughNextView()
     const std::size_t number = view_search_->next;
     // Read on the saver's thread; asked from this one, whose callbacks take the answer.
     const bool queued = saver_worker_->post([this, id = view.id, number] {
-        auto picture =
-            std::make_shared<cv::Mat>(cv::imdecode(views_->picture(id), cv::IMREAD_COLOR));
+        // Gone when it was forgotten or dropped past the size limit since the search began.
+        const std::vector<std::uint8_t> jpeg    = views_->picture(id);
+        auto                            picture = std::make_shared<cv::Mat>(
+            jpeg.empty() ? cv::Mat{} : cv::imdecode(jpeg, cv::IMREAD_COLOR));
         auto depth = std::make_shared<cv::Mat>(metres(views_->depth(id)));
         postCompletion([this, picture, depth, number] { segmentView(number, *picture, *depth); });
     });
@@ -248,7 +275,7 @@ void WorldModelNode::segmentView(std::size_t number, const cv::Mat& picture, con
     }
     if (picture.empty() || depth.size() != picture.size())
     {
-        ++view_search_->next;  // Forgotten, or dropped past the size limit, meanwhile.
+        ++view_search_->next;
         lookThroughNextView();
         return;
     }
@@ -363,6 +390,7 @@ void WorldModelNode::finishViewSearch()
     std::vector<ViewFind> finds = search.finds;
     std::ranges::sort(finds, std::ranges::greater{}, &ViewFind::score);
     std::string where;
+    int         told = 0;
     for (const ViewFind& find : finds)
     {
         const SavedView&           view   = search.views[find.view];
@@ -371,7 +399,7 @@ void WorldModelNode::finishViewSearch()
         canopy_msgs::msg::ViewFind found;
         found.score      = find.score;
         found.views      = static_cast<std::uint32_t>(find.views);
-        found.view       = viewMessage(view);
+        found.view       = messageOf(view);
         found.roi        = regionOf(find.area);
         found.position.x = middle.x();
         found.position.y = middle.y();
@@ -392,14 +420,16 @@ void WorldModelNode::finishViewSearch()
         place.detail     = view.id;
         place.support    = objects_.supportOf(place.box, place.z_min);
         found.support_id = place.support != 0 ? objectId(place.support) : std::string{};
-        if (const MappedObject* object = objectAt(middle))
+        if (const MappedObject* object = objectLike(find.box))
         {
             found.object_id = objectId(object->id);
         }
-        else if (search.request->keep)
+        // Surest first, and no more than are kept: each further one would push out a surer one.
+        else if (search.request->keep && told < objects_.params().expectation.max_places)
         {
             objects_.tell(search.request->query, std::move(place));
             markChanged();
+            ++told;
         }
         where += std::format(
             "{} {}{}",
@@ -422,15 +452,20 @@ void WorldModelNode::finishViewSearch()
     search_views_srv_->send_response(*search.header, response);
 }
 
-const MappedObject* WorldModelNode::objectAt(const Eigen::Vector3d& point) const
+const MappedObject* WorldModelNode::objectLike(const Eigen::AlignedBox3d& box) const
 {
-    const MappedObject* smallest = nullptr;
+    const Eigen::Vector3d point    = box.center();
+    const double          area     = box.sizes().head<2>().prod();
+    const MappedObject*   smallest = nullptr;
     for (const MappedObject& object : objects_.objects())
     {
         // What stands on a table is in the table's box, or just above: the table is not it.
         if (shown(object) && !objects_.isSupport(object.label()) &&
             point.z() >= object.z_min - kSameThingM && point.z() <= object.z_max + kSameThingM &&
             detail::within(footprintOf(object), point.head<2>(), kSameThingM) &&
+            // Nor is a mug the cloth it stands on.
+            area <= kSameThingSize * object.box_size.prod() &&
+            object.box_size.prod() <= kSameThingSize * area &&
             (smallest == nullptr || object.box_size.prod() < smallest->box_size.prod()))
         {
             smallest = &object;
@@ -496,7 +531,7 @@ std::optional<WorldModelNode::Picture> WorldModelNode::pictureOf(
 {
     const auto best = bestViewOf(
         views,
-        { .room = {}, .from_s = from_s, .to_s = to_s },
+        { .in_place = {}, .from_s = from_s, .to_s = to_s },
         place.box,
         place.z_min,
         place.z_max,
@@ -507,7 +542,7 @@ std::optional<WorldModelNode::Picture> WorldModelNode::pictureOf(
     {
         return std::nullopt;
     }
-    return Picture{ .view = viewMessage(views[best->first]), .roi = regionOf(best->second.area) };
+    return Picture{ .view = messageOf(views[best->first]), .roi = regionOf(best->second.area) };
 }
 
 void WorldModelNode::onGetView(
@@ -528,7 +563,7 @@ void WorldModelNode::onGetView(
         if (named != views.end())
         {
             chosen.emplace();
-            chosen->view = viewMessage(*named);
+            chosen->view = messageOf(*named);
         }
     }
     else
@@ -574,24 +609,51 @@ void WorldModelNode::onForgetViews(
     const Room* room     = request->room.empty() ? nullptr : rooms_.byText(request->room);
     const auto  filter   = filterOf(room, request->since, request->until);
     const bool  any_time = std::isinf(filter.from_s) && std::isinf(filter.to_s);
+    const bool  all      = room == nullptr && any_time;
     if (!request->room.empty() && room == nullptr)
     {
         response->message = std::format("no room called '{}'", request->room);
         return;
     }
-    if (room == nullptr && any_time && !request->everything)
+    if (all && !request->everything)
     {
         response->message = "which pictures? a room, a time, or everything";
+        return;
+    }
+    if (pending_restore_)
+    {
+        response->message =
+            "the saved world waits for its map: its pictures can go once that is here";
         return;
     }
     // What is on its way to disk lands first, or it would outlive this.
     saver_worker_->flush();
     drainCompletions();
-    if (views_)
+    ViewStore* store = views_.get();
+    // With views.enabled off, those of earlier sessions are on disk all the same.
+    std::optional<ViewStore> left;
+    if (store == nullptr && !world_dir_.empty())
+    {
+        store = &left.emplace(std::filesystem::path(world_dir_) / "views", kNoLimit);
+        if (const std::string failure = store->open(0.0); !failure.empty() && !all)
+        {
+            response->message = "nothing is deleted: " + failure;
+            return;
+        }
+    }
+    if (store != nullptr)
     {
         response->views = static_cast<std::uint32_t>(
-            views_->forget([&](const SavedView& view) { return filter.passes(view); }));
+            all ? store->clear() :
+                  store->forget([&](const SavedView& view) { return filter.passes(view); }));
     }
+    // Frames whose masks are still out come back after this, up to keyframe.max_age_s old.
+    const double now_s = now().seconds();
+    std::erase_if(forgotten_, [&](const ViewFilter& old) {
+        return old.to_s < now_s - keyframe_max_age_s_;
+    });
+    forgotten_.push_back(filter);
+    forgotten_.back().to_s = std::min(filter.to_s, now_s);
     std::vector<int> forgotten;
     for (const int id : crops_.ids())
     {

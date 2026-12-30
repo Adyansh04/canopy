@@ -1,10 +1,10 @@
 # canopy_perception
 
-The world model's perception front end. A detector asks a host model server what is in each
-camera frame and publishes instance masks; a describer asks the same server to name objects and
-rooms; a segmenter answers one text prompt about one camera's newest frame or a picture, on request; a mock
-detector cuts the masks a detector would publish out of a simulator's ground truth.
-Nothing here knows which model answered.
+The world model's perception front end. A detector asks a host model server what is in each camera
+frame and publishes instance masks; a describer asks the same server to name objects and rooms; a
+segmenter answers one text prompt about one camera's newest frame or a picture, on request; a mock
+detector cuts the masks a detector would publish out of a simulator's ground truth. Nothing here
+knows which model answered.
 
 ```mermaid
 flowchart LR

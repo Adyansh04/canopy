@@ -30,17 +30,30 @@
 namespace canopy
 {
 
+/// A piece of floor that a view shows, or what stands over it: kShownCellM square.
+struct ShownCell
+{
+    int x       = 0;  ///< Its column and row from the map's origin.
+    int y       = 0;
+    int samples = 0;  ///< How many of the picture's sampled pixels lie over it.
+
+    friend bool operator==(const ShownCell&, const ShownCell&) = default;
+};
+
+inline constexpr double kShownCellM = 0.5;
+
 /// A picture from a still camera, and where it was taken.
 struct SavedView
 {
-    std::string              id;             ///< Its files' name, such as "1735412345678_head".
-    double                   stamp_s = 0.0;  ///< When, s.
-    std::string              camera;         ///< The camera's name among canopy's sources.
-    std::string              robot;          ///< The robot's id; empty with one robot.
-    Intrinsics               intrinsics;
-    Eigen::Isometry3d        map_from_camera = Eigen::Isometry3d::Identity();
-    std::vector<std::string> rooms;      ///< The ids of the rooms it shows a good part of.
-    std::uint64_t            bytes = 0;  ///< What its files take on disk.
+    std::string       id;             ///< Its files' name, such as "1735412345678_head".
+    double            stamp_s = 0.0;  ///< When, s.
+    std::string       camera;         ///< The camera's name among canopy's sources.
+    std::string       robot;          ///< The robot's id; empty with one robot.
+    Intrinsics        intrinsics;
+    Eigen::Isometry3d map_from_camera = Eigen::Isometry3d::Identity();
+    /// Where what it shows lies: the rooms there may be parted, joined and renamed after it.
+    std::vector<ShownCell> shows;
+    std::uint64_t          bytes = 0;  ///< What its files take on disk.
 };
 
 /**
@@ -92,12 +105,21 @@ public:
      */
     std::size_t forget(const std::function<bool(const SavedView&)>& which);
 
+    /**
+     * @brief Deletes every view, with the files no index names, such as those of one that open()
+     *        could not read.
+     * @return How many views there were.
+     */
+    std::size_t clear();
+
     /// What the views kept take on disk.
     [[nodiscard]] std::uint64_t bytes() const;
 
 private:
     [[nodiscard]] std::filesystem::path fileOf(const std::string& id, const char* suffix) const;
     void                                erase(const SavedView& view) const;
+    /// Deletes the files that belong to no view. Called with the lock held.
+    void sweep() const;
     /// Writes the whole index anew. Called with the lock held.
     [[nodiscard]] std::string writeIndex() const;
 
@@ -111,12 +133,22 @@ private:
 /// Which of the saved views a question is about.
 struct ViewFilter
 {
-    std::string room;  ///< Only those that show this room, by its id; empty for all.
-    double      from_s = 0.0;
-    double      to_s   = std::numeric_limits<double>::infinity();
+    /// Only those that show a good part of the place this says a point of the map is in; without
+    /// one, all.
+    std::function<bool(double x, double y)> in_place;
+    double                                  from_s = 0.0;
+    double                                  to_s   = std::numeric_limits<double>::infinity();
 
     [[nodiscard]] bool passes(const SavedView& view) const;
 };
+
+/// The least share of a view's sampled pixels that a place takes for the view to show it.
+inline constexpr double kShownShare = 0.1;
+
+/// Where what a depth image shows lies, from a raster of its pixels; depth past a few metres is too
+/// coarse to count.
+[[nodiscard]] std::vector<ShownCell> cellsShown(
+    const DepthImage& depth, const Intrinsics& intrinsics, const Eigen::Isometry3d& map_from_camera);
 
 /**
  * @brief The views worth looking through, the newest first.

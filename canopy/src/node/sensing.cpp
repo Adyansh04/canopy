@@ -33,6 +33,10 @@ double yawOf(const geometry_msgs::msg::Quaternion& q)
 /// Seconds between held camera frames: 0.1, or wider so that 64 frames span @p history_s.
 double spacing(double history_s) { return std::max(0.1, history_s / 64.0); }
 
+/// How far back every frame is held for the masks of a moving camera, s, and how many at most.
+constexpr double      kEveryFrameS = 1.0;
+constexpr std::size_t kEveryFrame  = 32;
+
 }  // namespace
 
 WorldModelNode::CameraFeed::CameraFeed(std::string feed_name, bool credits_coverage, double history_s)
@@ -43,6 +47,9 @@ WorldModelNode::CameraFeed::CameraFeed(std::string feed_name, bool credits_cover
   // view: a match within the spacing, not just the frame's own stamp.
   , depth_history(history_s, spacing(history_s), 64, spacing(history_s))
   , color_history(history_s, spacing(history_s), 64, spacing(history_s))
+  // On the move only a mask's own frame will do.
+  , every_depth(kEveryFrameS, detail::kSameViewS, kEveryFrame, 0.0)
+  , every_color(kEveryFrameS, detail::kSameViewS, kEveryFrame, 0.0)
 {}
 
 void WorldModelNode::onColor(CameraFeed& camera, sensor_msgs::msg::Image::ConstSharedPtr color)
@@ -56,11 +63,19 @@ void WorldModelNode::onColor(CameraFeed& camera, sensor_msgs::msg::Image::ConstS
             camera.pending_color.pop_front();
         }
     }
+    if (camera.on_the_move)
+    {
+        camera.every_color.push(color);
+    }
     camera.color_history.push(std::move(color));
 }
 
 void WorldModelNode::onDepth(CameraFeed& camera, sensor_msgs::msg::Image::ConstSharedPtr depth)
 {
+    if (camera.on_the_move)
+    {
+        camera.every_depth.push(depth);
+    }
     if (!camera.depth_history.push(depth))
     {
         return;  // Coverage needs no more frames than masks do.
