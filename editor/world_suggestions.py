@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 WEAK_WEIGHT = 1.2
 WEAK_SIGHTINGS = 4
 FLOOR_TOP = 0.14
+FLOOR_EXTENT = 0.6
 FLAT_LABELS = {"rug", "mat", "carpet", "doormat"}
 SPLIT_SHARE = 0.4
 FLOOR_STANDING = 0.15
@@ -51,8 +52,10 @@ def suggestions(world: World) -> list[dict[str, Any]]:
                 f"seen {record['observations']} times with little confidence: a phantom?"
             )
             phantom = True
-        if ranges[object_id][1] < FLOOR_TOP and (
-            label not in FLAT_LABELS or name.endswith("floor")
+        if (
+            ranges[object_id][1] < FLOOR_TOP
+            and max(record["size"][:2]) >= FLOOR_EXTENT
+            and (label not in FLAT_LABELS or name.endswith("floor"))
         ):
             reasons.append("flat on the floor: the floor itself?")
             phantom = True

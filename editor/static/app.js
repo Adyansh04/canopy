@@ -1,7 +1,7 @@
 // canopy map editor: draws the saved world and turns clicks and drags into /api/edit calls.
 // Everything the page shows comes from /api/world; every change goes through the API, so a
 // different client (another UI, an agent) sees and makes the same edits.
-import { FLOOR, UNKNOWN, WALL, readPlan, toMap, toPlan, typeIn } from "./floor_plan.js";
+import { FLOOR, UNKNOWN, WALL, inPolygon, readPlan, toMap, toPlan, typeIn } from "./floor_plan.js";
 
 const canvas = document.getElementById("map");
 const ctx = canvas.getContext("2d");
@@ -116,18 +116,6 @@ function corners(box) {
 function inBox(box, x, y) {
   const [u, v] = local(box, x, y);
   return Math.abs(u) <= box.size[0] / 2 && Math.abs(v) <= box.size[1] / 2;
-}
-
-function inPolygon(polygon, x, y) {
-  let hit = false;
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const [xi, yi] = polygon[i];
-    const [xj, yj] = polygon[j];
-    if ((yi > y) !== (yj > y) && x < xi + ((y - yi) * (xj - xi)) / (yj - yi)) {
-      hit = !hit;
-    }
-  }
-  return hit;
 }
 
 // The walls' angle, which canopy lays boxes along: the most common yaw, a quarter turn apart.
@@ -375,6 +363,9 @@ function drawExpected(object, stroke) {
   ctx.lineWidth = 1.5;
   ctx.strokeStyle = stroke;
   object.expected.forEach((place, n) => {
+    if (!place.size) {
+      return;  // Somewhere in a room, as the panel says.
+    }
     ctx.setLineDash([2, 4]);
     ctx.beginPath();
     ctx.moveTo(...toScreen(...object.centre));
@@ -417,7 +408,14 @@ function readSvg(source) {
   if (svg.nodeName !== "svg") {
     throw new Error("the file holds no SVG");
   }
-  const [width, height] = ["width", "height"].map((side, i) => parseFloat(svg.getAttribute(side)) || svg.viewBox.baseVal[side] || [1000, 750][i]);
+  // Only plain pixels say a size on the screen: 100% or 21cm of what?
+  const pixels = (side) => (/^\s*[\d.]+\s*(px)?\s*$/i.test(svg.getAttribute(side) || "") ? parseFloat(svg.getAttribute(side)) : 0);
+  let [width, height] = ["width", "height"].map((side, i) => pixels(side) || svg.viewBox.baseVal[side] || [1000, 750][i]);
+  if (svg.viewBox.baseVal.width) {
+    // One drawn in metres is a few units wide.
+    const larger = Math.max(1, 1000 / Math.max(width, height));
+    [width, height] = [width * larger, height * larger];
+  }
   svg.setAttribute("width", width);
   svg.setAttribute("height", height);
   const holder = el("div", { class: "measured" });
@@ -574,7 +572,10 @@ function nameOnPlan(name, place) {
 }
 
 function renameOnPlan(room, name) {
-  const known = plan.names.find((other) => other.name === room.name);
+  // Two rooms may go by one name: this one's is the nearest.
+  const [u, v] = toPlan(plan.result.fit, ...room.middle);
+  const away = ({ at: [x, y] }) => Math.hypot(x - u * plan.light.block, y - v * plan.light.block);
+  const known = plan.names.filter((other) => other.name === room.name).sort((a, b) => away(a) - away(b))[0];
   if (!known) {
     return name && nameOnPlan(name, room.middle);
   }
@@ -777,7 +778,7 @@ function renderPanel() {
 
 // Why canopy looks for an object somewhere else than where it is drawn.
 function reasonOf(place) {
-  const on = place.support ? ` on O${place.support}` : "";
+  const on = place.support ? ` on O${place.support}` : place.size ? "" : ` in ${place.room}`;
   const why = {
     put_down: `a hand let go of it here${on}`,
     rode_along: `it rode along${on}`,

@@ -257,11 +257,11 @@ class World:
         with self.lock:
             ops = standing(self.edits)
             self.load()
-            remade = {}  # An object an edit made then, by the one it makes now.
+            remade = {}  # An object or room an edit made then, by the one it makes now.
             failed = []
             for entry in ops:
-                op = {k: v for k, v in entry.items() if k not in ("time", "created")}
-                for key in ("id", "into"):
+                op = {k: v for k, v in entry.items() if k not in ("time", "created", "room_ids")}
+                for key in ("id", "into", "room"):
                     if key in op:
                         op[key] = remade.get(op[key], op[key])
                 if isinstance(op.get("ids"), list):
@@ -272,6 +272,7 @@ class World:
                     failed.append(f"{op['op']}: {error}")
                     continue
                 remade.update(zip(entry.get("created", []), created, strict=False))
+                remade.update(zip(entry.get("room_ids", []), op.get("room_ids", []), strict=False))
             message = f"made {len(ops) - len(failed)} of {len(ops)} edits again on canopy's world"
             return message + (f"; not {', '.join(failed)}" if failed else "")
 
@@ -634,6 +635,7 @@ class World:
             # Its type was of another shape: the plan's own, or canopy types it again.
             if entry.get("type") or room["type_source"] != "operator":
                 self._op_room_type({"room": rooms[slot], "type": entry.get("type")})
+        op["room_ids"] = [rooms[slot] for slot in range(len(drawn))]  # For a rebase, as `created`.
 
     def _op_room_walls(self, op: dict[str, Any]) -> None:
         # Its walls shape the room again once canopy has read the world.
@@ -680,9 +682,11 @@ class World:
             "expected": [
                 {
                     "why": place["why"],
-                    "centre": place["centre"],
-                    "size": place["size"],
-                    "yaw": place["yaw"],
+                    # Of a place somebody named by its room alone that is all there is.
+                    "room": text(place.get("room")),
+                    "centre": place.get("centre"),
+                    "size": place.get("size"),
+                    "yaw": place.get("yaw", 0.0),
                     "support": place.get("support") or 0,
                     "times": place.get("times", 1),
                     "detail": text(place.get("detail")),

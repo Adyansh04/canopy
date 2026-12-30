@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { FLOOR, SLACK, UNKNOWN, WALL, alignment, readPlan, toMap, toPlan, typeIn } from "./static/floor_plan.js";
+import { FLOOR, SLACK, UNKNOWN, WALL, alignment, inPolygon, readPlan, toMap, toPlan, typeIn } from "./static/floor_plan.js";
 
 const PIXELS = 40; // A metre of the drawing.
 const EDGE = 0.6; // Paper round the building, m.
@@ -149,6 +149,26 @@ test("parts an open room between the names in it, and shows one without a name",
   assert.ok(kitchen.outline.every(([x]) => x < 2.7));
   assert.equal(result.rooms.length, 4); // The bathroom has none, and outside is no room.
   assert.ok(Math.abs(named(result, "").area - 3.88 * 2.38) < 0.6);
+});
+
+test("leaves a named room inside a corridor out of the corridor", () => {
+  // A corridor 2 m wide all round a store of 5 x 2 m, whose door is in its lower wall.
+  const walls = [
+    ...flat().slice(0, 4),
+    [2, 2, 4, 2], [4.9, 2, 7, 2], [7, 2, 7, 4], [7, 4, 2, 4], [2, 4, 2, 2],
+  ];
+  const { map } = mapped(walls);
+  const read = (names) => {
+    const { plan, at, names: placed } = drawing(walls, names);
+    return readPlan(plan, clicks(at), placed, map, []);
+  };
+  const result = read([["corridor", 1.5, 1], ["store", 4.5, 3]]);
+  const [corridor, store] = ["corridor", "store"].map((name) => named(result, name).outline);
+  assert.ok(!inPolygon(corridor, 4.5, 3) && inPolygon(corridor, 1, 5) && inPolygon(corridor, 8, 1));
+  assert.ok(inPolygon(store, 4.5, 3) && !inPolygon(store, 1, 5));
+  assert.ok(Math.abs(area(corridor) - (8.88 * 5.88 - 5.12 * 2.12)) < 1.2, area(corridor));
+  // What has no name may be a table: it stays part of the room round it.
+  assert.ok(inPolygon(named(read([["corridor", 1.5, 1]]), "corridor").outline, 4.5, 3));
 });
 
 test("passes over letters on the plan, and says which name stands in no room", () => {

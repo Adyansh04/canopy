@@ -389,32 +389,72 @@ function halfway(members, called, map) {
   return rooms.filter((room) => room.cells.length);
 }
 
-/** The corners of a room's outer edge, counter-clockwise, in metres. */
-function outlineOf(members, map) {
-  const inside = new Set(members);
+/**
+ * The corners of a room's edge, counter-clockwise, in metres. A room's outline is one line: where
+ * one of @p others stands inside the room, it goes in to that one's walls, round them and back.
+ */
+function outlineOf(members, map, others) {
+  const cells = [...members].sort((one, other) => one - other);
+  const inside = new Set(cells);
   const { width } = map;
   const has = (x, y) => x >= 0 && x < width && inside.has(y * width + x);
-  // Along the cells' edges with the room on the right, from the top left corner of its first cell.
-  const start = members.reduce((least, at) => Math.min(least, at), Infinity);
-  const first = [start % width, Math.floor(start / width)];
-  let [x, y] = first;
-  let [dx, dy] = [1, 0];
-  const corners = [first];
-  do {
-    // The two cells ahead: (dy, -dx) points left of the way.
-    const ahead = (side) => has(x + (dx - 1 + side * dy) / 2, y + (dy - 1 - side * dx) / 2);
-    if (ahead(1)) {
-      corners.push([x, y]);
-      [dx, dy] = [dy, -dx];
-    } else if (!ahead(-1)) {
-      corners.push([x, y]);
-      [dx, dy] = [-dy, dx];
+  const passed = new Set(); // The cells along whose upper edge a loop has gone.
+  const loops = [];
+  for (const start of cells) {
+    let [x, y] = [start % width, Math.floor(start / width)];
+    if (passed.has(start) || has(x, y - 1)) {
+      continue;
     }
-    [x, y] = [x + dx, y + dy];
-  } while (x !== first[0] || y !== first[1]);
-  corners.push(first);
-  const metres = corners.map(([cx, cy]) => [map.origin[0] + cx * map.resolution, map.origin[1] + (map.height - cy) * map.resolution]);
-  return simplified(metres, 1.6 * map.resolution).slice(1).reverse();
+    // Along the cells' edges with the room on the right, from the top left corner of this one.
+    let [dx, dy] = [1, 0];
+    const corners = [[x, y]];
+    for (;;) {
+      // The two cells ahead: (dy, -dx) points left of the way.
+      const ahead = (side) => has(x + (dx - 1 + side * dy) / 2, y + (dy - 1 - side * dx) / 2);
+      if (ahead(1)) {
+        corners.push([x, y]);
+        [dx, dy] = [dy, -dx];
+      } else if (!ahead(-1)) {
+        corners.push([x, y]);
+        [dx, dy] = [-dy, dx];
+      }
+      if (dx > 0) {
+        if (passed.has(y * width + x)) {
+          break;
+        }
+        passed.add(y * width + x);
+      }
+      [x, y] = [x + dx, y + dy];
+    }
+    const metres = corners.map(([cx, cy]) => [map.origin[0] + cx * map.resolution, map.origin[1] + (map.height - cy) * map.resolution]);
+    loops.push(simplified(metres, 1.6 * map.resolution).slice(1).reverse());
+  }
+  const [edge, ...holes] = loops;
+  return holes.filter((hole) => others.some((at) => inPolygon(hole, ...at))).reduce(joined, edge);
+}
+
+/** An outline that goes in to a hole from its nearest corner, round the hole and back. */
+function joined(outline, hole) {
+  let [from, to, least] = [0, 0, Infinity];
+  outline.forEach(([x, y], i) => hole.forEach(([hx, hy], j) => {
+    if (Math.hypot(hx - x, hy - y) < least) {
+      [from, to, least] = [i, j, Math.hypot(hx - x, hy - y)];
+    }
+  }));
+  return [...outline.slice(0, from + 1), ...hole.slice(to), ...hole.slice(0, to + 1), ...outline.slice(from)];
+}
+
+/** Whether (x, y) lies inside a polygon. */
+export function inPolygon(polygon, x, y) {
+  let hit = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const [xi, yi] = polygon[i];
+    const [xj, yj] = polygon[j];
+    if ((yi > y) !== (yj > y) && x < xi + ((y - yi) * (xj - xi)) / (yj - yi)) {
+      hit = !hit;
+    }
+  }
+  return hit;
 }
 
 /** A closed line, its first point repeated at the end, with fewer corners, each @p tolerance off at most. */
@@ -581,13 +621,14 @@ export function readPlan(plan, pairs, names, map, known) {
   const placed = names.map((name) => ({ name: name.name, at: toMap(fit, ...name.at) }));
   const { rooms, unplaced, away } = roomsOf(cells, map, placed);
   const across = wallsAcross(cells, map, away, known);
+  const besides = (room) => rooms.filter((other) => other.name && other !== room).map((other) => centreOf(map, other.cells[0]));
   return {
     fit,
     unplaced,
     rooms: rooms.map((room) => ({
       name: room.name,
       middle: centreOf(map, room.cells.reduce((best, at) => (away[at] > away[best] ? at : best))),
-      outline: outlineOf(room.cells, map),
+      outline: outlineOf(room.cells, map, besides(room)),
       area: room.cells.length * map.resolution ** 2,
       ...judge(room, cells, map, toWall, across),
     })),

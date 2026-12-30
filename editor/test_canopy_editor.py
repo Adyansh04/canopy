@@ -73,6 +73,7 @@ class MirrorsCanopyTest(unittest.TestCase):
             (node,) = yaml.safe_load(stream).values()
         cleanup = node["ros__parameters"]["cleanup"]
         self.assertEqual(review.FLOOR_TOP, cleanup["floor_top"])
+        self.assertEqual(review.FLOOR_EXTENT, cleanup["floor_extent"])
         self.assertEqual(review.FLAT_LABELS, set(cleanup["flat_labels"]))
         self.assertEqual(review.FLOOR_STANDING, cleanup["floor_standing"])
         self.assertEqual(review.PIECE_SHARE, cleanup["fragment_share"])
@@ -127,12 +128,19 @@ class EditorTest(unittest.TestCase):
             "last_empty": 90.0,
         }
         record = self.an_object("bowl")
-        record["expected"] = [place, {**place, "why": "told", "support": 3, "last_empty": 101.0}]
+        # Of the last somebody said the room, no more.
+        kitchen = {"why": "told", "room": "R2", "since": 200.0, "times": 1, "detail": "Ana"}
+        record["expected"] = [
+            place,
+            {**place, "why": "told", "support": 3, "last_empty": 101.0},
+            kitchen,
+        ]
         record["may_be"] = [17, 18]
         again = self.reopened()
         shown = next(o for o in again.view()["objects"] if o["id"] == record["id"])
         self.assertEqual(shown["may_be"], [17, 18])
-        before, told = shown["expected"]
+        before, told, somewhere = shown["expected"]
+        self.assertEqual((somewhere["room"], somewhere["size"]), ("R2", None))
         self.assertEqual((before["why"], before["times"], before["support"]), ("stood_here", 2, 0))
         self.assertEqual((before["empty"], told["empty"]), (False, True))
         self.assertEqual(again.objects[record["id"]]["expected"], record["expected"])
@@ -366,6 +374,11 @@ class EditorTest(unittest.TestCase):
         flagged = {s["id"]: s for s in review.suggestions(self.world) if s["kind"] == "object"}
         self.assertIn("flat on the floor: the floor itself?", flagged[slab]["reasons"])
         self.assertTrue(flagged[slab]["phantom"])
+        # Too small for floor, as canopy's own clean-up has it.
+        shoe = self.add("shoe", z_min=0.0, z_max=0.08, size=[0.3, 0.12])
+        self.world.apply({"op": "check", "id": shoe, "checked": False})
+        reasons = {s["id"]: s["reasons"] for s in review.suggestions(self.world)}
+        self.assertNotIn("flat on the floor: the floor itself?", reasons.get(shoe, []))
         self.world.apply({"op": "check", "id": slab})
         self.assertNotIn(slab, {s["id"] for s in review.suggestions(self.world)})
 
@@ -448,6 +461,23 @@ class EditorTest(unittest.TestCase):
         [made] = [r for r in again.objects.values() if r["name"] == "the tall one"]
         self.assertEqual(made["label"], "wardrobe")
         self.assertNotEqual(made["id"], lamp)
+
+    def test_edits_a_plans_room_again_under_the_id_it_has_then(self):
+        store = [[90, 90], [93, 90], [93, 94], [90, 94]]
+        self.world.apply({"op": "plan", "rooms": [{"name": "Store", "outline": store}]})
+        (mine,) = (i for i, room in self.world.rooms.items() if room["name"] == "Store")
+        self.world.apply({"op": "room_name", "room": mine, "name": "Cellar"})
+        # canopy gives the id to a room of its own meanwhile.
+        canopy = edits.World(self.directory)
+        shed = [[x + 20, y] for x, y in store]
+        canopy.apply({"op": "plan", "rooms": [{"name": "Shed", "outline": shed}]})
+        self.assertEqual(canopy.rooms[mine]["name"], "Shed")
+        canopy.save()
+        self.assertIn("made 2 of 2", self.world.rebase())
+        again = self.reopened()
+        self.assertEqual(again.rooms[mine]["name"], "Shed")
+        (cellar,) = (r for r in again.rooms.values() if r["name"] == "Cellar")
+        self.assertEqual(cellar["drawn"], store)
 
     def test_refuses_a_file_that_is_no_canopy_world(self):
         data = bytearray((self.directory / "objects.bin").read_bytes())
