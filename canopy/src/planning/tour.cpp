@@ -6,9 +6,9 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <functional>
 #include <limits>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -19,7 +19,7 @@ namespace canopy
 
 std::optional<Viewpoint> ViewpointPlanner::tourStart(
     std::vector<Viewpoint> options, const GridGeometry& geometry,
-    const std::function<double(int)>& worth) const
+    std::span<const double> worth) const
 {
     // Greedy cover: each pick adds the most of what the ones before it leave unseen.
     std::vector<std::uint8_t> covered(2 * geometry.cellCount(), 0);
@@ -35,7 +35,7 @@ std::optional<Viewpoint> ViewpointPlanner::tourStart(
             {
                 if (covered[static_cast<std::size_t>(target)] == 0)
                 {
-                    added += worth(target);
+                    added += worth[static_cast<std::size_t>(target)];
                 }
             }
             if (added > best_added)
@@ -68,19 +68,20 @@ std::size_t ViewpointPlanner::shortestWalkStart(
 {
     // Walking distances: from the robot, already known, and between the stops.
     const std::size_t count = stops.size();
-    const auto        cell  = [&](const Viewpoint& v) {
-        return static_cast<std::size_t>(geometry.index(geometry.toCell(v.x, v.y)));
-    };
+    std::vector<int>  cells(count);
+    std::ranges::transform(stops, cells.begin(), [&geometry](const Viewpoint& v) {
+        return geometry.index(geometry.toCell(v.x, v.y));
+    });
     std::vector<double> start(count);
     std::vector<double> between(count * count);
     std::vector<float>  walks;
     for (std::size_t i = 0; i < count; ++i)
     {
-        start[i] = field_.travel()[cell(stops[i])];
-        field_.walksFrom(stops[i].x, stops[i].y, walks);
+        start[i] = field_.travelTo(cells[i]);
+        field_.walksFrom(stops[i].x, stops[i].y, walks, cells);
         for (std::size_t j = 0; j < count; ++j)
         {
-            between[(i * count) + j] = walks[cell(stops[j])];
+            between[(i * count) + j] = walks[static_cast<std::size_t>(cells[j])];
         }
     }
     const auto walk = [&](const std::vector<std::size_t>& order) {

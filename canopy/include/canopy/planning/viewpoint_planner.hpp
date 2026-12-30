@@ -18,9 +18,9 @@
 
 #include <Eigen/Geometry>
 #include <cstdint>
-#include <functional>
 #include <opencv2/core.hpp>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -344,10 +344,10 @@ private:
     /// True, with @p plan set to stuck, while the robot stands where it got stuck.
     bool stuck(const Pose2D& robot, Plan& plan);
     /// The first stop of the shortest walk through the few @p options that together see the
-    /// most, each target counted at @p worth; empty when fewer than two are worth a visit.
+    /// most, each target counted at its @p worth; empty when fewer than two are worth a visit.
     [[nodiscard]] std::optional<Viewpoint> tourStart(
         std::vector<Viewpoint> options, const GridGeometry& geometry,
-        const std::function<double(int)>& worth) const;
+        std::span<const double> worth) const;
     /// Index of the first of @p stops (not empty) on the shortest walk from the robot through
     /// them all: nearest first, then 2-opt, over walking distances.
     [[nodiscard]] std::size_t

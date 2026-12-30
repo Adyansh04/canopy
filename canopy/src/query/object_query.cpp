@@ -117,10 +117,22 @@ std::vector<SearchMatch> runQuery(
         }
     }
     // One struck off after looks is of interest only by its name, for the places it may be at.
-    const bool gone_too = query.include_stale && !namesNothing(query.text, params.everything_words);
-    const auto listed   = [&](const MappedObject& object) {
-        return world.shown(object) || (gone_too && world.confirmed(object) &&
-                                       object.removed_by.empty() && !object.expected.empty());
+    std::optional<bool> by_name;  // Read off the words once a gone object asks.
+    const auto          listed = [&](const MappedObject& object) {
+        if (world.shown(object))
+        {
+            return true;
+        }
+        if (!query.include_stale || !world.confirmed(object) || !object.removed_by.empty() ||
+            object.expected.empty())
+        {
+            return false;
+        }
+        if (!by_name)
+        {
+            by_name = !namesNothing(query.text, params.everything_words);
+        }
+        return *by_name;
     };
     const double                     near_squared = query.near_radius_m * query.near_radius_m;
     std::vector<const MappedObject*> candidates;
@@ -128,11 +140,12 @@ std::vector<SearchMatch> runQuery(
     for (const auto& held : world.objects)
     {
         const MappedObject& object = *held;
-        if (!listed(object) || object.last_seen < query.seen_after_s ||
+        // The cheapest first, and what leaves the fewest.
+        if ((other != nullptr && !relates(object, query.relation, *other)) || !listed(object) ||
+            object.last_seen < query.seen_after_s ||
             (!query.include_stale && object.state == ObjectState::kStale) ||
             (query.near && (object.box_centre - *query.near).squaredNorm() > near_squared) ||
             object.existence.probability(query.now_s) < query.min_existence ||
-            (other != nullptr && !relates(object, query.relation, *other)) ||
             (query.room != nullptr &&
              world.roomAt(object.box_centre.x(), object.box_centre.y()) != query.room))
         {

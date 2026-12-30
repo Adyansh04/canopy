@@ -243,23 +243,35 @@ bool CoverageRound::castAll(double x, double y)
     return any;
 }
 
-double CoverageRound::counts(int target) const
+bool CoverageRound::counts(int target) const
 {
     if (only_room_ > 0)
     {
-        return coverage_->roomOf(target, room_labels_) == only_room_ ? 1.0 : 0.0;
+        return coverage_->roomOf(target, room_labels_) == only_room_;
     }
     if (!planner_->focusing_)
     {
-        return 1.0;
+        return true;
     }
     const int room = coverage_->roomOf(target, room_labels_);
-    return room > 0 && room <= room_count_ && short_room_[static_cast<std::size_t>(room)] != 0 ?
-               1.0 :
-               0.0;
+    return room > 0 && room <= room_count_ && short_room_[static_cast<std::size_t>(room)] != 0;
 }
 
-double CoverageRound::weight(TargetKind kind) const { return targetWeight(kind, params_); }
+void CoverageRound::weighTargets()
+{
+    worth_.assign(static_cast<std::size_t>(count_) * 2, 0.0);
+    for (int index = 0; index < count_; ++index)
+    {
+        if (coverage_->pending(index) && counts(index))
+        {
+            worth_[static_cast<std::size_t>(index)] = targetWeight(coverage_->kind(index), params_);
+        }
+        if (const int surface = count_ + index; coverage_->surfacePending(index) && counts(surface))
+        {
+            worth_[static_cast<std::size_t>(surface)] = params_.surface_weight;
+        }
+    }
+}
 
 double CoverageRound::headingGain(int heading, bool commit, std::vector<int>* seen)
 {
@@ -277,7 +289,7 @@ double CoverageRound::headingGain(int heading, bool commit, std::vector<int>* se
         marks,
         commit,
         seen,
-        [this](TargetKind kind, int target) { return weight(kind) * counts(target); });
+        [worth = worth_.data()](TargetKind /*kind*/, int target) { return worth[target]; });
 }
 
 std::optional<Viewpoint> CoverageRound::evaluate(const Candidate& candidate)
@@ -353,6 +365,7 @@ std::optional<Viewpoint> CoverageRound::evaluate(const Candidate& candidate)
 
 CoverageRound::Choice CoverageRound::choose()
 {
+    weighTargets();
     std::vector<Viewpoint> evaluated;
     evaluated.reserve(candidates_.size());
     for (const Candidate& candidate : candidates_)
@@ -421,11 +434,7 @@ int CoverageRound::writeOffUnseeable()
 
 std::optional<Viewpoint> CoverageRound::tourStart(std::vector<Viewpoint> options) const
 {
-    return planner_->tourStart(std::move(options), geometry_, [this](int target) {
-        const double kind =
-            target >= count_ ? params_.surface_weight : weight(coverage_->kind(target));
-        return kind * counts(target);
-    });
+    return planner_->tourStart(std::move(options), geometry_, worth_);
 }
 
 }  // namespace canopy::detail

@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <opencv2/core.hpp>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "canopy/map/grid.hpp"
@@ -55,8 +56,13 @@ public:
      * @param from_x    Where the walks start, map frame, m.
      * @param from_y    Where the walks start, map frame, m.
      * @param distances Set to one distance per cell index, m; infinity where unreachable.
+     * @param until     The cells whose distances are asked for: the walk ends once it has them all,
+     *                  and any other cell's distance may then be missing or too long. All cells
+     *                  when empty.
      */
-    void walksFrom(double from_x, double from_y, std::vector<float>& distances) const;
+    void walksFrom(
+        double from_x, double from_y, std::vector<float>& distances,
+        std::span<const int> until = {}) const;
 
     /// Distance to the nearest occupied cell, m, CV_32F; empty before compute().
     [[nodiscard]] const cv::Mat& clearance() const { return clearance_; }

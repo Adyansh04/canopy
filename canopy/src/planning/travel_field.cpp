@@ -5,12 +5,15 @@
 
 #include "canopy/planning/travel_field.hpp"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <numbers>
 #include <opencv2/imgproc.hpp>
 #include <queue>
+#include <span>
 #include <utility>
 
 namespace canopy
@@ -39,7 +42,8 @@ void TravelField::compute(
     walksFrom(x, y, travel_);
 }
 
-void TravelField::walksFrom(double from_x, double from_y, std::vector<float>& distances) const
+void TravelField::walksFrom(
+    double from_x, double from_y, std::vector<float>& distances, std::span<const int> until) const
 {
     const GridGeometry& geometry = geometry_;
     distances.assign(geometry.cellCount(), kUnreachable);
@@ -105,6 +109,7 @@ void TravelField::walksFrom(double from_x, double from_y, std::vector<float>& di
             }
         }
     }
+    std::ptrdiff_t left = std::ssize(until);
     while (!queue.empty())
     {
         const auto [cost, index] = queue.top();
@@ -112,6 +117,12 @@ void TravelField::walksFrom(double from_x, double from_y, std::vector<float>& di
         if (cost > distances[static_cast<std::size_t>(index)])
         {
             continue;
+        }
+        // The nearest cell left has its distance for good.
+        left -= std::ranges::count(until, index);
+        if (left == 0 && !until.empty())
+        {
+            return;
         }
         const int x = index % geometry.width;
         const int y = index / geometry.width;

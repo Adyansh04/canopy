@@ -6,7 +6,10 @@
 #include <gmock/gmock.h>
 
 #include <cmath>
+#include <cstddef>
 #include <opencv2/imgproc.hpp>
+#include <span>
+#include <vector>
 
 #include "canopy/planning/travel_field.hpp"
 #include "canopy/planning/viewpoint_planner.hpp"
@@ -32,6 +35,40 @@ TEST(TravelField, WalksNoPathThroughAWallItStandsBeside)
         std::isfinite(travel[static_cast<std::size_t>(geometry.index(geometry.toCell(2.0, 2.0)))]));
     EXPECT_FALSE(
         std::isfinite(travel[static_cast<std::size_t>(geometry.index(geometry.toCell(6.0, 2.0)))]));
+}
+
+TEST(TravelField, AWalkToAFewCellsIsAsLongAsOneToThemAll)
+{
+    // A wall with a gap at one end, which the walks to the far side go round.
+    cv::Mat            cells(cellsOf(6.0), cellsOf(8.0), CV_8UC1, cv::Scalar(kFree));
+    const GridGeometry geometry{ kResolution, 0.0, 0.0, cells.cols, cells.rows };
+    cells(cv::Rect(cellsOf(4.0), 0, cellsOf(0.1), cellsOf(4.5))).setTo(kOccupied);
+    TravelField field;
+    field.compute(cells, geometry, PlannerParams{}.walkClearance(), 1.0, 1.0);
+    std::vector<float> all;
+    field.walksFrom(3.0, 1.0, all);
+
+    const auto cell = [&geometry](double x, double y) {
+        return geometry.index(geometry.toCell(x, y));
+    };
+    // Where it starts, near, beyond the wall, one twice, and one in the wall, never reached.
+    const std::vector<int> asked = { cell(3.0, 1.0),
+                                     cell(2.0, 3.0),
+                                     cell(5.5, 1.0),
+                                     cell(2.0, 3.0),
+                                     cell(4.05, 1.0) };
+    for (std::size_t count = 1; count <= asked.size(); ++count)
+    {
+        std::vector<float> some;
+        field.walksFrom(3.0, 1.0, some, std::span(asked).first(count));
+        for (const int index : std::span(asked).first(count))
+        {
+            EXPECT_EQ(some[static_cast<std::size_t>(index)], all[static_cast<std::size_t>(index)]);
+        }
+    }
+    std::vector<float> near;
+    field.walksFrom(3.0, 1.0, near, std::span(asked).first(2));
+    EXPECT_FALSE(std::isfinite(near[static_cast<std::size_t>(cell(7.5, 0.5))])) << "it ended early";
 }
 
 TEST(TravelField, StandsNearestTheMiddleAStepBackFromIt)
