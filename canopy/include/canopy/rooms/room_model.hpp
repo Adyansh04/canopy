@@ -156,7 +156,13 @@ public:
     [[nodiscard]] std::uint64_t version() const { return version_; }
 
 private:
-    std::vector<Room>    rooms_;  // rooms_[i] has region label i + 1.
+    /// The rooms somebody drew: those on the map, then those beyond_ it.
+    [[nodiscard]] std::vector<Room> drawnRooms() const;
+    /// Whether an operator typed, checked or drew @p room, so that nothing parts or joins it.
+    [[nodiscard]] static bool isSettled(const Room& room);
+
+    std::vector<Room>    rooms_;   // rooms_[i] has region label i + 1.
+    std::vector<Room>    beyond_;  // Drawn, with no free floor inside on this map yet.
     std::vector<RoomCut> cuts_;
     std::vector<int>     spaces_;  // The lowest region label of each room's open space.
     cv::Mat              labels_;

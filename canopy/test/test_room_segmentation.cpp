@@ -466,6 +466,32 @@ TEST(DrawnRooms, KeepOneTheWallsWouldNotMake)
     EXPECT_NEAR(filling(result, 0)->area, 1.4 * 1.2, 0.4);
 }
 
+TEST(DrawnRooms, LeaveOutARoomTheirOutlineGoesRound)
+{
+    // A corridor all round a store of 3 x 2 m, whose door is in its lower wall.
+    cv::Mat cells(cellsOf(6.2), cellsOf(9.2), CV_8UC1, cv::Scalar(kOccupied));
+    fill(cells, 0.1, 0.1, 9.1, 6.1, kFree);
+    fill(cells, 3.0, 2.0, 6.0, 4.0, kOccupied);
+    fill(cells, 3.1, 2.1, 5.9, 3.9, kFree);
+    fill(cells, 4.0, 2.0, 4.8, 2.1, kFree);
+    RoomOutline corridor = rectangle(0.1, 0.1, 9.1, 6.1);
+    // In from its first corner to the store's, round the store the other way, and back.
+    for (const Eigen::Vector2d& corner : std::vector<Eigen::Vector2d>{ { 0.1, 0.1 },
+                                                                       { 3.0, 2.0 },
+                                                                       { 3.0, 4.0 },
+                                                                       { 6.0, 4.0 },
+                                                                       { 6.0, 2.0 },
+                                                                       { 3.0, 2.0 } })
+    {
+        corridor.push_back(corner);
+    }
+    const std::vector<RoomOutline> drawn{ corridor };
+    const Segmentation             result = segmentRooms(cells, geometryOf(cells), {}, {}, drawn);
+    ASSERT_EQ(result.regions.size(), 2U);
+    ASSERT_NE(filling(result, 0), nullptr);
+    EXPECT_NEAR(filling(result, 0)->area, (9.0 * 6.0) - (3.0 * 2.0), 1.0);
+}
+
 TEST(DrawnRooms, HoldInAHallNobodyDividesAndAreNothingWhereNoFloorIs)
 {
     const cv::Mat          cells = twoRooms(1.0);
