@@ -34,7 +34,7 @@ constexpr double kOneLookS = 20.0;
 /// That one of its kind is missing and one has turned up in the same open space, less the metres
 /// between them, of which the last few no longer count.
 constexpr double kSameSpaceWorth = 10.0;
-constexpr double kFarthest       = 8.0;
+constexpr double kFarthest       = 7.0;
 
 /// The same in another room, for the only one of its kind, and for one of several, which says it
 /// may be that one but never that it is.
@@ -452,6 +452,11 @@ std::vector<std::pair<int, int>> ObjectMap::linkMoves(double now)
         {
             for (const auto& [gone, fresh] : moves)
             {
+                // One told to be elsewhere may be both, and gone with an earlier link.
+                if (find(gone) == nullptr || find(fresh) == nullptr)
+                {
+                    continue;
+                }
                 linkMove(gone, fresh, now);
                 linked.emplace_back(fresh, gone);
             }

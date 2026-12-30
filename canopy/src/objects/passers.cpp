@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <set>
 #include <span>
 
 namespace canopy
@@ -24,13 +26,15 @@ void Passers::take(
     double stamp_s, std::string_view label, RobotId robot, std::vector<Sighting> shown,
     const Eigen::Vector2d& viewer)
 {
-    const std::size_t known = seen_.size();
+    const std::size_t       known = seen_.size();
+    std::set<std::uint32_t> shown_now;  // Those one of the sightings is.
     for (Passer& passer : seen_)
     {
         const auto which =
             passer.label == label ? passer.tracker.take(stamp_s, shown, viewer) : std::nullopt;
         if (which)
         {
+            shown_now.insert(passer.id);
             passer.robot = robot;
             shown.erase(shown.begin() + static_cast<std::ptrdiff_t>(*which));
         }
@@ -38,8 +42,10 @@ void Passers::take(
     for (const Sighting& sighting : shown)
     {
         // A frame that comes after a newer one, as another camera's may, shows them once more.
+        // One this frame shows already is somebody else beside them.
         const auto shows = [&](const Passer& passer) {
-            return passer.label == label && stamp_s <= passer.tracker.seenAt() &&
+            return passer.label == label && !shown_now.contains(passer.id) &&
+                   stamp_s <= passer.tracker.seenAt() &&
                    (*passer.tracker.at() - sighting.at).norm() <= params_.gate_m;
         };
         if (std::ranges::any_of(std::span(seen_).first(known), shows))

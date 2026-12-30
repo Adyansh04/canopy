@@ -27,7 +27,7 @@ namespace
 /// misses it beside that spot: as likely as not, so that it takes more than one to call it gone.
 constexpr double kMissedBeside = 0.5;
 
-/// And the frames of one stop all miss it the same way: they count once in this long, s.
+/// The frames of one stop all miss such a spot the same way: they count once in this long, s.
 constexpr double kGuessLookS = 5.0;
 
 /// What a view shows of the parts of a place, by how many of them.
@@ -369,7 +369,7 @@ bool tellsMore(const PlaceLook& look, const PlaceLook& before)
 /// The id of the one of @p objects that shows where most of the @p hidden points would be, in the
 /// camera's frame; 0 when none does for at least half of them.
 int hiderOf(
-    std::span<const Eigen::Vector3d> hidden, const ViewedDepth& seen,
+    int id, std::span<const Eigen::Vector3d> hidden, const ViewedDepth& seen,
     std::span<const MappedObject> objects, double voxel)
 {
     constexpr std::size_t kAsked = 16;
@@ -388,8 +388,9 @@ int hiderOf(
         const MappedObject* shown = nullptr;
         for (const MappedObject& object : objects)
         {
-            if (object.state != ObjectState::kRemoved && object.guess() == nullptr &&
-                at->z() >= object.z_min - voxel && at->z() <= object.z_max + voxel &&
+            if (object.id != id && object.state != ObjectState::kRemoved &&
+                object.guess() == nullptr && at->z() >= object.z_min - voxel &&
+                at->z() <= object.z_max + voxel &&
                 detail::within(object.box(), at->head<2>(), voxel) &&
                 (shown == nullptr || object.box_size.prod() < shown->box_size.prod()))
             {
@@ -493,7 +494,10 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
         // What the view detected is there: it can only lose the voxels the view sees past. Where a
         // hand put something down is a guess, for a still view that would find it beside to judge.
         const bool detected = std::ranges::find(matched, object.id) != matched.end();
-        if ((detected || object.guess() != nullptr) && !can_clear)
+        // One taken before that says nothing of it.
+        const ExpectedPlace* guess = object.guess();
+        if (((detected || guess != nullptr) && !can_clear) ||
+            (guess != nullptr && view.stamp <= guess->since))
         {
             continue;
         }
@@ -602,7 +606,7 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
             if (tellsMore(look, object.look))
             {
                 object.look        = look;
-                object.look.behind = hiderOf(hidden, seen, objects_, params_.voxel);
+                object.look.behind = hiderOf(object.id, hidden, seen, objects_, params_.voxel);
             }
         }
         if (kept.size() != object.voxels.size() &&

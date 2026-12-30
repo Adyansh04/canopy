@@ -240,7 +240,8 @@ int ObjectMap::mergeDuplicates()
             {
                 continue;
             }
-            if (seenApart(a, b))
+            if (seenApart(a, b) ||
+                told_apart_.contains({ std::min(a.id, b.id), std::max(a.id, b.id) }))
             {
                 continue;
             }

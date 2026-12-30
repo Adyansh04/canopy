@@ -431,6 +431,39 @@ TEST_F(Twins, ButNotForLongerThanItMay)
     EXPECT_EQ(idNear(second_), right_id_);
 }
 
+TEST_F(Twins, TwoMovesThatShareAThingAreNotBothMade)
+{
+    // One turns up while something hides the left one's place, and a person says it has gone on.
+    const Box before_left{ "screen", { 0.4, 0.0, 0.0 }, { 1.05, 0.05, 1.6 } };
+    const Box newer = chairAt(1.25);
+    for (const double stamp : { 30.0, 31.1 })
+    {
+        see({ before_left, newer, right_ }, { before_left, newer, right_ }, stamp);
+    }
+    const int newer_id = idNear(newer);
+    ASSERT_NE(newer_id, 0);
+    ASSERT_NE(newer_id, left_id_);
+    const Box     last = chairAt(-0.6, 2.85);
+    ExpectedPlace told;
+    told.why   = ExpectedPlace::Why::kTold;
+    told.box   = { { -0.6, 2.85 }, { 0.5, 0.5 }, 0.0 };
+    told.z_max = 0.9;
+    told.since = 35.0;
+    ASSERT_TRUE(map_.tell(newer_id, told));
+    // One stands there, the left one's place is empty, and something hides where the newer stood:
+    // the left one may have become the newer, and that the last.
+    const Box    before_newer{ "screen", { 1.05, 0.0, 0.0 }, { 1.45, 0.05, 1.6 } };
+    const double later = 40.0 + map_.params().move_settle_s;
+    for (const double stamp : { later, later + 1.1, later + 2.2 })
+    {
+        see({ before_newer, last, right_ }, { before_newer, last, right_ }, stamp);
+    }
+    EXPECT_EQ(std::as_const(map_).find(newer_id), nullptr);
+    EXPECT_NE(std::as_const(map_).find(left_id_), nullptr);
+    EXPECT_NE(idNear(last), 0);
+    EXPECT_EQ(idNear(right_), right_id_);
+}
+
 /// One thing seen at x = 0.6 m in room R1, gone, and one like it found at 2.4 m, in room R2 past x
 /// = 1.6 m, with others of @p labels standing by. The first's id goes to @p id.
 ObjectMap carriedOver(const std::vector<std::string>& labels, int space_of_second, int& id)
@@ -483,6 +516,32 @@ TEST(ObjectMoves, TheOnlyOneOfItsKindKeepsItsIdInAnotherRoomAndOneOfManyDoesNot)
     ASSERT_NE(found, many.objects().end());
     EXPECT_NE(found->id, id);
     EXPECT_THAT(found->may_be, ::testing::ElementsAre(id));
+}
+
+TEST(ObjectMoves, TheOnlyOneOfItsKindKeepsItsIdAcrossAHall)
+{
+    const Camera camera = longView();
+    const Box    here{ "crate", { 0.4, 1.0, 0.0 }, { 0.8, 1.4, 0.6 } };
+    const Box    there = shifted(here, { 9.0, 0.0, 0.0 });
+    const auto   near  = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    const auto   far   = camera.pose(10.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, near, { here }, { here }, stamp));
+    }
+    const int id = byLabel(map, "crate")->id;
+    for (const double stamp : { 30.0, 31.1 })
+    {
+        fuse(map, render(camera, near, {}, {}, stamp));
+    }
+    for (const double stamp : { 60.0, 61.1, 62.2 })
+    {
+        fuse(map, render(camera, far, { there }, { there }, stamp));
+    }
+    ASSERT_EQ(countActive(map), 1);
+    EXPECT_EQ(byLabel(map, "crate")->id, id);
+    EXPECT_NEAR(byLabel(map, "crate")->box_centre.x(), 9.6, 0.15);
 }
 
 TEST(ObjectMoves, AGlimpseOfItsLikeDoesNotMakeAThingOneOfMany)

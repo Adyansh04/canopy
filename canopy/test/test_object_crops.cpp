@@ -78,16 +78,18 @@ TEST(ObjectCrops, TheWorstShownSideMakesRoom)
     EXPECT_THAT(marks(crops, kPrinter), ElementsAre(1, 5, 3));
 }
 
-TEST(ObjectCrops, ABetterViewReplacesOneFromNobodyKnowsWhere)
+TEST(ObjectCrops, OneFromNobodyKnowsWhereStandsForEverySideUntilABetterView)
 {
     ObjectCrops crops;
     ObjectCrop  saved = crop(1, 100.0, 0.0);
     saved.bearing     = std::numeric_limits<double>::quiet_NaN();
     crops.keep(kPrinter, saved);
-    EXPECT_TRUE(crops.keep(kPrinter, crop(2, 40.0, 0.0)));
-    EXPECT_THAT(marks(crops, kPrinter), ElementsAre(1, 2));
-    EXPECT_TRUE(crops.keep(kPrinter, crop(3, 120.0, 90.0)));
-    EXPECT_THAT(marks(crops, kPrinter), ElementsAre(3, 2));
+    // Seen again after a restart, it is not to be described again.
+    EXPECT_FALSE(crops.wants(kPrinter, 90.0, 90.0 * kDegree));
+    EXPECT_FALSE(crops.keep(kPrinter, crop(2, 40.0, 0.0)));
+    EXPECT_THAT(marks(crops, kPrinter), ElementsAre(1));
+    EXPECT_TRUE(crops.keep(kPrinter, crop(3, 140.0, 90.0)));
+    EXPECT_THAT(marks(crops, kPrinter), ElementsAre(3));
 }
 
 TEST(ObjectCrops, GoWithTheirObject)

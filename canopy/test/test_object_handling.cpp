@@ -217,11 +217,14 @@ TEST_F(Handling, AFrameFromBeforeAPickOrAPlaceChangesNothing)
 
     map_.carry(kHand, { 2.6, 1.3, 0.95 });
     map_.putDown(kHand, 5.0);
-    // And for the hand on its way down.
+    // And for the hand on its way down, and the table before it came.
+    const double belief = byLabel(map_, "mug")->existence.probability(5.0);
     view_.show(map_, { kHere, kThere, mugAt(2.5, 1.2, 0.95) }, 4.5);
+    view_.show(map_, { kHere, kThere }, 4.7);
     const MappedObject* placed = byLabel(map_, "mug");
     ASSERT_NE(placed, nullptr);
     EXPECT_NE(placed->guess(), nullptr);
+    EXPECT_DOUBLE_EQ(placed->existence.probability(5.0), belief);
     EXPECT_EQ(countOf(map_, "mug"), 1);
 }
 

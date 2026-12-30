@@ -58,6 +58,17 @@ TEST(Passers, TwoBesideEachOtherAreTwoAndStayTwo)
     EXPECT_THAT(ids(passing), ElementsAre(1U, 2U));
 }
 
+TEST(Passers, SomebodyWhoComesUpToAnotherIsCounted)
+{
+    Passers passing = passers();
+    passing.take(0.0, "person", 0, { at(2.0, 1.0) }, kViewer);
+    passing.take(0.2, "person", 0, { at(2.0, 1.0), at(2.4, 1.0) }, kViewer);
+    EXPECT_EQ(ids(passing).size(), 2U);
+    // The same moment through another camera shows nobody new.
+    passing.take(0.2, "person", 0, { at(2.0, 1.0), at(2.4, 1.0) }, kViewer);
+    EXPECT_EQ(ids(passing).size(), 2U);
+}
+
 TEST(Passers, AFrameThatComesLateMakesNobodyNew)
 {
     Passers passing = passers();

@@ -18,10 +18,12 @@ namespace
 // A crop this much better than the one kept of its side is worth encoding.
 constexpr double kBetter = 1.3;
 
-/// Whether views from @p a and @p b show the same side; one from nobody knows where does not say.
+/// Whether views from @p a and @p b show the same side. One from nobody knows where stands for all
+/// of them: its object was described in an earlier session, and only a better view asks again.
 [[nodiscard]] bool sameSide(double a, double b)
 {
-    return std::abs(std::remainder(a - b, 2.0 * std::numbers::pi)) < ObjectCrops::kOtherSide;
+    return std::isnan(a) || std::isnan(b) ||
+           std::abs(std::remainder(a - b, 2.0 * std::numbers::pi)) < ObjectCrops::kOtherSide;
 }
 
 }  // namespace
@@ -52,9 +54,7 @@ bool ObjectCrops::keep(int id, ObjectCrop crop)
     {
         return false;
     }
-    std::erase_if(kept, [&](const ObjectCrop& other) {
-        return same(other) || (std::isnan(other.bearing) && other.score <= crop.score);
-    });
+    std::erase_if(kept, same);
     const auto at   = std::ranges::find_if(kept, [&crop](const ObjectCrop& other) {
         return other.score <= crop.score;
     });

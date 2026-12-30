@@ -235,6 +235,31 @@ TEST(ObjectMap, KeepsTwoObjectsAnOperatorToldApart)
     EXPECT_EQ(map.nextId(), 9);  // The saved counter, not the highest id plus one.
 }
 
+TEST(ObjectMap, KeepsATableApartFromTheOneAPersonSaysItIsNot)
+{
+    // Linked as moved, 0.7 m clear of where it stood: as near as the two ends of one table.
+    const Camera camera{ .pitch = 0.3 };
+    const auto   pose = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    const Box    here{ "table", { 0.2, 1.0, 0.0 }, { 1.0, 1.6, 0.75 } };
+    const Box    there = shifted(here, { 1.5, 0.0, 0.0 });
+    ObjectMap    map;
+    for (const auto& [box, stamp] : std::vector<std::pair<Box, double>>{ { here, 1.0 },
+                                                                         { here, 2.0 },
+                                                                         { there, 3.0 },
+                                                                         { there, 4.0 },
+                                                                         { there, 5.0 } })
+    {
+        fuse(map, render(camera, pose, { box }, { box }, stamp));
+    }
+    ASSERT_EQ(countActive(map), 1);
+    const int id    = byLabel(map, "table")->id;
+    const int other = map.partMove(id, "Ana", 6.0);
+    ASSERT_NE(other, 0);
+    EXPECT_EQ(map.mergeDuplicates(), 0);
+    EXPECT_NE(std::as_const(map).find(id), nullptr);
+    EXPECT_NE(std::as_const(map).find(other), nullptr);
+}
+
 TEST(ObjectMap, KeepsWhatAnOperatorSaidThroughAMerge)
 {
     ObjectMap    map;
