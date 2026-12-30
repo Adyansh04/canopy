@@ -21,8 +21,9 @@ LookStop::LookStop(RosHandle ros, rclcpp::CallbackGroup::SharedPtr group)
   , group_(std::move(group))
 {}
 
-void LookStop::begin(const std::string& topic, double longest_s)
+void LookStop::begin(const std::string& topic, double longest_s, const std::string& base_frame)
 {
+    base_frame_ = base_frame;
     if (topic != topic_)
     {
         subscription_.reset();
@@ -38,7 +39,8 @@ void LookStop::begin(const std::string& topic, double longest_s)
             topic,
             rclcpp::QoS(1).reliable(),
             [this](const std_msgs::msg::Header& looked) {
-                looked_ = looked_ || rclcpp::Time(looked.stamp, RCL_ROS_TIME) >= since_;
+                const bool own = base_frame_.empty() || looked.frame_id == base_frame_;
+                looked_ = looked_ || (own && rclcpp::Time(looked.stamp, RCL_ROS_TIME) >= since_);
             },
             options);
     }
@@ -64,7 +66,8 @@ BT::NodeStatus Dwell::onStart()
 {
     stop_.begin(
         getInput<std::string>("looked").value_or(""),
-        getInput<double>("dwell_s").value_or(2.0));
+        getInput<double>("dwell_s").value_or(2.0),
+        getInput<std::string>("base_frame").value_or(""));
     return onRunning();
 }
 
@@ -85,6 +88,10 @@ BT::PortsList dwellPorts()
             "looked",
             "/canopy/looked",
             "canopy's topic that says so; empty to stand the whole time."),
+        BT::InputPort<std::string>(
+            "base_frame",
+            "",
+            "This robot's base frame, when several robots share canopy's map; empty for one."),
     };
 }
 

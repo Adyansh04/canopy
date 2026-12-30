@@ -341,7 +341,7 @@ TEST_F(CanopyNodes, QueriesFindObjectsAndApproachPosesHandOnWhatCanopyFound)
         "/canopy/get_approach_pose",
         [](const std::shared_ptr<canopy_msgs::srv::GetApproachPose::Request>&  request,
            const std::shared_ptr<canopy_msgs::srv::GetApproachPose::Response>& response) {
-            response->success              = request->target == "O2";
+            response->success              = request->target == "O2" && request->robot == "beta";
             response->target_id            = request->target;
             response->pose.pose.position.y = 2.5;
         });
@@ -350,7 +350,7 @@ TEST_F(CanopyNodes, QueriesFindObjectsAndApproachPosesHandOnWhatCanopyFound)
         <Sequence>
           <FindObjects query="mug" relation="on" relation_object_id="O9" object_id="{best}"
                        object_ids="{all}"/>
-          <GetApproachPose target="{best}" pose="{pose}" target_id="{at}"/>
+          <GetApproachPose target="{best}" robot="beta" pose="{pose}" target_id="{at}"/>
           <Inverter><FindObjects query="vase"/></Inverter>
         </Sequence>)"));
 
@@ -620,7 +620,8 @@ sayLooked(const rclcpp::Node::SharedPtr& node, const rclcpp::Duration& ago)
     const auto publisher = node->create_publisher<std_msgs::msg::Header>("/canopy/looked", 1);
     return node->create_wall_timer(100ms, [node, publisher, ago] {
         std_msgs::msg::Header looked;
-        looked.stamp = node->now() - ago;
+        looked.frame_id = "alpha/base";
+        looked.stamp    = node->now() - ago;
         publisher->publish(looked);
     });
 }
@@ -639,6 +640,9 @@ TEST_F(CanopyNodes, DwellEndsWithTheCamerasViewsAndNotWithThoseFromBefore)
     EXPECT_LT(dwelt(rclcpp::Duration(0ns), R"(dwell_s="4.0")"), 3.0);
     EXPECT_GE(dwelt(rclcpp::Duration(60s), R"(dwell_s="1.0")"), 1.0);
     EXPECT_GE(dwelt(rclcpp::Duration(0ns), R"(dwell_s="1.0" looked="")"), 1.0);
+    // Of several robots, only its own cameras.
+    EXPECT_LT(dwelt(rclcpp::Duration(0ns), R"(dwell_s="4.0" base_frame="alpha/base")"), 3.0);
+    EXPECT_GE(dwelt(rclcpp::Duration(0ns), R"(dwell_s="1.0" base_frame="beta/base")"), 1.0);
 }
 
 TEST_F(CanopyNodes, LookAroundHaltedBeforeItsTurnIsAnsweredCancelsTheTurn)

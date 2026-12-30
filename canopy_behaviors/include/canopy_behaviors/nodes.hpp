@@ -272,7 +272,8 @@ private:
     std::vector<double>                       headings_;
     std::size_t                               next_ = 0;  // The heading to turn to after the dwell.
     LookStop                                  stop_;
-    std::string                               looked_;  // canopy's topic that ends a dwell.
+    std::string                               looked_;      // canopy's topic that ends a dwell,
+    std::string                               base_frame_;  // and whose looks count.
     double                                    dwell_s_ = 0.0;
     Clock::duration                           allowance_{};
     std::shared_future<rclcpp_action::ClientGoalHandle<Spin>::SharedPtr>     goal_;

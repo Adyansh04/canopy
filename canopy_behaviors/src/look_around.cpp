@@ -62,7 +62,7 @@ BT::PortsList LookAround::providedPorts()
     return ports;
 }
 
-void LookAround::dwell() { stop_.begin(looked_, dwell_s_); }
+void LookAround::dwell() { stop_.begin(looked_, dwell_s_, base_frame_); }
 
 BT::NodeStatus LookAround::onStart()
 {
@@ -78,6 +78,7 @@ BT::NodeStatus LookAround::onStart()
     headings_.assign((*queue)->begin(), (*queue)->end());
     dwell_s_                 = getInput<double>("dwell_s").value_or(2.0);
     looked_                  = getInput<std::string>("looked").value_or("");
+    base_frame_              = getInput<std::string>("base_frame").value_or("");
     allowance_               = seconds(getInput<double>("turn_allowance_s").value_or(15.0));
     const std::string action = getInput<std::string>("action_name").value_or("spin");
     if (client_ == nullptr || action_ != action)

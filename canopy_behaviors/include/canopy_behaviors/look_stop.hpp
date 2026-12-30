@@ -38,8 +38,10 @@ public:
      * @brief Begins a stop now.
      * @param topic canopy's `looked` topic; empty for a stop of the whole time.
      * @param longest_s How long it may last, s; none for a time that is no number.
+     * @param base_frame The robot's, whose looks alone count when several share the map; empty for
+     *        any.
      */
-    void begin(const std::string& topic, double longest_s);
+    void begin(const std::string& topic, double longest_s, const std::string& base_frame = {});
 
     /// Whether the robot may move on.
     [[nodiscard]] bool over() const { return looked_ || Clock::now() >= until_; }
@@ -49,6 +51,7 @@ private:
     rclcpp::CallbackGroup::SharedPtr                       group_;
     rclcpp::Subscription<std_msgs::msg::Header>::SharedPtr subscription_;
     std::string                                            topic_;  // The subscription's.
+    std::string                                            base_frame_;
     rclcpp::Time                                           since_{ 0, 0, RCL_ROS_TIME };
     Clock::time_point                                      until_;
     bool                                                   looked_ = false;

@@ -233,6 +233,10 @@ BT::PortsList GetApproachPose::providedPorts()
                 "An object's id or name, or a room's, such as O12, mug or kitchen."),
             BT::InputPort<std::string>("room", "", "A room to keep to; empty for any."),
             BT::InputPort<double>("standoff", 0.0, "From the object's edge, m; 0 for canopy's."),
+            BT::InputPort<std::string>(
+                "robot",
+                "",
+                "Which of the robots sharing the map is to stand there; empty for the first."),
             BT::OutputPort<geometry_msgs::msg::PoseStamped>("pose", "Where to stand."),
             BT::OutputPort<std::string>("target_id", "The object or room it stands at."),
         });
@@ -243,6 +247,7 @@ std::string GetApproachPose::fill(Request& request)
     request.target   = getInput<std::string>("target").value_or("");
     request.room     = getInput<std::string>("room").value_or("");
     request.standoff = static_cast<float>(getInput<double>("standoff").value_or(0.0));
+    request.robot    = getInput<std::string>("robot").value_or("");
     return request.target.empty() ? "needs a target" : std::string();
 }
 
