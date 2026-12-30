@@ -305,6 +305,33 @@ TEST_F(Changes, AMoveThatWasNoneLeavesTwoThings)
     // Seen there again and again, it is still not the crate.
     look(scene, scene, 20.0, 4);
     EXPECT_EQ(idAt(there), other);
+    // Unless a person takes that back.
+    ASSERT_TRUE(map_.joinMove(other, crate_id_, "Ana", 25.0));
+    look(scene, scene, 26.0, 2);
+    EXPECT_EQ(idAt(there), crate_id_);
+}
+
+TEST_F(Changes, AWordMakesANewThingTheOldOneMoved)
+{
+    // Called by another name, what stands elsewhere is not taken for the crate.
+    Box there   = shifted(crate_, { 0.3, -1.2, 0.0 });
+    there.label = "trunk";
+    const std::vector<Box> scene{ kTable, mug_, basket_, there };
+    look(scene, scene, 10.0, 6);
+    const int found = idAt(there);
+    ASSERT_NE(found, 0);
+    ASSERT_NE(found, crate_id_);
+    EXPECT_FALSE(map_.joinMove(found, found, "Ana", 17.0));
+    EXPECT_FALSE(map_.joinMove(found, 999, "Ana", 17.0));
+
+    ASSERT_TRUE(map_.joinMove(found, crate_id_, "Ana", 17.0));
+    EXPECT_EQ(std::as_const(map_).find(found), nullptr);
+    EXPECT_EQ(object(crate_id_).state, ObjectState::kActive);
+    EXPECT_NEAR(object(crate_id_).box_centre.x(), 1.1, 0.1);
+    EXPECT_EQ(map_.events().back().detail, "Ana");
+    const Change change = changeOf(crate_id_, 18.0);
+    EXPECT_EQ(change.kind, Kind::kMoved);
+    EXPECT_NEAR(change.before.box.centre.x(), 0.8, 0.1);
 }
 
 }  // namespace

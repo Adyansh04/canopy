@@ -211,8 +211,9 @@ of it, room by room, with a picture of its place from before and from after:
 - Two things of one size that were swapped are told apart when what stands there is called something
   the object never was and looks nothing like it, by its embedding or colours. Another name alone is
   the same thing, taken for something else.
-- `~/judge_change` takes a person's word on a change: still there, gone, no such thing, or not the same
-  one. It counts until the next look, but two things a person has told apart are never one again.
+- `~/judge_change` takes a person's word on a change: still there, gone, no such thing, not the same one,
+  or which missing thing a new one is (`same_as`). It counts until the next look, but two things a person
+  has told apart are never taken for one again.
 
 ### Finding things (`query`, `object_search`)
 

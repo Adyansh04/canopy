@@ -4,7 +4,6 @@
  */
 
 #include <algorithm>
-#include <limits>
 #include <utility>
 
 #include "canopy/objects/detail/object_support.hpp"
@@ -133,23 +132,13 @@ bool ObjectMap::dismiss(int id, const std::string& by, double now)
 
 int ObjectMap::partMove(int id, const std::string& by, double now)
 {
-    const MappedObject* moved = std::as_const(*this).find(id);
-    if (moved == nullptr)
+    const MappedObject*  moved = std::as_const(*this).find(id);
+    const ExpectedPlace* stood = moved != nullptr ? moved->cameFrom() : nullptr;
+    if (stood == nullptr)
     {
         return 0;
     }
-    const auto stood_here = [](const ExpectedPlace& place) {
-        return place.why == ExpectedPlace::Why::kStoodHere;
-    };
-    const auto stood =
-        std::ranges::max_element(moved->expected, {}, [&](const ExpectedPlace& place) {
-            return stood_here(place) ? place.since : -std::numeric_limits<double>::infinity();
-        });
-    if (stood == moved->expected.end() || !stood_here(*stood))
-    {
-        return 0;
-    }
-    const std::ptrdiff_t place = stood - moved->expected.begin();
+    const std::ptrdiff_t place = stood - moved->expected.data();
     MappedObject         found = *moved;
     found.id                   = next_id_++;
     found.first_seen =
@@ -180,6 +169,22 @@ int ObjectMap::partMove(int id, const std::string& by, double now)
     noteWord(objects_.back(), ObjectEvent::Kind::kAppeared, by, now);
     relateSupports();
     return objects_.back().id;
+}
+
+bool ObjectMap::joinMove(int id, int known, const std::string& by, double now)
+{
+    MappedObject* old = find(known);
+    if (id == known || old == nullptr || find(id) == nullptr)
+    {
+        return false;
+    }
+    told_apart_.erase({ std::min(id, known), std::max(id, known) });
+    old->removed_by.clear();
+    old->look = {};
+    linkMove(known, id, now);
+    noteWord(*find(known), ObjectEvent::Kind::kTold, by, now);
+    relateSupports();
+    return true;
 }
 
 void ObjectMap::noteWord(

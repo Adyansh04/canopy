@@ -100,18 +100,26 @@ class TestChanges(unittest.TestCase):
         answer = self.stage.call(self.judge, word)
         self.assertTrue(answer.success, answer.message)
         self.assertIn(mug, [event.id for event in self.stage.events if event.detail == "Ana"])
-        word = JudgeChange.Request(object_id=vase, kind="new", right=False, said_by="Ana")
-        self.assertTrue(self.stage.call(self.judge, word).success)
-        found = self.stage.call(self.find, FindObjects.Request(query="vase"))
-        self.assertNotIn(vase, [item.id for item in found.objects])
         for wrong in (
             JudgeChange.Request(object_id=mug, kind="stolen"),
             JudgeChange.Request(object_id="O999", kind="missing"),
             JudgeChange.Request(object_id=mug, kind="moved", right=False),
+            JudgeChange.Request(object_id=mug, kind="moved", right=True),
+            JudgeChange.Request(object_id=vase, kind="new", right=False, same_as="O999"),
         ):
             refused = self.stage.call(self.judge, wrong)
             self.assertFalse(refused.success)
             self.assertNotEqual(refused.message, "")
+        # The new thing is the missing one, moved; then there is no such thing at all.
+        word = JudgeChange.Request(object_id=vase, kind="new", same_as=mug, said_by="Ana")
+        answer = self.stage.call(self.judge, word)
+        self.assertTrue(answer.success, answer.message)
+        found = self.stage.call(self.find, FindObjects.Request(query=mug))
+        self.assertEqual([item.id for item in found.objects], [mug])
+        word = JudgeChange.Request(object_id=mug, kind="new", right=False, said_by="Ana")
+        self.assertTrue(self.stage.call(self.judge, word).success)
+        found = self.stage.call(self.find, FindObjects.Request(query="vase"))
+        self.assertEqual(list(found.objects), [])
 
 
 @launch_testing.post_shutdown_test()

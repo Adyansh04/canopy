@@ -190,12 +190,15 @@ void WorldModelNode::onJudgeChange(
                                  Kind::kReplaced,
                                  Kind::kNew,
                                  Kind::kUnseen };
-    const auto* const    kind = std::ranges::find(kKinds, request->kind, [](Kind one) {
+    const auto* const    kind  = std::ranges::find(kKinds, request->kind, [](Kind one) {
         return std::string(changeName(one));
     });
-    const auto object = std::ranges::find_if(objects_.objects(), [&](const MappedObject& one) {
-        return objectId(one.id) == request->object_id;
-    });
+    const auto           named = [&](const std::string& id) {
+        return std::ranges::find_if(objects_.objects(), [&](const MappedObject& one) {
+            return objectId(one.id) == id;
+        });
+    };
+    const auto object = named(request->object_id);
     if (kind == kKinds.end())
     {
         response->message =
@@ -211,19 +214,31 @@ void WorldModelNode::onJudgeChange(
     const double      now_s = now().seconds();
     const std::string by    = request->said_by.empty() ? "a person" : request->said_by;
     const bool        gone  = *kind == Kind::kMissing || *kind == Kind::kReplaced;
+    if (*kind == Kind::kMoved && object->cameFrom() == nullptr)
+    {
+        response->message = std::format("{} was not moved from anywhere", request->object_id);
+        return;
+    }
     if (*kind == Kind::kMoved && !request->right)
     {
         const int other = objects_.partMove(id, by, now_s);
-        if (other == 0)
-        {
-            response->message = std::format("{} was not moved from anywhere", request->object_id);
-            return;
-        }
         // The crop shows what was found at the new place.
         crops_.move(id, other);
         response->new_id = objectId(other);
         response->message =
             std::format("the one found is {}; {} is missing", response->new_id, request->object_id);
+    }
+    else if (*kind == Kind::kNew && !request->right && !request->same_as.empty())
+    {
+        const auto known = named(request->same_as);
+        if (known == objects_.objects().end() || !objects_.joinMove(id, known->id, by, now_s))
+        {
+            response->message =
+                std::format("the map has no other object '{}' it could be", request->same_as);
+            return;
+        }
+        response->message =
+            std::format("{} is {}, moved there", request->object_id, request->same_as);
     }
     else if (*kind == Kind::kNew && !request->right)
     {

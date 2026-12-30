@@ -316,6 +316,9 @@ struct MappedObject
     /// The look that showed most of its place since a camera last detected it.
     PlaceLook look;
 
+    /// Where it last stood before it moved; nullptr for one that was never seen to.
+    [[nodiscard]] const ExpectedPlace* cameFrom() const;
+
     /// The guess it stands here on, no camera having seen it here: where it is and its shape are a
     /// hand's word or what a moved table tells, until the next sighting gives both. nullptr once it
     /// has been seen.
@@ -576,6 +579,14 @@ public:
      * @return The new thing's id; 0 when the map knows no place the object was moved from.
      */
     int partMove(int id, const std::string& by, double now);
+
+    /**
+     * @brief Takes a person's word that object @p id is object @p known, moved there.
+     * @details It goes on under the id of @p known, as after a move the map found out by itself,
+     * also when a person told the two apart before.
+     * @return False unless the two are objects of the map, standing somewhere or missing.
+     */
+    bool joinMove(int id, int known, const std::string& by, double now);
 
     /// Pairs of objects a person has told apart, the lower id first.
     [[nodiscard]] const std::set<std::pair<int, int>>& toldApart() const { return told_apart_; }

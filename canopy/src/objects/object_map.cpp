@@ -31,6 +31,20 @@ double MappedObject::standsSince() const
     return since;
 }
 
+const ExpectedPlace* MappedObject::cameFrom() const
+{
+    const ExpectedPlace* last = nullptr;
+    for (const ExpectedPlace& place : expected)
+    {
+        if (place.why == ExpectedPlace::Why::kStoodHere &&
+            (last == nullptr || place.since > last->since))
+        {
+            last = &place;
+        }
+    }
+    return last;
+}
+
 const std::string& MappedObject::label() const
 {
     static const std::string none;
