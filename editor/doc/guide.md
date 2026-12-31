@@ -5,6 +5,8 @@ one it never saw. canopy's `~/clean_up`, called once exploring is over, takes ou
 no object: the floor mapped as a table, or a piece of a sofa seen as a chair. The editor is for the
 rest. Nothing is written until you save, and every edit can be undone until then.
 
+https://github.com/user-attachments/assets/61adeeb0-cd23-41fd-bbe1-0825cfe05850
+
 The screenshots are of a real run: the six-room test flat, explored by a simulated Unitree G1 with
 the real models, then cleaned up.
 
@@ -89,6 +91,8 @@ it back to them. The review list flags rooms typed with low confidence and rooms
 ## Rooms from a floor plan
 
 With a drawing of the building, its rooms and their names need not be found one by one.
+
+https://github.com/user-attachments/assets/f1318203-cbca-48e5-90d2-84a8d7d5b4f3
 
 1. **Floor plan…** loads it: a PNG, JPEG or SVG of the plan, walls dark on light. Save a page of a
    PDF as a picture first.
