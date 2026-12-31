@@ -158,10 +158,12 @@ void WorldModelNode::onFindObjects(
 
     // What share of the searched rooms the camera has seen: a "no" is only as good as this.
     // What was seen longer ago than coverage.max_age_s may have changed: it counts as unsearched.
+    const double                     now_s   = now().seconds();
+    const double                     fresh_s = snapshot->coverage->freshSince(now_s);
     const std::vector<CoverageTally> tallies = snapshot->coverage->tally(
         snapshot->rooms->labels(),
         static_cast<int>(snapshot->rooms->rooms().size()),
-        snapshot->coverage->freshSince(now().seconds()));
+        fresh_s);
     const Room* in_room = request->room.empty() ? nullptr : snapshot->rooms->byText(request->room);
     double      seen    = 0.0;
     double      total   = 0.0;
@@ -195,9 +197,13 @@ void WorldModelNode::onFindObjects(
     }
     else if (!response->found)
     {
-        response->message = "not in the " +
-                            std::to_string(static_cast<int>(100.0 * response->searched_coverage)) +
-                            "% of the searched area the camera has seen";
+        // Told without its time, a small share reads as a map hardly seen.
+        response->message = std::format(
+            "not in the {}% of the searched area the cameras saw{}",
+            static_cast<int>(100.0 * response->searched_coverage),
+            std::isfinite(fresh_s) ?
+                std::format(" in the last {:.3g} h", (now_s - fresh_s) / 3600.0) :
+                "");
     }
 
     // The rooms of what is listed, in the words they are called by, so a reader need not guess
