@@ -32,11 +32,12 @@ room_types:
     objects: { "dining table": 0.9, chair: 0.8, cabinet: 0.3, bowl: 0.3, "potted plant": 0.3 }
   bedroom:
     prior: 0.2
-    objects: { bed: 0.95, nightstand: 0.7, wardrobe: 0.6, dresser: 0.5, lamp: 0.4, pillow: 0.6 }
+    objects: { bed: 0.95, nightstand: 0.7, wardrobe: 0.6, dresser: 0.5, lamp: 0.4, pillow: 0.6,
+               chair: 0.25, cabinet: 0.25, desk: 0.15 }
   office:
     prior: 0.15
     objects: { desk: 0.9, chair: 0.5, monitor: 0.7, "desktop computer": 0.6, laptop: 0.6,
-               keyboard: 0.6, shelf: 0.5, printer: 0.4, "trash can": 0.4, box: 0.2 }
+               keyboard: 0.6, shelf: 0.5, printer: 0.4, "trash can": 0.4, cabinet: 0.25, box: 0.2 }
   bathroom:
     prior: 0.1
     objects: { toilet: 0.95, sink: 0.7, bathtub: 0.8, shower: 0.8, mirror: 0.5, towel: 0.6 }
@@ -72,7 +73,8 @@ room_words:
 synonyms:
   refrigerator: [fridge]
   countertop: [counter, kitchen counter]
-  "trash can": [dustbin, "waste bin", wastebasket, "garbage can", bin]
+  "trash can": [dustbin, bin, "waste bin", "rubbish bin", "garbage bin", "garbage can", wastebasket,
+                "waste basket"]
   sofa: [couch]
   television: [tv]
   shelf: [bookshelf, bookcase, "shelving unit"]

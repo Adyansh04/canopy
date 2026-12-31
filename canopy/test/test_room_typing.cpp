@@ -36,10 +36,26 @@ TEST(RoomTyping, NamesDistinctiveRoomsFromTheirObjects)
     EXPECT_GT(storage.probability, 0.5);
 }
 
+TEST(RoomTyping, ABedroomStaysOneInADetectorsWords)
+{
+    const RoomTypeTable types = table();
+    // SAM 3.1 calls the wardrobe a cabinet and the mug a bowl, both of which kitchens have too.
+    const std::vector<std::string> seen   = { "bed",   "nightstand", "cabinet", "bowl",
+                                              "chair", "desk",       "clock" };
+    const RoomTyping               typing = classifyRoom(types, seen, 4.0, 4.0);
+    EXPECT_EQ(typing.type, "bedroom");
+    EXPECT_GT(typing.probability, 0.7);
+    // A desk and a cabinet without a bed are an office's.
+    const RoomTyping office = classifyRoom(types, { "desk", "chair", "cabinet" }, 4.0, 4.0);
+    EXPECT_EQ(office.type, "office");
+    EXPECT_GT(office.probability, 0.6);
+}
+
 TEST(RoomTyping, ReadsOtherWordsAsTheTablesOwn)
 {
     const RoomTypeTable types = table();
     EXPECT_EQ(types.canonical("Dustbin"), "trash can");
+    EXPECT_EQ(types.canonical("rubbish bin"), "trash can");
     EXPECT_EQ(types.canonical("fridge"), "refrigerator");
     EXPECT_EQ(types.canonical("lamp"), "lamp");
     EXPECT_EQ(classifyRoom(types, { "fridge", "counter", "dustbin" }, 5.0, 4.0).type, "kitchen");
