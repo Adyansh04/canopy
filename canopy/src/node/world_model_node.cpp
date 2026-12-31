@@ -32,6 +32,9 @@ rclcpp::QoS latchedQos() { return rclcpp::QoS(rclcpp::KeepLast(1)).reliable().tr
 constexpr std::size_t kPlannerQueue = 64;
 /// Saves and JPEG encodes that may wait for the saver's thread; more is refused.
 constexpr std::size_t kSaverQueue = 64;
+/// How long a published map may take to come before canopy subscribes again; SLAM needs some
+/// seconds for its first.
+constexpr std::chrono::seconds kMapWait{ 10 };
 
 }  // namespace
 
@@ -100,7 +103,8 @@ void WorldModelNode::publishSnapshot()
                                                                    .coverage = &coverage_,
                                                                    .rooms    = &rooms_,
                                                                    .fitted   = &fitted_,
-                                                                   .objects  = &objects_ });
+                                                                   .objects  = &objects_,
+                                                                   .passers  = &seen_passers_ });
     // Only this thread stores, so the relaxed load sees its own last store.
     if (next != snapshot_.load(std::memory_order_relaxed))
     {
@@ -147,6 +151,7 @@ WorldModelNode::on_configure(const rclcpp_lifecycle::State& /*previous*/)
         createSources();
         createStrategies();
         createCameraFeeds();
+        createViews();
         advertise();
     }
     catch (const std::exception& exception)
@@ -230,7 +235,7 @@ void WorldModelNode::createCameraFeeds()
     }
 }
 
-void WorldModelNode::subscribe()
+void WorldModelNode::subscribeToMap()
 {
     map_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
         "map",
@@ -238,6 +243,33 @@ void WorldModelNode::subscribe()
         [this](const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& map) {
             guard("map", [&] { onMap(map); });
         });
+    map_due_ = std::chrono::steady_clock::now() + kMapWait;
+}
+
+void WorldModelNode::awaitMap()
+{
+    if (!cells_.empty())
+    {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (map_sub_->get_publisher_count() == 0)
+    {
+        map_due_ = now + kMapWait;
+    }
+    else if (now >= map_due_)
+    {
+        RCLCPP_WARN(
+            get_logger(),
+            "%s has a publisher, but no map came: subscribing again",
+            map_sub_->get_topic_name());
+        subscribeToMap();
+    }
+}
+
+void WorldModelNode::subscribe()
+{
+    subscribeToMap();
     if (!keepout_topic_.empty())
     {
         keepout_sub_ = create_subscription<nav_msgs::msg::OccupancyGrid>(
@@ -305,8 +337,13 @@ void WorldModelNode::advertise()
     coverage_pub_   = create_publisher<nav_msgs::msg::OccupancyGrid>("~/coverage", latchedQos());
     walls_pub_      = create_publisher<nav_msgs::msg::OccupancyGrid>("~/walls", latchedQos());
     floor_plan_pub_ = create_publisher<nav_msgs::msg::OccupancyGrid>("~/floor_plan", latchedQos());
-    trail_pub_      = create_publisher<nav_msgs::msg::Path>("~/trail", latchedQos());
-    markers_pub_    = create_publisher<visualization_msgs::msg::MarkerArray>(
+    for (RobotFeed& robot : robots_)
+    {
+        robot.trail_pub = create_publisher<nav_msgs::msg::Path>(
+            robot.id.empty() ? "~/trail" : "~/" + robot.id + "/trail",
+            latchedQos());
+    }
+    markers_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>(
         "~/markers",
         rclcpp::QoS(rclcpp::KeepLast(1)).reliable());
     describe_pub_ = create_publisher<canopy_msgs::msg::DescribeRequest>(
@@ -319,6 +356,11 @@ void WorldModelNode::advertise()
     events_pub_ = create_publisher<canopy_msgs::msg::ObjectEvent>(
         "~/object_events",
         rclcpp::QoS(rclcpp::KeepLast(200)).reliable());
+    looked_pub_ = create_publisher<std_msgs::msg::Header>("~/looked", rclcpp::QoS(1).reliable());
+    tracked_pub_ =
+        create_publisher<geometry_msgs::msg::PoseStamped>("~/tracked", rclcpp::QoS(1).reliable());
+    passing_pub_ =
+        create_publisher<canopy_msgs::msg::PasserArray>("~/passing", rclcpp::QoS(1).reliable());
 
     using NextViewpointSrv   = canopy_msgs::srv::NextViewpoint;
     using ReportViewpointSrv = canopy_msgs::srv::ReportViewpoint;
@@ -377,6 +419,52 @@ void WorldModelNode::advertise()
             const canopy_msgs::srv::LookNow::Request::SharedPtr& request) {
             guard("look_now", [&] { onLookNow(header, request); });
         });
+    // Answered later: the pictures are looked through one at a time.
+    search_views_srv_ = create_service<canopy_msgs::srv::SearchViews>(
+        "~/search_views",
+        [this](
+            const std::shared_ptr<rmw_request_id_t>&                 header,
+            const canopy_msgs::srv::SearchViews::Request::SharedPtr& request) {
+            guard("search_views", [&] { onSearchViews(header, request); });
+        });
+    get_view_srv_ = create_service<canopy_msgs::srv::GetView>(
+        "~/get_view",
+        [this](
+            const canopy_msgs::srv::GetView::Request::SharedPtr&  request,
+            const canopy_msgs::srv::GetView::Response::SharedPtr& response) {
+            answer("get_view", *response, [&] { onGetView(request, response); });
+        },
+        rclcpp::ServicesQoS(),
+        query_group_);
+    forget_views_srv_ = create_service<canopy_msgs::srv::ForgetViews>(
+        "~/forget_views",
+        [this](
+            const canopy_msgs::srv::ForgetViews::Request::SharedPtr&  request,
+            const canopy_msgs::srv::ForgetViews::Response::SharedPtr& response) {
+            serve("forget_views", *response, [&] { onForgetViews(request, response); });
+        });
+    segment_client_ = create_client<canopy_msgs::srv::Segment>(views_segmenter_);
+    if (!route_server_.empty())
+    {
+        route_client_ =
+            create_client<nav2_msgs::srv::SetRouteGraph>(route_server_ + "/set_route_graph");
+    }
+    change_report_srv_ = create_service<canopy_msgs::srv::ChangeReport>(
+        "~/change_report",
+        [this](
+            const canopy_msgs::srv::ChangeReport::Request::SharedPtr&  request,
+            const canopy_msgs::srv::ChangeReport::Response::SharedPtr& response) {
+            answer("change_report", *response, [&] { onChangeReport(request, response); });
+        },
+        rclcpp::ServicesQoS(),
+        query_group_);
+    judge_change_srv_ = create_service<canopy_msgs::srv::JudgeChange>(
+        "~/judge_change",
+        [this](
+            const canopy_msgs::srv::JudgeChange::Request::SharedPtr&  request,
+            const canopy_msgs::srv::JudgeChange::Response::SharedPtr& response) {
+            serve("judge_change", *response, [&] { onJudgeChange(request, response); });
+        });
     set_pace_srv_ = create_service<canopy_msgs::srv::SetPace>(
         "~/set_pace",
         [this](
@@ -384,12 +472,26 @@ void WorldModelNode::advertise()
             const canopy_msgs::srv::SetPace::Response::SharedPtr& response) {
             serve("set_pace", *response, [&] { onSetPace(request, response); });
         });
+    track_srv_ = create_service<canopy_msgs::srv::Track>(
+        "~/track",
+        [this](
+            const canopy_msgs::srv::Track::Request::SharedPtr&  request,
+            const canopy_msgs::srv::Track::Response::SharedPtr& response) {
+            serve("track", *response, [&] { onTrack(request, response); });
+        });
     report_handling_srv_ = create_service<canopy_msgs::srv::ReportHandling>(
         "~/report_handling",
         [this](
             const canopy_msgs::srv::ReportHandling::Request::SharedPtr&  request,
             const canopy_msgs::srv::ReportHandling::Response::SharedPtr& response) {
             serve("report_handling", *response, [&] { onReportHandling(request, response); });
+        });
+    tell_place_srv_ = create_service<canopy_msgs::srv::TellPlace>(
+        "~/tell_place",
+        [this](
+            const canopy_msgs::srv::TellPlace::Request::SharedPtr&  request,
+            const canopy_msgs::srv::TellPlace::Response::SharedPtr& response) {
+            serve("tell_place", *response, [&] { onTellPlace(request, response); });
         });
     // Answered later: the world is written on the saver's thread.
     save_srv_ = create_service<TriggerSrv>(
@@ -431,13 +533,16 @@ void WorldModelNode::startTimers()
                 integratePending();
                 drainSources();
                 stepLooks();
+                stepViewSearch();
             });
         });
     publish_timer_  = create_wall_timer(std::chrono::duration<double>(publish_period_s_), [this] {
         guard("publish", [this] {
+            awaitMap();
             notePaces();
             const auto started = std::chrono::steady_clock::now();
             publishState();
+            offerRoutes();
             state_timing_.record(std::chrono::steady_clock::now() - started);
         });
     });
@@ -519,11 +624,14 @@ void WorldModelNode::release()
     coverage_pub_.reset();
     walls_pub_.reset();
     floor_plan_pub_.reset();
-    trail_pub_.reset();
+    robots_.clear();
     markers_pub_.reset();
     describe_pub_.reset();
     timing_pub_.reset();
     events_pub_.reset();
+    looked_pub_.reset();
+    tracked_pub_.reset();
+    passing_pub_.reset();
     next_viewpoint_srv_.reset();
     report_viewpoint_srv_.reset();
     find_objects_srv_.reset();
@@ -531,7 +639,23 @@ void WorldModelNode::release()
     history_srv_.reset();
     look_now_srv_.reset();
     set_pace_srv_.reset();
+    track_srv_.reset();
     report_handling_srv_.reset();
+    tell_place_srv_.reset();
+    if (view_search_ && search_views_srv_)
+    {
+        canopy_msgs::srv::SearchViews::Response response;
+        response.message = "canopy is shutting down";
+        search_views_srv_->send_response(*view_search_->header, response);
+    }
+    search_views_srv_.reset();
+    get_view_srv_.reset();
+    forget_views_srv_.reset();
+    change_report_srv_.reset();
+    judge_change_srv_.reset();
+    segment_client_.reset();
+    route_client_.reset();
+    view_search_.reset();
     save_srv_.reset();
     reload_srv_.reset();
     clean_up_srv_.reset();
@@ -634,7 +758,12 @@ void WorldModelNode::onMap(const nav_msgs::msg::OccupancyGrid::ConstSharedPtr& m
         return;
     }
     last_map_change_ = now();
-    onPlanner([this] { planner_.mapUpdated(); });
+    onPlanner([this] {
+        for (RobotPlanner& robot : planners_)
+        {
+            robot.planner.mapUpdated();
+        }
+    });
     rooms_.resample(geometry);
     // The walls seen so far stay where they are when SLAM grows or shifts the map.
     walls_.setGeometry(geometry);

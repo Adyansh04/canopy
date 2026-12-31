@@ -113,18 +113,24 @@ TEST(ObjectHistory, NamesTheMugThatWentMissingWhenOneAppearsInAnotherRoom)
     ObjectMapParams params;
     params.relink_s = 10.0;
     ObjectMap map(params);
-    map.setRoomLookup([](const Eigen::Vector2d& at) { return at.x() < 4.0 ? 1 : 2; });
+    map.setRoomLookup([](const Eigen::Vector2d& at) {
+        return at.x() < 4.0 ? RoomAt{ "R1", 1 } : RoomAt{ "R2", 2 };
+    });
     const auto pose = camera.pose(2.6, 0.6, std::numbers::pi / 2.0);
     const Box  other_table{ "table", { 4.5, 1.0, 0.0 }, { 5.7, 1.8, 0.75 } };
     const Box  far_mug{ "mug", { 5.0, 1.3, 0.75 }, { 5.08, 1.38, 0.85 } };
+    // One like it stays: the one that turns up elsewhere may be any mug.
+    const Box stays{ "mug", { 3.0, 1.3, 0.75 }, { 3.08, 1.38, 0.85 } };
     for (const double stamp : { 1.0, 2.0 })
     {
-        fuse(map, render(camera, pose, { kTable, kMug, kWall }, { kTable, kMug }, stamp));
+        fuse(
+            map,
+            render(camera, pose, { kTable, kMug, stays, kWall }, { kTable, kMug, stays }, stamp));
     }
     const int first = byLabel(map, "mug")->id;
     for (int step = 0; step < 12; ++step)
     {
-        fuse(map, render(camera, pose, { kTable, kWall }, { kTable }, 30.0 + step));
+        fuse(map, render(camera, pose, { kTable, stays, kWall }, { kTable, stays }, 30.0 + step));
     }
     const auto old = std::ranges::find_if(map.objects(), [&](const MappedObject& object) {
         return object.id == first;
@@ -142,7 +148,7 @@ TEST(ObjectHistory, NamesTheMugThatWentMissingWhenOneAppearsInAnotherRoom)
     }
     const auto appeared = std::ranges::find_if(map.events(), [&](const ObjectEvent& event) {
         return event.kind == ObjectEvent::Kind::kAppeared && event.label == "mug" &&
-               event.id != first;
+               event.stamp > empty;
     });
     ASSERT_NE(appeared, map.events().end());  // Another room: a new mug, not the old one moved.
     EXPECT_EQ(appeared->other, first);

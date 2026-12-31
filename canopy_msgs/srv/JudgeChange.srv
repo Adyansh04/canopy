@@ -1,0 +1,22 @@
+# What a person says of a change canopy reported (ChangeReport): it feeds canopy's belief, weaker than
+# the next look.
+
+string object_id
+
+# The kind reported, and whether it is so. moved, wrong: the thing at the new place is another one, and
+# gets an id of its own. missing or replaced, wrong: it is still there. new, wrong: there is no such
+# thing, or it is the object `same_as` names. unseen, right: it is still there; wrong: it is gone.
+string kind
+bool right
+
+# The id of the object that a new thing really is, moved there; empty when it is none.
+string same_as
+
+# Who says so, for the history.
+string said_by
+---
+bool success
+string message
+
+# The id that the thing at the new place has from here on, after a move that was none.
+string new_id

@@ -80,7 +80,9 @@ class Handling : public ::testing::Test
 protected:
     Handling()
     {
-        map_.setRoomLookup([](const Eigen::Vector2d& at) { return at.x() < 1.6 ? 1 : 2; });
+        map_.setRoomLookup([](const Eigen::Vector2d& at) {
+            return at.x() < 1.6 ? RoomAt{ "R1", 1 } : RoomAt{ "R2", 2 };
+        });
         for (const double stamp : { 1.0, 2.0 })
         {
             view_.show(map_, { kHere, kThere, mugAt(0.6, 1.2) }, stamp);
@@ -123,7 +125,7 @@ TEST_F(Handling, AnObjectCarriedToAnotherRoomIsTheSameOneThere)
     EXPECT_TRUE(map_.held().empty());
     const MappedObject* placed = byLabel(map_, "mug");
     ASSERT_NE(placed, nullptr);
-    EXPECT_TRUE(placed->placed);
+    EXPECT_NE(placed->guess(), nullptr);
     EXPECT_NEAR(placed->box_centre.x(), 2.6, 0.04);
     EXPECT_NEAR(placed->z_min, 0.75, 0.05);  // On the table's top, not in the air.
     const MappedObject* table = byLabel(map_, "table");
@@ -138,7 +140,7 @@ TEST_F(Handling, AnObjectCarriedToAnotherRoomIsTheSameOneThere)
     const MappedObject* seen = byLabel(map_, "mug");
     ASSERT_NE(seen, nullptr);
     EXPECT_EQ(seen->id, mug_);
-    EXPECT_FALSE(seen->placed);
+    EXPECT_EQ(seen->guess(), nullptr);
     EXPECT_NEAR(seen->box_centre.x(), 2.4, 0.05);
     EXPECT_LT(seen->box_size.maxCoeff(), 0.2);  // Its shape, not the guess and the mug together.
     EXPECT_THAT(
@@ -215,11 +217,14 @@ TEST_F(Handling, AFrameFromBeforeAPickOrAPlaceChangesNothing)
 
     map_.carry(kHand, { 2.6, 1.3, 0.95 });
     map_.putDown(kHand, 5.0);
-    // And for the hand on its way down.
+    // And for the hand on its way down, and the table before it came.
+    const double belief = byLabel(map_, "mug")->existence.probability(5.0);
     view_.show(map_, { kHere, kThere, mugAt(2.5, 1.2, 0.95) }, 4.5);
+    view_.show(map_, { kHere, kThere }, 4.7);
     const MappedObject* placed = byLabel(map_, "mug");
     ASSERT_NE(placed, nullptr);
-    EXPECT_TRUE(placed->placed);
+    EXPECT_NE(placed->guess(), nullptr);
+    EXPECT_DOUBLE_EQ(placed->existence.probability(5.0), belief);
     EXPECT_EQ(countOf(map_, "mug"), 1);
 }
 
@@ -241,7 +246,7 @@ TEST_F(Handling, AnObjectNobodyMappedJoinsTheWorldWhereItIsPutDown)
     const MappedObject* seen = byLabel(map_, "toy robot");
     ASSERT_NE(seen, nullptr);
     EXPECT_EQ(seen->id, robot_toy);
-    EXPECT_FALSE(seen->placed);
+    EXPECT_EQ(seen->guess(), nullptr);
     EXPECT_TRUE(seen->words.empty());
     EXPECT_NEAR(seen->box_centre.x(), 2.5, 0.05);
 }
@@ -298,9 +303,10 @@ TEST_F(Handling, APlaceTheCameraFindsEmptyIsLookedIntoLikeAnyOther)
     pick(3.0, mug_);
     map_.carry(kHand, { 2.6, 1.3, 0.95 });
     map_.putDown(kHand, 4.0);
-    for (int stamp = 5; stamp < 12; ++stamp)
+    // One stop is one look at a place nobody has seen it at.
+    for (int stop = 1; stop < 8; ++stop)
     {
-        view_.show(map_, { kHere, kThere }, stamp);
+        view_.show(map_, { kHere, kThere }, 5.0 * stop);
     }
     EXPECT_EQ(countOf(map_, "mug"), 0);
     const auto kinds = kindsOf(map_, mug_);
@@ -503,7 +509,7 @@ TEST_F(Handling, ANeighbourTheLookMissesTakesNothingFromTheOnePutDown)
     EXPECT_EQ(countOf(map_, "mug"), 2);
     const MappedObject* carried = std::as_const(map_).find(mug_);
     ASSERT_NE(carried, nullptr);
-    EXPECT_FALSE(carried->placed);
+    EXPECT_EQ(carried->guess(), nullptr);
     EXPECT_NEAR(carried->box_centre.x(), 2.4, 0.05);
 }
 
@@ -545,7 +551,7 @@ TEST_F(Handling, WhatStandsWhereItWasPutDownIsItWhateverItIsCalled)
     }
     const MappedObject* seen = std::as_const(map_).find(gadget);
     ASSERT_NE(seen, nullptr);
-    EXPECT_FALSE(seen->placed);
+    EXPECT_EQ(seen->guess(), nullptr);
     EXPECT_NEAR(seen->box_centre.x(), 2.45, 0.05);
     EXPECT_EQ(
         std::ranges::count_if(
@@ -671,18 +677,23 @@ TEST(Neighbours, OneMovedIntoARowStaysApartFromIt)
         show(there, { kThere, elsewhere });
     }
     ASSERT_EQ(countOf(map, "cube"), 2);
-    // It leaves its table for the row, with another nobody has seen before.
+    const int moved = std::ranges::find_if(map.objects(), [](const MappedObject& object) {
+                          return object.label() == "cube" && object.box_centre.x() > 2.0;
+                      })->id;
+    // It leaves its table for the row.
     for (int look = 0; look < 4; ++look)
     {
         show(there, { kThere });
     }
+    const std::vector<Box> joined(row.begin(), row.begin() + 3);
     for (int look = 0; look < 2; ++look)
     {
-        show(here, row);
+        show(here, joined);
     }
     // The robot turns away: no more frames, but the passes that merge duplicates go on.
     map.mergeDuplicates();
-    EXPECT_EQ(countOf(map, "cube"), 3);
+    EXPECT_EQ(countOf(map, "cube"), 2);
+    EXPECT_LT(std::as_const(map).find(moved)->box_centre.x(), 1.5);
 }
 
 TEST(Neighbours, TwoPiecesOneMaskCoversAreOneObject)

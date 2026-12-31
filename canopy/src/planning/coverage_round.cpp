@@ -21,13 +21,12 @@ namespace canopy::detail
 
 CoverageRound::CoverageRound(
     ViewpointPlanner& planner, CoverageMap& coverage, const cv::Mat& room_labels,
-    const Pose2D& robot, const cv::Mat& floor, int only_room)
+    const Pose2D& robot, int only_room)
   : planner_(&planner)
   , coverage_(&coverage)
   , robot_(robot)
   , geometry_(coverage.geometry())
   , room_labels_(room_labels)
-  , floor_(floor)
   , pending_(coverage.cells().size(), CV_8UC1, cv::Scalar(0))
   , params_(planner.params_)
   , count_(static_cast<int>(geometry_.cellCount()))
@@ -117,26 +116,21 @@ void CoverageRound::sampleCandidates()
     cv::Mat to_pending;
     cv::distanceTransform(pending_ == 0, to_pending, cv::DIST_L2, cv::DIST_MASK_PRECISE);
     to_pending *= geometry_.resolution;
-    const TravelField& field         = planner_->field_;
-    const cv::Mat&     clearance     = field.clearance();
-    const int          spacing       = std::max(1, geometry_.cellsFor(params_.candidate_spacing));
-    const double       min_clearance = params_.standClearance();
-    for (int y = spacing / 2; y < geometry_.height; y += spacing)
+    const TravelField& field   = planner_->field_;
+    const int          spacing = std::max(1, geometry_.cellsFor(params_.candidate_spacing));
+    for (const CellIndex& spot : field.standsOnLattice(spacing, params_.standClearance()))
     {
-        for (int x = spacing / 2; x < geometry_.width; x += spacing)
+        if (to_pending.at<float>(spot.y, spot.x) > reach_)
         {
-            const int index = geometry_.index(x, y);
-            if (floor_.at<std::uint8_t>(y, x) != kFree ||
-                clearance.at<float>(y, x) < min_clearance || to_pending.at<float>(y, x) > reach_)
-            {
-                continue;
-            }
-            // The rest only feeds the write-off, so that where the robot happens to be never
-            // decides what exists.
-            const bool reachable = field.reachable(index) && !givenUp(roomAt(x, y)) &&
-                                   (only_room_ == 0 || roomAt(x, y) == only_room_);
-            (reachable ? candidates_ : rest_).push_back({ index, 0.0 });
+            continue;
         }
+        // The rest only feeds the write-off, so that where the robot happens to be never decides
+        // what exists.
+        const int  index = geometry_.index(spot);
+        const int  room  = roomAt(spot.x, spot.y);
+        const bool reachable =
+            field.reachable(index) && !givenUp(room) && (only_room_ == 0 || room == only_room_);
+        (reachable ? candidates_ : rest_).push_back({ index, 0.0 });
     }
 }
 
@@ -249,23 +243,35 @@ bool CoverageRound::castAll(double x, double y)
     return any;
 }
 
-double CoverageRound::counts(int target) const
+bool CoverageRound::counts(int target) const
 {
     if (only_room_ > 0)
     {
-        return coverage_->roomOf(target, room_labels_) == only_room_ ? 1.0 : 0.0;
+        return coverage_->roomOf(target, room_labels_) == only_room_;
     }
     if (!planner_->focusing_)
     {
-        return 1.0;
+        return true;
     }
     const int room = coverage_->roomOf(target, room_labels_);
-    return room > 0 && room <= room_count_ && short_room_[static_cast<std::size_t>(room)] != 0 ?
-               1.0 :
-               0.0;
+    return room > 0 && room <= room_count_ && short_room_[static_cast<std::size_t>(room)] != 0;
 }
 
-double CoverageRound::weight(TargetKind kind) const { return targetWeight(kind, params_); }
+void CoverageRound::weighTargets()
+{
+    worth_.assign(static_cast<std::size_t>(count_) * 2, 0.0);
+    for (int index = 0; index < count_; ++index)
+    {
+        if (coverage_->pending(index) && counts(index))
+        {
+            worth_[static_cast<std::size_t>(index)] = targetWeight(coverage_->kind(index), params_);
+        }
+        if (const int surface = count_ + index; coverage_->surfacePending(index) && counts(surface))
+        {
+            worth_[static_cast<std::size_t>(surface)] = params_.surface_weight;
+        }
+    }
+}
 
 double CoverageRound::headingGain(int heading, bool commit, std::vector<int>* seen)
 {
@@ -283,7 +289,7 @@ double CoverageRound::headingGain(int heading, bool commit, std::vector<int>* se
         marks,
         commit,
         seen,
-        [this](TargetKind kind, int target) { return weight(kind) * counts(target); });
+        [worth = worth_.data()](TargetKind /*kind*/, int target) { return worth[target]; });
 }
 
 std::optional<Viewpoint> CoverageRound::evaluate(const Candidate& candidate)
@@ -359,6 +365,7 @@ std::optional<Viewpoint> CoverageRound::evaluate(const Candidate& candidate)
 
 CoverageRound::Choice CoverageRound::choose()
 {
+    weighTargets();
     std::vector<Viewpoint> evaluated;
     evaluated.reserve(candidates_.size());
     for (const Candidate& candidate : candidates_)
@@ -404,16 +411,19 @@ int CoverageRound::writeOffUnseeable()
         }
     }
     // Nothing reachable predicts a good view of these: stop counting them as missing.
+    const auto unseeable = [this](int target) {
+        return predicted_any_[static_cast<std::size_t>(target)] == 0 &&
+               (only_room_ == 0 || coverage_->roomOf(target, room_labels_) == only_room_);
+    };
     int written_off = 0;
     for (int index = 0; index < count_; ++index)
     {
-        if (coverage_->pending(index) && predicted_any_[static_cast<std::size_t>(index)] == 0)
+        if (coverage_->pending(index) && unseeable(index))
         {
             coverage_->markUnobservable(index);
             ++written_off;
         }
-        if (coverage_->surfacePending(index) &&
-            predicted_any_[static_cast<std::size_t>(count_) + static_cast<std::size_t>(index)] == 0)
+        if (coverage_->surfacePending(index) && unseeable(count_ + index))
         {
             coverage_->markSurfaceUnobservable(index);
             ++written_off;
@@ -424,11 +434,7 @@ int CoverageRound::writeOffUnseeable()
 
 std::optional<Viewpoint> CoverageRound::tourStart(std::vector<Viewpoint> options) const
 {
-    return planner_->tourStart(std::move(options), geometry_, [this](int target) {
-        const double kind =
-            target >= count_ ? params_.surface_weight : weight(coverage_->kind(target));
-        return kind * counts(target);
-    });
+    return planner_->tourStart(std::move(options), geometry_, worth_);
 }
 
 }  // namespace canopy::detail

@@ -105,6 +105,58 @@ TEST(MapFit, SplitsATableFromTheChairsPushedUnderIt)
     EXPECT_LT(fitted.at(3).size.x(), 0.7);
 }
 
+TEST(MapFit, GivesNobodyThePlacesSomethingHasLeft)
+{
+    // A saved map shows a table and two chairs as one blob, as they stood when it was made.
+    const GridGeometry geometry{ 0.05, 0.0, 0.0, 120, 80 };
+    cv::Mat            furniture(geometry.height, geometry.width, CV_8UC1, cv::Scalar(0));
+    const auto         blob = [&](double x0, double y0, double x1, double y1) {
+        const CellIndex low  = geometry.toCell(x0, y0);
+        const CellIndex high = geometry.toCell(x1, y1);
+        furniture(cv::Rect(low.x, low.y, high.x - low.x, high.y - low.y)) = 255;
+    };
+    blob(2.0, 1.0, 4.0, 2.0);  // The table.
+    blob(2.5, 2.0, 3.0, 2.5);  // A chair on one side...
+    blob(3.2, 0.5, 3.7, 1.0);  // ...and one on the other.
+    const auto object = [](int id, double x, double y, double sx, double sy) {
+        MappedObject out;
+        out.id         = id;
+        out.box_centre = { x, y };
+        out.box_size   = { sx, sy };
+        return out;
+    };
+    const MappedObject table = object(1, 3.0, 1.5, 1.9, 0.9);
+    MappedObject       gone  = object(2, 2.75, 2.25, 0.5, 0.5);
+    gone.state               = ObjectState::kRemoved;
+    // The other one was found again across the room.
+    MappedObject  moved = object(3, 5.0, 3.0, 0.4, 0.4);
+    ExpectedPlace left;
+    left.why = ExpectedPlace::Why::kStoodHere;
+    left.box = { { 3.45, 0.75 }, { 0.5, 0.5 }, 0.0 };
+    moved.expected.push_back(left);
+
+    std::map<int, Footprint> fitted = fitToMap({ table, gone, moved }, furniture, geometry);
+    ASSERT_TRUE(fitted.contains(1));
+    EXPECT_NEAR(fitted.at(1).centre.y(), 1.5, 0.05);
+    EXPECT_NEAR(fitted.at(1).size.y(), 1.0, 0.06);
+    EXPECT_FALSE(fitted.contains(2));
+    EXPECT_FALSE(fitted.contains(3));
+
+    // A stool put where the first chair stood has the cells there.
+    const MappedObject stool = object(4, 2.8, 2.2, 0.35, 0.35);
+    fitted                   = fitToMap({ table, gone, moved, stool }, furniture, geometry);
+    ASSERT_TRUE(fitted.contains(4));
+    EXPECT_NEAR(fitted.at(4).centre.y(), 2.25, 0.08);
+    EXPECT_NEAR(fitted.at(1).size.y(), 1.0, 0.06);
+
+    // With the table gone as well, what is left of it does not go to the stool.
+    MappedObject carried = table;
+    carried.state        = ObjectState::kRemoved;
+    fitted               = fitToMap({ carried, gone, moved, stool }, furniture, geometry);
+    ASSERT_TRUE(fitted.contains(4));
+    EXPECT_LT(fitted.at(4).size.y(), 0.6);
+}
+
 TEST(MapFit, LeavesATableSetByHandItsCellsAndTheChairItsOwn)
 {
     const GridGeometry geometry{ 0.05, 0.0, 0.0, 120, 80 };

@@ -32,8 +32,8 @@ bool DepthHistory::push(sensor_msgs::msg::Image::ConstSharedPtr frame)
         return false;
     }
     const double newest = stampSeconds(frame->header);
-    // A millisecond of slack: stamps jitter, and a 30 Hz stream's third frame is 0.0999... s on.
-    if (!frames_.empty() && newest - stampSeconds(frames_.back()->header) < min_spacing_s_ - 1e-3)
+    // Stamps jitter by milliseconds: without slack a stream of just this rate loses every tenth.
+    if (!frames_.empty() && newest - stampSeconds(frames_.back()->header) < 0.9 * min_spacing_s_)
     {
         return false;
     }
@@ -46,7 +46,7 @@ bool DepthHistory::push(sensor_msgs::msg::Image::ConstSharedPtr frame)
     return true;
 }
 
-sensor_msgs::msg::Image::ConstSharedPtr DepthHistory::at(double stamp_s) const
+sensor_msgs::msg::Image::ConstSharedPtr DepthHistory::at(double stamp_s, double tolerance_s) const
 {
     sensor_msgs::msg::Image::ConstSharedPtr best;
     double                                  best_gap = std::numeric_limits<double>::max();
@@ -59,7 +59,7 @@ sensor_msgs::msg::Image::ConstSharedPtr DepthHistory::at(double stamp_s) const
             best     = frame;
         }
     }
-    return best_gap <= tolerance_s_ ? best : nullptr;
+    return best_gap <= tolerance_s ? best : nullptr;
 }
 
 sensor_msgs::msg::Image::ConstSharedPtr DepthHistory::atOrBefore(double stamp_s) const

@@ -5,8 +5,10 @@
 
 #include <gmock/gmock.h>
 
+#include <algorithm>
 #include <opencv2/imgcodecs.hpp>
 #include <string>
+#include <vector>
 
 #include "canopy/objects/object_map.hpp"
 #include "canopy/rooms/room_model.hpp"
@@ -111,6 +113,208 @@ TEST_F(RoomModelTest, AnEmptyTableTypesNothing)
 {
     const ObjectMap objects;
     EXPECT_FALSE(model_.typeFromObjects(objects, RoomTypeTable{}, 0.8));
+}
+
+/// An open room, 10 x 6 m, with what stands in it and a table of room types.
+class OpenRoomTest : public testing::Test
+{
+protected:
+    OpenRoomTest()
+      : cells_(140, 220, CV_8UC1, cv::Scalar(kUnknown))
+      , geometry_{ 0.05, -0.5, -0.5, 220, 140 }
+      , table_(RoomTypeTable::fromYaml(std::string(CANOPY_CONFIG_DIR) + "/room_types.yaml"))
+    {
+        cells_(cv::Rect(9, 9, 202, 122)).setTo(kOccupied);
+        cells_(cv::Rect(10, 10, 200, 120)).setTo(kFree);
+        model_.resegment(cells_, geometry_, {});
+    }
+
+    static Furnishing thing(const std::string& label, double x, double y)
+    {
+        return { .label = label, .box = { { x, y }, { 0.6, 0.6 }, 0.0 } };
+    }
+
+    bool part(const std::vector<Furnishing>& things)
+    {
+        return model_.partByUse(cells_, geometry_, {}, things, 0.0, table_, {});
+    }
+
+    [[nodiscard]] std::string idAt(double x, double y) const
+    {
+        const Room* room = model_.byLabel(model_.labelAt(x, y));
+        return room != nullptr ? room->id : "";
+    }
+
+    cv::Mat                 cells_;
+    GridGeometry            geometry_;
+    RoomTypeTable           table_;
+    RoomModel               model_;
+    std::vector<Furnishing> kitchen_{ thing("fridge", 0.5, 5.5),
+                                      thing("counter", 1.5, 5.5),
+                                      thing("stove", 2.5, 5.5),
+                                      thing("dining table", 2.0, 3.0),
+                                      thing("chair", 2.0, 2.0) };
+    std::vector<Furnishing> living_{ thing("sofa", 7.0, 3.0),
+                                     thing("coffee table", 7.0, 2.0),
+                                     thing("television", 7.0, 0.5),
+                                     thing("bookshelf", 9.5, 3.0) };
+};
+
+TEST_F(OpenRoomTest, AKitchenThatOpensOntoTheLivingRoomIsARoom)
+{
+    ASSERT_EQ(model_.rooms().size(), 1U);
+    std::vector<Furnishing> things = kitchen_;
+    things.insert(things.end(), living_.begin(), living_.end());
+    ASSERT_TRUE(part(things));
+    ASSERT_EQ(model_.rooms().size(), 2U);
+    ASSERT_EQ(model_.cuts().size(), 1U);
+    // Midway between the dining table and the sofa, and one open space all the same.
+    EXPECT_NEAR(model_.cuts()[0].at.x(), 0.5 * (2.8 + 6.7), 0.1);
+    EXPECT_NE(idAt(2.0, 4.0), idAt(8.0, 4.0));
+    EXPECT_EQ(model_.openSpaceAt(2.0, 4.0), model_.openSpaceAt(8.0, 4.0));
+    const std::string living = idAt(8.0, 4.0);
+
+    // The same on the next map, and when a chair has moved a little.
+    model_.resegment(cells_, geometry_, {});
+    EXPECT_EQ(model_.rooms().size(), 2U);
+    EXPECT_EQ(idAt(8.0, 4.0), living);
+    things[4] = thing("chair", 2.7, 2.0);
+    EXPECT_FALSE(part(things));
+
+    // Saved and taken up again.
+    RoomModel resumed;
+    resumed.restoreShapes(model_.cuts(), model_.records());
+    resumed.resegment(cells_, geometry_, {});
+    EXPECT_EQ(resumed.rooms().size(), 2U);
+
+    // With the living room's things gone, it is one room again.
+    EXPECT_TRUE(part(kitchen_));
+    EXPECT_EQ(model_.rooms().size(), 1U);
+}
+
+TEST_F(OpenRoomTest, ADeskInABedroomMakesNoOffice)
+{
+    EXPECT_FALSE(part({ thing("bed", 2.0, 4.0),
+                        thing("nightstand", 0.5, 4.0),
+                        thing("wardrobe", 2.0, 0.5),
+                        thing("desk", 9.0, 4.0),
+                        thing("chair", 8.5, 4.0),
+                        thing("laptop", 9.0, 4.2),
+                        thing("monitor", 9.0, 3.8) }));
+    // Nor does one stray thing part a kitchen.
+    std::vector<Furnishing> things = kitchen_;
+    things.push_back(thing("sofa", 9.0, 1.0));
+    EXPECT_FALSE(part(things));
+}
+
+TEST_F(OpenRoomTest, ARoomAPersonNamedStaysWhole)
+{
+    std::vector<RoomRecord> records = model_.records();
+    records[0].type                 = "living room";
+    records[0].type_source          = TypeSource::kOperator;
+    model_.applyRecords(records);
+    std::vector<Furnishing> things = kitchen_;
+    things.insert(things.end(), living_.begin(), living_.end());
+    EXPECT_FALSE(part(things));
+    EXPECT_EQ(model_.rooms().size(), 1U);
+}
+
+TEST_F(OpenRoomTest, APartAPersonCheckedKeepsTheOtherApart)
+{
+    std::vector<Furnishing> things = kitchen_;
+    things.insert(things.end(), living_.begin(), living_.end());
+    ASSERT_TRUE(part(things));
+    const std::string       kitchen                              = idAt(2.0, 4.0);
+    const std::string       living                               = idAt(8.0, 4.0);
+    std::vector<RoomRecord> records                              = model_.records();
+    std::ranges::find(records, living, &RoomRecord::id)->checked = true;
+    model_.applyRecords(records);
+    // Joined to the living room again, the kitchen would lose its id and name.
+    EXPECT_FALSE(part(things));
+    EXPECT_FALSE(part(living_));
+    EXPECT_EQ(idAt(2.0, 4.0), kitchen);
+    EXPECT_EQ(idAt(8.0, 4.0), living);
+}
+
+TEST_F(OpenRoomTest, ARoomDrawnPastTheMapWaitsForItsFloor)
+{
+    std::vector<RoomRecord> records = model_.records();
+    records.push_back({ .id          = "R7",
+                        .name        = "store",
+                        .type        = "storage room",
+                        .type_source = TypeSource::kOperator,
+                        .drawn = { { 12.0, 0.0 }, { 14.0, 0.0 }, { 14.0, 3.0 }, { 12.0, 3.0 } } });
+    model_.restoreShapes({}, records);
+    for (int map = 0; map < 2; ++map)
+    {
+        model_.resegment(cells_, geometry_, {});
+        EXPECT_EQ(model_.rooms().size(), 1U);
+        const std::vector<RoomRecord> saved = model_.records();
+        ASSERT_EQ(saved.size(), 2U);
+        EXPECT_EQ(saved[1].id, "R7");
+        EXPECT_EQ(saved[1].name, "store");
+        EXPECT_EQ(saved[1].drawn, records[1].drawn);
+    }
+    // The robot has been there.
+    cv::Mat grown(140, 300, CV_8UC1, cv::Scalar(kUnknown));
+    cells_.copyTo(grown(cv::Rect(0, 0, cells_.cols, cells_.rows)));
+    grown(cv::Rect(249, 9, 42, 62)).setTo(kOccupied);
+    grown(cv::Rect(250, 10, 40, 60)).setTo(kFree);
+    model_.resegment(grown, { 0.05, -0.5, -0.5, 300, 140 }, {});
+    const Room* store = model_.byText("store");
+    ASSERT_NE(store, nullptr);
+    EXPECT_EQ(store->id, "R7");
+    EXPECT_EQ(store->type, "storage room");
+    EXPECT_NEAR(store->region.area, 6.0, 0.3);
+    EXPECT_EQ(model_.records().size(), 2U);
+}
+
+TEST_F(OpenRoomTest, WhatAPlanLeavesOfARoomIsStillThatRoom)
+{
+    // The kitchen of the plan takes the larger part, with the point the room was saved by.
+    std::vector<RoomRecord> records = model_.records();
+    records[0].name                 = "den";
+    records.push_back({ .id    = "R2",
+                        .name  = "kitchen",
+                        .drawn = { { 0.0, 0.0 }, { 6.5, 0.0 }, { 6.5, 6.0 }, { 0.0, 6.0 } } });
+    RoomModel resumed;
+    resumed.reserveIds(3);
+    resumed.restoreShapes({}, records);
+    resumed.resegment(cells_, geometry_, {});
+    resumed.applyRecords(records);
+    ASSERT_EQ(resumed.rooms().size(), 2U);
+    EXPECT_EQ(resumed.byLabel(resumed.labelAt(3.0, 3.0))->id, "R2");
+    EXPECT_EQ(resumed.byLabel(resumed.labelAt(8.5, 3.0))->id, records[0].id);
+    EXPECT_EQ(resumed.byLabel(resumed.labelAt(8.5, 3.0))->name, "den");
+}
+
+TEST_F(OpenRoomTest, ADrawnRoomKeepsItsIdNameAndOutline)
+{
+    // The building's plan calls the west half the kitchen, though nothing stands in it yet.
+    std::vector<RoomRecord> records = model_.records();
+    records[0].name                 = "kitchen";
+    records[0].drawn                = { { 0.0, 0.0 }, { 4.0, 0.0 }, { 4.0, 6.0 }, { 0.0, 6.0 } };
+    RoomModel resumed;
+    resumed.reserveIds(model_.nextRoom());
+    resumed.restoreShapes({}, records);
+    resumed.resegment(cells_, geometry_, {});
+    resumed.applyRecords(records);
+
+    const Room* kitchen = resumed.byText("kitchen");
+    ASSERT_NE(kitchen, nullptr);
+    EXPECT_EQ(kitchen->id, records[0].id);
+    EXPECT_NEAR(kitchen->region.area, 24.0, 1.5);
+    ASSERT_EQ(resumed.rooms().size(), 2U);
+    EXPECT_NE(resumed.byLabel(resumed.labelAt(8.0, 3.0))->id, kitchen->id);
+    EXPECT_EQ(resumed.openSpaceAt(8.0, 3.0), resumed.openSpaceAt(2.0, 3.0));
+
+    // What stands in it parts it no further, and it is the same room on the next map.
+    std::vector<Furnishing> things = kitchen_;
+    things.insert(things.end(), living_.begin(), living_.end());
+    EXPECT_FALSE(resumed.partByUse(cells_, geometry_, {}, things, 0.0, table_, {}));
+    resumed.resegment(cells_, geometry_, {});
+    EXPECT_EQ(resumed.byText("kitchen")->id, records[0].id);
+    EXPECT_EQ(resumed.records()[0].drawn, records[0].drawn);
 }
 
 }  // namespace

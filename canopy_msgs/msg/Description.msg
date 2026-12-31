@@ -6,6 +6,9 @@ string task
 string name
 string caption
 
+# More words people use for the same object.
+string[] other_names
+
 # Whether the detector's label fits what the describer sees.
 bool label_ok
 

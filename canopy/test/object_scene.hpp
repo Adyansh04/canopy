@@ -24,7 +24,18 @@ struct Box
     std::string     label;
     Eigen::Vector3d low;
     Eigen::Vector3d high;
+    /// All of it is of this one of the signature's colours, for a camera that sees any; -1 for a
+    /// camera that does not.
+    int hue = -1;
 };
+
+/// A box of the same size @p by metres off.
+inline Box shifted(Box box, const Eigen::Vector3d& by)
+{
+    box.low += by;
+    box.high += by;
+    return box;
+}
 
 struct Camera
 {
@@ -90,6 +101,7 @@ struct Frame
     std::vector<float>                     depth;
     std::vector<std::vector<std::uint8_t>> masks;
     std::vector<MaskInput>                 inputs;
+    std::vector<int>                       hues;  // Of the box behind each input.
     FrameInput                             input;
 };
 
@@ -167,6 +179,7 @@ inline Frame render(
         input.width  = x1 - x0 + 1;
         input.height = y1 - y0 + 1;
         frame.inputs.push_back(input);
+        frame.hues.push_back(box.hue);
     }
     for (std::size_t i = 0; i < frame.inputs.size(); ++i)
     {
@@ -192,8 +205,9 @@ fuse(ObjectMap& map, const Frame& frame, FrameMotion motion = FrameMotion::kStil
 {
     ObservationBatch  batch(std::size_t{ 1 } << 20, std::size_t{ 1 } << 20);
     const Intrinsics& k = frame.input.intrinsics;
-    for (const MaskInput& mask : frame.inputs)
+    for (std::size_t n = 0; n < frame.inputs.size(); ++n)
     {
+        const MaskInput&           mask = frame.inputs[n];
         std::optional<Observation> observation =
             liftMask(mask, frame.input, map.liftParams(), batch);
         if (!observation)
@@ -201,14 +215,19 @@ fuse(ObjectMap& map, const Frame& frame, FrameMotion motion = FrameMotion::kStil
             continue;
         }
         observation->motion = motion;
-        observation->crop   = CropView{ .x            = mask.x,
-                                        .y            = mask.y,
-                                        .width        = mask.width,
-                                        .height       = mask.height,
-                                        .image_width  = k.width,
-                                        .image_height = k.height,
-                                        .cx           = static_cast<float>(k.cx),
-                                        .cy           = static_cast<float>(k.cy) };
+        if (frame.hues[n] >= 0)
+        {
+            observation->colour.emplace(ColourSignature{});
+            observation->colour->at(static_cast<std::size_t>(frame.hues[n])) = 1.0F;
+        }
+        observation->crop = CropView{ .x            = mask.x,
+                                      .y            = mask.y,
+                                      .width        = mask.width,
+                                      .height       = mask.height,
+                                      .image_width  = k.width,
+                                      .image_height = k.height,
+                                      .cx           = static_cast<float>(k.cx),
+                                      .cy           = static_cast<float>(k.cy) };
         batch.add(*observation);
     }
     batch.add(SourceView{ DepthView{ .stamp           = frame.input.stamp,

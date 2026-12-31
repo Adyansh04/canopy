@@ -73,12 +73,14 @@ TEST(ObjectMoves, ATableMoved2mKeepsItsIdAndTakesItsNewPlace)
 
 TEST(ObjectMoves, OfTwoNewOnesTheNearerIsTheOneThatMoved)
 {
-    const Camera camera = longView();
-    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
-    const Box    near{ "crate", { 1.5, 1.0, 0.0 }, { 2.0, 1.6, 0.75 } };
-    const Box    far{ "crate", { 2.8, 1.0, 0.0 }, { 3.3, 1.6, 0.75 } };
-    const Box    start{ "crate", { 0.0, 1.0, 0.0 }, { 0.5, 1.6, 0.75 } };
-    ObjectMap    map;
+    const Camera    camera = longView();
+    const auto      pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    const Box       near{ "crate", { 1.5, 1.0, 0.0 }, { 2.0, 1.6, 0.75 } };
+    const Box       far{ "crate", { 2.8, 1.0, 0.0 }, { 3.3, 1.6, 0.75 } };
+    const Box       start{ "crate", { 0.0, 1.0, 0.0 }, { 0.5, 1.6, 0.75 } };
+    ObjectMapParams params;
+    params.move_margin_m = 1.0;
+    ObjectMap map(params);
     for (const double stamp : { 1.0, 2.0 })
     {
         fuse(map, render(camera, pose, { start }, { start }, stamp));
@@ -277,8 +279,10 @@ TEST(ObjectMoves, OfTwoTablesGoneTheNearerTakesTheNewOne)
     const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
     const auto   right  = camera.pose(5.4, -1.5, std::numbers::pi / 2.0);
     // Past support_merge_gap from the second table's box, which fusion would otherwise merge it into.
-    const Box beyond{ "table", { 4.2, 1.0, 0.0 }, { 5.0, 1.6, 0.75 } };
-    ObjectMap map;
+    const Box       beyond{ "table", { 4.2, 1.0, 0.0 }, { 5.0, 1.6, 0.75 } };
+    ObjectMapParams params;
+    params.move_margin_m = 1.0;
+    ObjectMap map(params);
     for (const double stamp : { 1.0, 2.0 })
     {
         fuse(map, render(camera, pose, { kHere, kThere }, { kHere, kThere }, stamp));
@@ -307,6 +311,284 @@ TEST(ObjectMoves, OfTwoTablesGoneTheNearerTakesTheNewOne)
     EXPECT_EQ(moved->state, ObjectState::kActive);
     EXPECT_NEAR(moved->box_centre.x(), 4.6, 0.15);
     EXPECT_NEAR(std::as_const(map).find(far_id)->box_centre.x(), 0.6, 0.15);  // Not linked.
+}
+
+/// Two like chairs 2 m apart, watched in one frame, and where they stand after somebody has moved
+/// both back 1.6 m and closer together.
+class Twins : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        for (const double stamp : { 1.0, 2.0 })
+        {
+            see({ left_, right_ }, { left_, right_ }, stamp);
+        }
+        left_id_  = idNear(left_);
+        right_id_ = idNear(right_);
+        EXPECT_NE(left_id_, 0);
+        EXPECT_NE(right_id_, 0);
+    }
+
+    void see(const std::vector<Box>& scene, const std::vector<Box>& detected, double stamp)
+    {
+        std::vector<Box> all = scene;
+        all.push_back(kWall);
+        fuse(map_, render(camera_, pose_, all, detected, stamp));
+    }
+
+    [[nodiscard]] int idNear(const Box& box) const
+    {
+        const Eigen::Vector2d at = 0.5 * (box.low + box.high).head<2>();
+        for (const MappedObject& object : map_.objects())
+        {
+            if (object.label() == box.label && object.state == ObjectState::kActive &&
+                (object.box_centre - at).norm() < 0.35)
+            {
+                return object.id;
+            }
+        }
+        return 0;
+    }
+
+    [[nodiscard]] static Box chairAt(double x, double y = 1.25)
+    {
+        return { "chair", { x - 0.25, y - 0.25, 0.0 }, { x + 0.25, y + 0.25, 0.9 } };
+    }
+
+    Camera            camera_ = longView();
+    Eigen::Isometry3d pose_   = camera_.pose(1.25, -1.2, std::numbers::pi / 2.0);
+    Box               left_   = chairAt(0.25);
+    Box               right_  = chairAt(2.25);
+    Box               first_  = chairAt(0.85, 2.85);
+    Box               second_ = chairAt(1.65, 2.85);
+    ObjectMap         map_;
+    int               left_id_  = 0;
+    int               right_id_ = 0;
+};
+
+TEST_F(Twins, ThatNothingTellsApartAreEachOneOfTwo)
+{
+    for (const double stamp : { 30.0, 31.1, 32.2, 33.3 })
+    {
+        see({ first_, second_ }, { first_, second_ }, stamp);
+    }
+    const MappedObject* first  = std::as_const(map_).find(idNear(first_));
+    const MappedObject* second = std::as_const(map_).find(idNear(second_));
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(second, nullptr);
+    EXPECT_THAT(first->may_be, ::testing::UnorderedElementsAre(left_id_, right_id_));
+    EXPECT_THAT(second->may_be, ::testing::UnorderedElementsAre(left_id_, right_id_));
+}
+
+TEST_F(Twins, OfTwoColoursAreToldApart)
+{
+    ColourSignature red{};
+    red[0] = 1.0F;
+    ColourSignature blue{};
+    blue[8]                      = 1.0F;
+    map_.find(left_id_)->colour  = red;
+    map_.find(right_id_)->colour = blue;
+    see({ first_, second_ }, { first_, second_ }, 30.0);
+    // The colours of what is seen come with its best view, before it is confirmed.
+    map_.find(idNear(first_))->colour  = red;
+    map_.find(idNear(second_))->colour = blue;
+    for (const double stamp : { 31.1, 32.2, 33.3 })
+    {
+        see({ first_, second_ }, { first_, second_ }, stamp);
+    }
+    EXPECT_EQ(idNear(first_), left_id_);
+    EXPECT_EQ(idNear(second_), right_id_);
+}
+
+TEST_F(Twins, TheVerdictWaitsForALookAtTheOtherOne)
+{
+    // Something hides the left one's place; the right one is gone, and one stands behind there.
+    const Box screen{ "screen", { 0.4, 0.0, 0.0 }, { 1.05, 0.05, 1.6 } };
+    for (const double stamp : { 30.0, 31.1, 32.2, 33.3 })
+    {
+        see({ screen, second_ }, { screen, second_ }, stamp);
+    }
+    const MappedObject* second = std::as_const(map_).find(idNear(second_));
+    ASSERT_NE(second, nullptr);
+    EXPECT_NE(second->id, right_id_);
+    EXPECT_THAT(second->may_be, ::testing::ElementsAre(right_id_));
+    // The left one is still there: then it is the right one that moved.
+    see({ left_, second_ }, { left_, second_ }, 40.0);
+    EXPECT_EQ(idNear(left_), left_id_);
+    EXPECT_EQ(idNear(second_), right_id_);
+    EXPECT_THAT(std::as_const(map_).find(right_id_)->may_be, ::testing::IsEmpty());
+}
+
+TEST_F(Twins, ButNotForLongerThanItMay)
+{
+    const Box    screen{ "screen", { 0.4, 0.0, 0.0 }, { 1.05, 0.05, 1.6 } };
+    const double later = 30.0 + map_.params().move_settle_s;
+    for (const double stamp : { 30.0, 31.1, 32.2, 33.3, later + 1.0 })
+    {
+        see({ screen, second_ }, { screen, second_ }, stamp);
+    }
+    EXPECT_EQ(idNear(second_), right_id_);
+}
+
+TEST_F(Twins, TwoMovesThatShareAThingAreNotBothMade)
+{
+    // One turns up while something hides the left one's place, and a person says it has gone on.
+    const Box before_left{ "screen", { 0.4, 0.0, 0.0 }, { 1.05, 0.05, 1.6 } };
+    const Box newer = chairAt(1.25);
+    for (const double stamp : { 30.0, 31.1 })
+    {
+        see({ before_left, newer, right_ }, { before_left, newer, right_ }, stamp);
+    }
+    const int newer_id = idNear(newer);
+    ASSERT_NE(newer_id, 0);
+    ASSERT_NE(newer_id, left_id_);
+    const Box     last = chairAt(-0.6, 2.85);
+    ExpectedPlace told;
+    told.why   = ExpectedPlace::Why::kTold;
+    told.box   = { { -0.6, 2.85 }, { 0.5, 0.5 }, 0.0 };
+    told.z_max = 0.9;
+    told.since = 35.0;
+    ASSERT_TRUE(map_.tell(newer_id, told));
+    // One stands there, the left one's place is empty, and something hides where the newer stood:
+    // the left one may have become the newer, and that the last.
+    const Box    before_newer{ "screen", { 1.05, 0.0, 0.0 }, { 1.45, 0.05, 1.6 } };
+    const double later = 40.0 + map_.params().move_settle_s;
+    for (const double stamp : { later, later + 1.1, later + 2.2 })
+    {
+        see({ before_newer, last, right_ }, { before_newer, last, right_ }, stamp);
+    }
+    EXPECT_EQ(std::as_const(map_).find(newer_id), nullptr);
+    EXPECT_NE(std::as_const(map_).find(left_id_), nullptr);
+    EXPECT_NE(idNear(last), 0);
+    EXPECT_EQ(idNear(right_), right_id_);
+}
+
+/// One thing seen at x = 0.6 m in room R1, gone, and one like it found at 2.4 m, in room R2 past x
+/// = 1.6 m, with others of @p labels standing by. The first's id goes to @p id.
+ObjectMap carriedOver(const std::vector<std::string>& labels, int space_of_second, int& id)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    map.setRoomLookup([=](const Eigen::Vector2d& at) {
+        return at.x() < 1.6 ? RoomAt{ "R1", 1 } : RoomAt{ "R2", space_of_second };
+    });
+    std::vector<Box> stay;
+    for (std::size_t n = 1; n < labels.size(); ++n)
+    {
+        const double x = 3.05 + (0.8 * static_cast<double>(n - 1));
+        stay.push_back({ labels[n], { x, 1.0, 0.0 }, { x + 0.4, 1.4, 0.6 } });
+    }
+    const auto with = [&](Box one) {
+        std::vector<Box> all = stay;
+        all.push_back(std::move(one));
+        return all;
+    };
+    const Box here{ labels[0], { 0.4, 1.0, 0.0 }, { 0.8, 1.4, 0.6 } };
+    const Box there{ labels[0], { 2.2, 1.0, 0.0 }, { 2.6, 1.4, 0.6 } };
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, pose, with(here), with(here), stamp));
+    }
+    for (const MappedObject& object : map.objects())
+    {
+        id = object.box_centre.x() < 1.0 ? object.id : id;
+    }
+    for (const double stamp : { 30.0, 31.1, 32.2 })
+    {
+        fuse(map, render(camera, pose, with(there), with(there), stamp));
+    }
+    return map;
+}
+
+TEST(ObjectMoves, TheOnlyOneOfItsKindKeepsItsIdInAnotherRoomAndOneOfManyDoesNot)
+{
+    int             id   = 0;
+    const ObjectMap lone = carriedOver({ "crate" }, 2, id);
+    EXPECT_EQ(countActive(lone), 1);
+    EXPECT_EQ(byLabel(lone, "crate")->id, id);
+    const ObjectMap many  = carriedOver({ "crate", "crate" }, 2, id);
+    const auto      found = std::ranges::find_if(many.objects(), [](const MappedObject& object) {
+        return object.state == ObjectState::kActive && object.box_centre.x() > 2.0 &&
+               object.box_centre.x() < 2.8;
+    });
+    ASSERT_NE(found, many.objects().end());
+    EXPECT_NE(found->id, id);
+    EXPECT_THAT(found->may_be, ::testing::ElementsAre(id));
+}
+
+TEST(ObjectMoves, TheOnlyOneOfItsKindKeepsItsIdAcrossAHall)
+{
+    const Camera camera = longView();
+    const Box    here{ "crate", { 0.4, 1.0, 0.0 }, { 0.8, 1.4, 0.6 } };
+    const Box    there = shifted(here, { 9.0, 0.0, 0.0 });
+    const auto   near  = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    const auto   far   = camera.pose(10.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, near, { here }, { here }, stamp));
+    }
+    const int id = byLabel(map, "crate")->id;
+    for (const double stamp : { 30.0, 31.1 })
+    {
+        fuse(map, render(camera, near, {}, {}, stamp));
+    }
+    for (const double stamp : { 60.0, 61.1, 62.2 })
+    {
+        fuse(map, render(camera, far, { there }, { there }, stamp));
+    }
+    ASSERT_EQ(countActive(map), 1);
+    EXPECT_EQ(byLabel(map, "crate")->id, id);
+    EXPECT_NEAR(byLabel(map, "crate")->box_centre.x(), 9.6, 0.15);
+}
+
+TEST(ObjectMoves, AGlimpseOfItsLikeDoesNotMakeAThingOneOfMany)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    map.setRoomLookup([](const Eigen::Vector2d& at) {
+        return at.x() < 1.6 ? RoomAt{ "R1", 1 } : RoomAt{ "R2", 2 };
+    });
+    const Box here{ "crate", { 0.4, 1.0, 0.0 }, { 0.8, 1.4, 0.6 } };
+    const Box there{ "crate", { 2.2, 1.0, 0.0 }, { 2.6, 1.4, 0.6 } };
+    const Box sliver{ "crate", { 3.2, 1.3, 0.2 }, { 3.35, 1.4, 0.5 } };
+    const Box shelf{ "shelf", { 2.6, 0.6, 0.0 }, { 3.4, 0.8, 1.6 } };
+    // Twice in one look, then the shelf before it hides whatever it was.
+    fuse(map, render(camera, pose, { here, sliver }, { here, sliver }, 1.0));
+    fuse(map, render(camera, pose, { here, sliver }, { here, sliver }, 1.5));
+    for (int stamp = 2; stamp < 10; ++stamp)
+    {
+        fuse(map, render(camera, pose, { here, shelf }, { here, shelf }, stamp));
+    }
+    ASSERT_EQ(countActive(map), 3);
+    int id = 0;
+    for (const MappedObject& object : map.objects())
+    {
+        id = object.box_centre.x() < 1.0 ? object.id : id;
+    }
+    // The verdict waits a while for a look at what was glimpsed, then goes without.
+    const double later = 40.0 + map.params().move_settle_s;
+    for (const double stamp : { 40.0, 41.1, 42.2, later + 1.0 })
+    {
+        fuse(map, render(camera, pose, { there, shelf }, { there, shelf }, stamp));
+    }
+    const auto found = std::ranges::find(map.objects(), id, &MappedObject::id);
+    ASSERT_NE(found, map.objects().end());
+    EXPECT_EQ(found->state, ObjectState::kActive);
+    EXPECT_NEAR(found->box_centre.x(), 2.4, 0.15);
+}
+
+TEST(ObjectMoves, AcrossRoomsWithNoDoorBetweenAnyOneKeepsItsId)
+{
+    int             id    = 0;
+    const ObjectMap map   = carriedOver({ "crate", "crate" }, 1, id);
+    const auto      found = std::ranges::find(map.objects(), id, &MappedObject::id);
+    ASSERT_NE(found, map.objects().end());
+    EXPECT_EQ(found->state, ObjectState::kActive);
+    EXPECT_NEAR(found->box_centre.x(), 2.4, 0.15);
 }
 
 TEST(ObjectMoves, ATableMovedWhileTheRobotWasAwayKeepsItsIdHoursLater)

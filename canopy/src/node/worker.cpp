@@ -1,6 +1,8 @@
 #include "canopy/node/detail/worker.hpp"
 
+#include <exception>
 #include <future>
+#include <rclcpp/logging.hpp>
 #include <rcpputils/thread_name.hpp>
 #include <utility>
 
@@ -64,7 +66,15 @@ void Worker::run(const std::stop_token& stop)
             job = std::move(jobs_.front());
             jobs_.pop_front();
         }
-        job();
+        try
+        {
+            job();
+        }
+        catch (const std::exception& error)
+        {
+            // Left to rise it would end the process, and the map since the last save with it.
+            RCLCPP_ERROR(rclcpp::get_logger(name_), "a job failed: %s", error.what());
+        }
     }
 }
 

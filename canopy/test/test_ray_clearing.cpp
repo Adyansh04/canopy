@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <numbers>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -94,6 +95,81 @@ TEST(RayClearing, AnObjectBehindAnotherKeepsItsVoxelsAndItsBelief)
     EXPECT_EQ(table->voxels.size(), voxels);
     EXPECT_EQ(table->state, ObjectState::kActive);
     EXPECT_GT(table->existence.probability(5.0), 0.9);
+}
+
+// Between a bed and the corner of a room, with something right behind each side but its front.
+const Box kCabinet{ "cabinet", { 1.0, 2.56, 0.0 }, { 1.56, 2.98, 0.7 } };
+const Box kSideWall{ "wall", { 1.58, -3.0, 0.0 }, { 1.8, 3.2, 2.5 } };
+const Box kBed{ "bed", { -0.5, 0.95, 0.0 }, { 0.98, 2.98, 0.6 } };
+
+/// The view of the corner from @p x, @p y, by a camera as a robot's chest has it.
+std::pair<Camera, Eigen::Isometry3d> towardsTheCorner(double x, double y, double yaw_off = 0.0)
+{
+    Camera camera;
+    camera.height = 1.03;
+    camera.pitch  = 0.349;
+    return { camera, camera.pose(x, y, std::atan2(2.8 - y, 1.28 - x) + yaw_off) };
+}
+
+/// A map that holds the cabinet in its corner, seen from two sides.
+ObjectMap mapWithTheCabinet()
+{
+    ObjectMap map;
+    double    stamp = 1.0;
+    for (const auto& [x, y] : { std::pair{ 0.4, 0.3 }, std::pair{ 1.3, 0.8 } })
+    {
+        const auto [camera, pose] = towardsTheCorner(x, y);
+        for (int look = 0; look < 2; ++look)
+        {
+            fuse(
+                map,
+                render(camera, pose, { kCabinet, kBed, kBackWall, kSideWall }, { kCabinet }, stamp));
+            stamp += 1.0;
+        }
+    }
+    return map;
+}
+
+TEST(RayClearing, AThingTakenFromAgainstAWallIsNoticed)
+{
+    // From across the bed, a third of what shows about where it stood is the walls and the bed, and
+    // more with the robot some centimetres off its place.
+    for (const auto& [x, y, off] : { std::tuple{ -0.3, 0.6, 0.0 },
+                                     std::tuple{ -0.8, 1.6, 0.0 },
+                                     std::tuple{ -0.3, 0.6, 0.05 } })
+    {
+        ObjectMap map             = mapWithTheCabinet();
+        const int id              = byLabel(map, "cabinet")->id;
+        const auto [camera, pose] = towardsTheCorner(x, y);
+        for (int stamp = 10; stamp < 18; ++stamp)
+        {
+            Frame frame = render(camera, pose, { kBed, kBackWall, kSideWall }, {}, stamp);
+            frame.input.map_from_camera.translation().y() -= off;
+            fuse(map, frame);
+        }
+        const MappedObject* left = std::as_const(map).find(id);
+        EXPECT_TRUE(left == nullptr || left->state != ObjectState::kActive)
+            << "from " << x << ", " << y << ", " << off << " m off";
+    }
+}
+
+TEST(RayClearing, AThingAgainstAWallThatTheDetectorMissesStays)
+{
+    ObjectMap map   = mapWithTheCabinet();
+    const int id    = byLabel(map, "cabinet")->id;
+    double    stamp = 10.0;
+    for (const double yaw_off : { -0.026, 0.0, 0.026 })
+    {
+        for (const double off : { -0.04, 0.0, 0.04 })
+        {
+            const auto [camera, pose] = towardsTheCorner(-0.3, 0.6);
+            Frame frame = render(camera, pose, { kCabinet, kBed, kBackWall, kSideWall }, {}, stamp);
+            frame.input.map_from_camera = towardsTheCorner(-0.3 + off, 0.6 - off, yaw_off).second;
+            fuse(map, frame);
+            stamp += 1.0;
+        }
+    }
+    EXPECT_GT(std::as_const(map).find(id)->existence.probability(stamp), 0.9);
 }
 
 const Box kCube{ "cube", { 2.50, 1.30, 0.75 }, { 2.55, 1.35, 0.80 } };
@@ -439,6 +515,22 @@ TEST(RayClearing, ALidarShowsAGoneTableGoneOnceAGap)
     EXPECT_DOUBLE_EQ(std::as_const(map).find(id)->existence.lastAbsent(), 4.5);
 }
 
+TEST(RayClearing, ALidarLeavesAThingThatStandsALittleBehindItsMappedPlace)
+{
+    const Camera camera = longView();
+    const auto   pose   = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, pose, { kHere, kBackWall }, { kHere }, stamp));
+    }
+    Box behind = kHere;
+    behind.low.y() += 0.2;
+    behind.high.y() += 0.2;
+    fuseScan(map, { 1.6, -1.5, 1.23 }, { behind, kBackWall }, 3.0);
+    EXPECT_FALSE(byLabel(map, "table")->existence.missedSinceDetected());
+}
+
 TEST(RayClearing, ALidarThatSeesTheTableLeavesIt)
 {
     const Camera camera = longView();
@@ -491,10 +583,11 @@ TEST(RayClearing, ALidarWithAFewRaysOnASmallObjectDoesNotMissIt)
 {
     const Box              table{ "table", { -0.6, 1.2, 0.0 }, { 0.6, 3.2, 0.75 } };
     const Box              bin{ "bin", { 1.8, 2.3, 0.0 }, { 2.07, 2.5, 0.3 } };
+    const Box              crate{ "crate", { -2.0, 2.3, 0.0 }, { -1.55, 2.75, 0.4 } };
     const std::vector<Box> small{ { "mug", { 0.24, 2.5, 0.75 }, { 0.36, 2.59, 0.88 } },
                                   { "bowl", { -0.2, 1.67, 0.75 }, { -0.03, 1.84, 0.82 } },
                                   { "cup", { 0.17, 1.27, 0.75 }, { 0.23, 1.33, 0.83 } } };
-    std::vector<Box>       scene{ table, bin, kBackWall };
+    std::vector<Box>       scene{ table, bin, crate, kBackWall };
     scene.back().low.y()  = 4.0;
     scene.back().high.y() = 4.2;
     scene.insert(scene.end(), small.begin(), small.end());
@@ -521,16 +614,19 @@ TEST(RayClearing, ALidarWithAFewRaysOnASmallObjectDoesNotMissIt)
     {
         EXPECT_TRUE(scan(map, scene, step).missed.empty()) << step;
     }
-    for (const char* label : { "mug", "bowl", "cup", "bin", "table" })
+    for (const char* label : { "mug", "bowl", "cup", "bin", "crate", "table" })
     {
         const MappedObject* object = byLabel(map, label);
         ASSERT_NE(object, nullptr) << label;
         EXPECT_FALSE(object->existence.missedSinceDetected()) << label;
     }
-    // A bin of 30 cm taken away is noticed from 3 m.
+    // A crate of 45 cm taken away is noticed from 3 m. A bin of 27 cm, which might only stand a
+    // little beside its place, is left to the cameras.
     std::vector<Box> without = scene;
-    std::erase_if(without, [](const Box& box) { return box.label == "bin"; });
-    const int        taken = byLabel(map, "bin")->id;
+    std::erase_if(without, [](const Box& box) {
+        return box.label == "bin" || box.label == "crate";
+    });
+    const int        taken = byLabel(map, "crate")->id;
     std::vector<int> missed;
     for (int step = 30; step < 33; ++step)
     {

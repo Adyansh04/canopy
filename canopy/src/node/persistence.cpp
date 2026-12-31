@@ -36,12 +36,17 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
         std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
     world.cells.assign(cells_.datastart, cells_.dataend);
     job.plan = floorPlan();
+    if (plan_cells_.size() == cells_.size() && !cells_.empty())
+    {
+        cv::compare(plan_cells_, cells_, job.kept_out, cv::CMP_NE);
+    }
     world.plan.assign(job.plan.datastart, job.plan.dataend);
     const bool walls     = walls_.hits().size() == geometry_.cellCount();
     world.structure_hits = walls ? walls_.hits() : std::vector<std::uint16_t>(world.cells.size());
     world.band_clear     = walls ? walls_.clear() : std::vector<std::uint16_t>(world.cells.size());
     world.next_room      = rooms_.nextRoom();
     world.rooms          = rooms_.records();
+    world.room_cuts      = rooms_.cuts();
     // The boxes as shown: the map's outline where it gave one.
     world.objects = objects_.objects();
     for (const HeldObject& held : objects_.held())
@@ -49,6 +54,8 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
         world.objects.push_back(held.object);
     }
     world.events.assign(objects_.events().begin(), objects_.events().end());
+    world.told       = objects_.told();
+    world.told_apart = objects_.toldApart();
     world.words.assign(words_.begin(), words_.end());
     for (MappedObject& object : world.objects)
     {
@@ -66,13 +73,21 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
     world.surface_seen_at = *coverage_.seenLayers()[1];
 
     // Only objects that still exist: a merged or pruned one's crop would show beside nothing.
-    std::erase_if(crops_, [this](const auto& entry) { return !objects_.knows(entry.first); });
-    job.crops = crops_;
+    crops_.prune([this](int id) { return objects_.knows(id); });
+    job.crops = crops_.best();
     // The picture beside the world: rooms, and confirmed objects with their names.
     for (const Room& room : rooms_.rooms())
     {
         std::string text = room.id + " " + (room.type.empty() ? room.name : room.type);
         job.rooms.push_back({ std::move(text), room.region.centroid_x, room.region.centroid_y });
+        const auto speed = route_speeds_.find(room.type);
+        const auto label = static_cast<std::size_t>(room.region.label);
+        job.route_rooms.resize(std::max(job.route_rooms.size(), label));
+        job.route_rooms[label - 1] = {
+            .id            = room.id,
+            .type          = room.type,
+            .speed_percent = speed != route_speeds_.end() ? speed->second : 0.0,
+        };
     }
     for (const MappedObject& object : objects_.objects())
     {
@@ -115,15 +130,21 @@ WorldModelNode::SaveOutcome WorldModelNode::writeSave(const SaveJob& job) const
     last_write_                           = { job.stamp_read, outcome.stamp };
     const std::filesystem::path directory = world_dir_;
     outcome.failure                       = saveCrops(world_dir_, job.crops);
-    // The floor plan as map.pgm and map.yaml, and a picture of the semantic map, beside it.
+    // The map to localise on, the floor plan, and a picture of the semantic map.
+    const GridGeometry& geometry = job.world.geometry;
     if (outcome.failure.empty())
     {
-        outcome.failure = saveOccupancy(world_dir_, job.plan, job.world.geometry);
+        const cv::Mat cells = cv::Mat(job.world.cells).reshape(1, geometry.height);
+        outcome.failure     = saveOccupancy(world_dir_, "map", surfacesOnly(cells), geometry);
+    }
+    if (outcome.failure.empty())
+    {
+        outcome.failure = saveOccupancy(world_dir_, "floor_plan", job.plan, geometry);
     }
     if (outcome.failure.empty() &&
         !cv::imwrite(
             (directory / "semantic_map.png").string(),
-            renderWorld(job.plan, job.world.geometry, job.room_labels, job.rooms, job.objects)))
+            renderWorld(job.plan, geometry, job.room_labels, job.rooms, job.objects)))
     {
         outcome.failure = "cannot write semantic_map.png";
     }
@@ -135,6 +156,18 @@ WorldModelNode::SaveOutcome WorldModelNode::writeSave(const SaveJob& job) const
     if (outcome.failure.empty())
     {
         outcome.failure = writeSceneGraph(directory, job.scene_graph);
+    }
+    if (outcome.failure.empty())
+    {
+        cv::Mat plan = job.plan.clone();
+        if (!job.kept_out.empty())
+        {
+            plan.setTo(cv::Scalar(kOccupied), job.kept_out);
+        }
+        const RouteGraph  routes = layRoutes(plan, geometry, route_params_);
+        const std::string json =
+            routeGraphJson(routes, job.room_labels, geometry, job.route_rooms, map_frame_);
+        outcome.failure = writeRouteGraph(directory, json, outcome.new_routes);
     }
     return outcome;
 }
@@ -150,7 +183,40 @@ void WorldModelNode::finishSave(const SaveOutcome& outcome)
     {
         markChanged();
     }
+    if (outcome.new_routes)
+    {
+        routes_kept_    = true;
+        routes_offered_ = false;
+    }
     trace::saveDone(outcome.failure.empty());
+}
+
+void WorldModelNode::offerRoutes()
+{
+    if (!route_client_ || !route_client_->service_is_ready())
+    {
+        routes_offered_ = false;  // One that starts again has none, or an older one.
+        return;
+    }
+    const auto graph = std::filesystem::path(world_dir_) / kRouteGraphFile;
+    if (routes_offered_ || !routes_kept_ || !std::filesystem::exists(graph))
+    {
+        return;
+    }
+    routes_offered_         = true;
+    auto request            = std::make_shared<nav2_msgs::srv::SetRouteGraph::Request>();
+    request->graph_filepath = graph.string();
+    using Reply             = rclcpp::Client<nav2_msgs::srv::SetRouteGraph>::SharedFuture;
+    route_client_->async_send_request(
+        request,
+        // rclcpp takes only callbacks that take the future by value.
+        // NOLINTNEXTLINE(performance-unnecessary-value-param)
+        [this](Reply reply) {
+            if (!reply.get()->success)
+            {
+                RCLCPP_WARN(get_logger(), "the route server did not take the new route graph");
+            }
+        });
 }
 
 void WorldModelNode::requestSave(const std::function<void(const std::string&)>& done)
@@ -181,17 +247,17 @@ void WorldModelNode::requestSave(const std::function<void(const std::string&)>& 
     }
 }
 
-void WorldModelNode::keepCrop(int id, std::vector<std::uint8_t> jpeg)
+void WorldModelNode::keepCrop(int id, ObjectCrop crop)
 {
     const MappedObject* object = std::as_const(objects_).find(id);
     if (object == nullptr)
     {
         return;  // Merged or pruned while it was encoded.
     }
-    crops_[id] = std::move(jpeg);
-    if (!object->operator_named)
+    // A better view or another side is worth another description.
+    if (crops_.keep(id, std::move(crop)) && !object->operator_named)
     {
-        describe_scheduler_.redescribe(id);  // A better view is worth another description.
+        describe_scheduler_.redescribe(id);
     }
 }
 
@@ -245,6 +311,38 @@ void WorldModelNode::resumeSavedWorld()
                 error.c_str());
         }
     }
+}
+
+void WorldModelNode::createViews()
+{
+    if (!views_enabled_ || world_dir_.empty())
+    {
+        return;
+    }
+    views_open_ = false;
+    views_      = std::make_unique<ViewStore>(
+        std::filesystem::path(world_dir_) / "views",
+        static_cast<std::uint64_t>(views_max_mb_ * 1e6));
+    // Those of a world to resume are taken in with it, once its map is here.
+    if (!pending_restore_)
+    {
+        openViews(0.0);
+    }
+}
+
+void WorldModelNode::openViews(double shift_s)
+{
+    if (!views_)
+    {
+        return;
+    }
+    // One on its way to disk lands first, or the index read here would miss it.
+    saver_worker_->flush();
+    if (const std::string failure = views_->open(shift_s); !failure.empty())
+    {
+        RCLCPP_WARN(get_logger(), "the pictures kept cannot be read: %s", failure.c_str());
+    }
+    views_open_ = true;
 }
 
 }  // namespace canopy

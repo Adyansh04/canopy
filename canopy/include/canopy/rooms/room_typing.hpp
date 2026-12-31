@@ -45,6 +45,9 @@ struct RoomTypeTable
     std::map<std::string, std::vector<double>> likelihood;  ///< label -> P(present | type).
     std::map<std::string, std::string>         synonyms;    ///< Other word -> the table's word.
     double unlisted = 0.08;  ///< P(present | type) for a label the type does not list.
+    /// Types that share a room without a wall between them and still are rooms to people: a kitchen
+    /// that opens onto the living room (cutByUse()).
+    std::vector<std::string> open_plan;
 
     /// A hallway: narrower than max_width, and corridor_aspect times longer than wide, or aspect
     /// times longer with at most most_objects kinds in it. Typed with this probability.
@@ -63,6 +66,9 @@ struct RoomTypeTable
 
     /// @p word lower-cased and in the table's words: "Fridge" is "refrigerator".
     [[nodiscard]] std::string canonical(const std::string& word) const;
+
+    /// @p words and every other word for the same things: "shelf" brings "shelving unit".
+    [[nodiscard]] std::vector<std::string> withSynonyms(const std::vector<std::string>& words) const;
 };
 
 /// A room's type and how sure the typing is.

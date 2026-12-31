@@ -67,6 +67,25 @@
       max: 80
       # Several times the detector's queue at its pace (about 1 s a frame).
       max_age_s: 180.0
+    # Pictures of what the cameras saw from standstill, kept with their depth and pose in views/ under
+    # world_dir, for what the map does not hold: ~/search_views looks through them for anything by its
+    # words, ~/get_view shows one, ~/forget_views deletes those of a room or a time.
+    views:
+      enabled: true
+      # What their files may take, MB; the oldest go first. A view takes about 0.3 MB.
+      max_mb: 2000.0
+      # One is kept when the camera has turned this much or moved this far since those kept in the last
+      # period_s.
+      min_turn_rad: 0.26
+      min_move_m: 0.5
+      period_s: 300.0
+      # A canopy_msgs/Segment service that takes a picture and words, asked about one view at a time, so
+      # the live detector keeps its share of the machine; each has timeout_s to answer, s.
+      segmenter: "/segmenter/segment"
+      timeout_s: 20.0
+      # Views looked through per search, unless it says otherwise: the newest of each outlook, and of
+      # more outlooks than this those that differ most. SAM 3.1 takes about 50 ms a view.
+      max_searched: 120
     # How often canopy looks. A robot that explores is watched closely: every new view, and the same
     # one again after keyframe.period_s. One at work in a building canopy knows is not: little
     # changes there, and the detector shares the GPU with what the robot works with.
@@ -128,15 +147,16 @@
     # Built in: frontier, coverage, two_pass (frontiers until none is left, then coverage) and
     # room_by_room (frontiers, then each room in turn: a look around with entry_look_headings
     # headings, its camera viewpoints, on through the nearest doorway; a finished room opens again
-    # when SLAM grows it by reopen_area_share) and target_search (the request's target: each best
-    # match looked at from verify_standoff_m, its glimpses looked at again, then the rooms it is likely in
-    # by room_types.yaml, then frontiers, then the rooms below unlikely_share; done when a verify look leaves a match believed above
-    # found_belief within verify_max_range_m, or, with nothing left to search, on a believed match
-    # it could never stand near).
-    # reverify patrols a long session: objects believed below verify_below, or not detected for
-    # verify_unseen_s, looked at again, then rooms whose floor was seen within coverage.max_age_s
-    # on less than fresh_floor_share of it looked around with look_headings headings from their
-    # most open spot.
+    # when SLAM grows it by reopen_area_share) and target_search (the request's target: each place a
+    # match stands or is expected at looked at from verify_standoff_m, its glimpses looked at again,
+    # then the rooms it is likely in by room_types.yaml or as a person said, then frontiers, then the
+    # rooms below unlikely_share; done when a look leaves a match believed above found_belief within
+    # verify_max_range_m, or, with nothing left to search, on a believed match no close look has seen
+    # again).
+    # reverify patrols a long session: each look goes where a change is likeliest for the seconds it
+    # takes, what was seen only once first, then rooms whose floor was seen within coverage.max_age_s,
+    # and within verify_unseen_s when that is set, on less than fresh_floor_share of it are looked
+    # around with look_headings headings from their most open spot.
     strategies: ["room_by_room", "two_pass", "frontier", "coverage", "target_search", "reverify"]
     default_strategy: "room_by_room"
     # Several robots sharing this world model: robots, such as ["a", "b"], each with
@@ -171,14 +191,32 @@
         # waits until the frontiers are done: from a map that holds only the start room, a
         # laptop is sought through the doors before the living room is combed for it.
         unlikely_share: 0.5
+        # Of the places to look at up close, the likeliest for the walk there comes first, a look
+        # counting as look_cost_m of walking. Places less likely than least_share are left to the
+        # rooms.
+        look_cost_m: 3.0
+        least_share: 0.05
       reverify:
-        # Between objects.existence's stale_below (0.3) and certain: a look settles it early.
+        # What gets a look: objects believed below verify_below (between objects.existence's
+        # stale_below, 0.3, and certain: a look settles it early), those whose like has turned up
+        # elsewhere since, the places a missing one may be at, and tops where something was likely
+        # put down since they were seen, one thing in additions_mean_h, h, on each.
         verify_below: 0.5
-        # Objects not detected for this long are looked at too, s; 0 looks only at doubtful ones.
-        # A patrol after furniture may have moved needs it: an old place seen empty is what lets
-        # the object found elsewhere keep its id.
+        additions_mean_h: 24.0
+        # What was not seen for this long is looked at too, s: objects, and rooms by their floor; 0
+        # looks only at doubtful objects. A patrol after furniture may have moved needs it: a room
+        # looked round shows what stands there now, and an old place seen empty is what lets the
+        # object found elsewhere keep its id.
         verify_unseen_s: 0.0
-        verify_standoff_m: 0.8
+        # Farthest a look tells anything from, m: within objects.miss_range. A nearer stand is
+        # taken where there is one, as it shows a thing better.
+        look_range_m: 3.4
+        # What a change of an object matters, by label, against 1 for all others: two lists of one
+        # length, such as important_labels: ["laptop", "medicine"], importance: [3.0, 10.0].
+        # important_labels: []
+        # importance: []
+        # The patrol ends after this long, s; 0 when nothing is left to look at.
+        budget_s: 0.0
         fresh_floor_share: 0.5
         look_headings: 4
     source:
@@ -323,7 +361,7 @@
       found_score: 0.5
       # A query of only these words ("all the objects") names no thing: it lists every object.
       everything_words: [object, objects, thing, things, item, items, stuff, anything, everything,
-                         all, any, every, the, a]
+                         all, any, every, the, a, what, is, are]
 
     objects:
       voxel: 0.04
@@ -337,11 +375,14 @@
       position_tolerance: 0.35
       # Whether an object is still there is a belief (Rosen et al.'s persistence filter):
       # detections raise it, views that see through its place lower it, and time wears it down by
-      # its label's mean lifetime, h. Below stale_below it is stale, below remove_below removed.
-      # labels and mean_life_h are two lists of one length.
+      # its label's mean lifetime, h, down to staying_share, the share of things nobody ever moves:
+      # on a map months old, too, one look past a thing makes it stale and only the next removes it.
+      # One looked past is stale below stale_below and removed below remove_below. labels and
+      # mean_life_h are two lists of one length.
       existence:
         stale_below: 0.3
         remove_below: 0.05
+        staying_share: 0.35
         default_mean_life_h: 72.0
         labels: ["cup", "mug", "bottle", "book", "chair", "table", "sofa", "bed", "cabinet"]
         mean_life_h: [4.0, 4.0, 8.0, 24.0, 24.0, 720.0, 2160.0, 2160.0, 2160.0]
@@ -355,17 +396,47 @@
       # found elsewhere may be it, moved: one look can see past a small object or an edge. A belief
       # below existence.stale_below takes it for gone sooner.
       relink_misses: 2
+      # New objects and missing ones are weighed together, by how far each would have been moved, by
+      # their sizes, colours and looks. A new one takes a missing one's id when that story is better
+      # than the next by move_margin_m, m of moving in all; else it says which it may be (may_be).
+      # A metre or two of difference says little about which of two like chairs somebody moved.
+      # While one like it in the same open space has not been looked at since, that one may have
+      # moved here too: the verdict waits for the look, move_settle_s at most, s.
+      move_margin_m: 2.5
+      move_settle_s: 90.0
       # What a robot holds (~/report_handling) is off the map. A detection held_reach_m from the hand
       # or nearer, m, is the held object when its label or embedding agrees, and half as near
       # whatever it is. What a hand picks is the object nearest to it that near, whatever the task
-      # calls it. Put down, an object is expected within placed_reach_m, m, of where the hand let
-      # go, in any room, and believed there by placed_belief until a camera has seen it. Both suit a
-      # hand frame about 0.1 m from what it holds, such as a palm: for a wrist or a flange farther
-      # away, add the difference.
+      # calls it. It suits a hand frame about 0.1 m from what it holds, such as a palm: for a wrist
+      # or a flange farther away, add the difference, to expected.reach_m too.
       held_reach_m: 0.30
-      placed_reach_m: 0.5
-      placed_belief: 0.6
       max_events: 2000
+      # A localiser is a few decimetres off now and then. When most things a still frame shows, on
+      # different furniture, are out of place by one and the same step and turn, the frame's pose is
+      # put right by it before anything is fused: at most max_shift_m, m, and max_turn_rad, rad; things
+      # within agree_m of where it puts them agree on it, m. 0 for max_shift_m takes poses as they come.
+      align:
+        max_shift_m: 0.6
+        max_turn_rad: 0.17
+        agree_m: 0.1
+      # Places an object may be at that no camera has shown it at since: where a hand put it down or
+      # what it stood on was moved to (it is taken to be there, believed by `belief`), where it stood
+      # before, and where a person said it is (~/tell_place).
+      expected:
+        # Seen this near one, m, in whatever room, it is the object expected there.
+        reach_m: 0.5
+        belief: 0.6
+        # What a person's word weighs against one earlier stay at a place; the rest of the building
+        # weighs as much as one stay.
+        told_weight: 3.0
+        # The same for an old picture that shows it there (~/search_views).
+        seen_weight: 2.0
+        # The most it is believed where it was last seen once a person says it is elsewhere.
+        doubted: 0.1
+        # A place found empty is as likely as before again after about this long, h: things are put
+        # back.
+        return_h: 4.0
+        max_places: 5
       # A view taken while moving may be turned this far from its pose (rad): it shows an object gone
       # only where every pixel this far around (about 9 px at 433 px focal length) sees through.
       moving_pose_error_rad: 0.02
@@ -377,9 +448,10 @@
       # look, and the belief takes each update as independent. 0 counts each frame.
       view_absence_gap_s: 1.0
       # A LiDAR shows an object gone at most every scan_absence_gap_s (s): its scans repeat one
-      # look, and the belief takes each update as independent. Returns are binned by direction in
-      # scan_bin_rad steps (rad, 1 degree: about a voxel at 3 m), and all of those as far around a
-      # voxel as moving_pose_error_rad must lie past it.
+      # look, and the belief takes each update as independent. One no wider than position_tolerance is
+      # left to the cameras: a little beside its place, it would read as gone. Returns are binned by
+      # direction in scan_bin_rad steps (rad, 1 degree: about a voxel at 3 m), and all of those as far
+      # around a voxel as moving_pose_error_rad must lie position_tolerance or more past it.
       scan_absence_gap_s: 1.0
       scan_bin_rad: 0.0175
       # A table seen from two sides fuses into two parts that share no voxels but touch; tables and
@@ -440,14 +512,16 @@
       fit_adrift_free: 0.5
       fit_min_adrift_share: 0.04
 
-    # ~/clean_up, for once exploring is over: marks removed what is surely not an object. A top
-    # under floor_top, m, is the floor unless a flat_labels kind; a floor-standing object
+    # ~/clean_up, for once exploring is over: marks removed what is surely not an object. What is
+    # lower than floor_top and at least floor_extent long, m, is the floor unless a flat_labels
+    # kind: a basket is as low, not as long; a floor-standing object
     # fragment_share inside one with fragment_ratio times its votes is a piece of it. On four
     # real-detector runs of a test world these took out 15 of 77 objects that matched nothing,
     # and none of 132 real ones. Anything an operator labelled, named, placed or checked is
     # left alone.
     cleanup:
       floor_top: 0.14
+      floor_extent: 0.6
       flat_labels: ["rug", "mat", "carpet", "doormat"]
       floor_standing: 0.15
       fragment_share: 0.5
@@ -470,6 +544,15 @@
       # Divide the free space into rooms; false makes it one room (a site hall, where columns and
       # stacks would cut rooms nobody means).
       split: true
+      # A kitchen that opens onto the living room is a room of its own, though no wall says so: at the
+      # clean-up a straight line parts a room when what stands on its two sides fits two types
+      # (room_types.yaml's open_plan) this much better than one, as the logarithm of how much likelier,
+      # with min_kinds telling kinds of thing and min_area, m2, on each side.
+      uses:
+        enabled: true
+        min_gain: 3.0
+        min_kinds: 2
+        min_area: 4.0
       min_persistence: 0.15
       # A room is somewhere at least 1.6 m across; the pocket behind a sofa is not one.
       min_peak: 0.80
@@ -478,6 +561,9 @@
       # them: the facility's rooms open onto its hub through 2.6 m gaps.
       max_pinch_ratio: 0.7
       min_room_area: 2.0
+      # A room an operator drew, such as from the building's floor plan (the map editor), ends at the
+      # wall that stands within this many metres of its outline, and at the outline where none does.
+      drawn_slack: 0.45
 
     # Rooms are segmented on walls alone: cells the LiDAR hits between these heights. Tables, sofas
     # and beds never reach the band, so they stop cutting rooms into pieces.
@@ -502,6 +588,46 @@
       max_standoff: 1.80
       margin: 0.10
       off_middle_weight: 3.0
+
+    # Who passes through and never stays: what a detector calls so goes into no map, no file and no
+    # sharp picture, and is published on ~/passing as a place that expires. A detector on still
+    # frames is asked for these words with every frame; one that reads the camera needs them in its
+    # own list.
+    passing:
+      # Exactly the words the detectors use; [''] turns it off.
+      labels: ["person"]
+      # Unseen for this long, they are forgotten, s: longer than keyframe.period_s, after which a robot
+      # that stands and explores looks at the same view again.
+      forget_s: 8.0
+
+    # A thing kept in sight on request (~/track), as for a robot that follows it.
+    track:
+      # It may show this far from where it should be by its last places, m, and farther by top_speed
+      # for each second since it was seen, m/s. Raise both for faster targets or a slower detector.
+      gate: 0.6
+      top_speed: 2.0
+      # Unseen for longer, it is taken up again wherever the likest thing shows, s.
+      lost_s: 3.0
+      # Farther depth is ignored, m: the map's own limit is for where things stand, not for which way.
+      max_depth: 8.0
+      # A detector that has not answered for this long is asked about a newer frame, s.
+      answer_s: 1.0
+
+    # Lanes for Nav2's route server, written as route_graph.geojson with each save: along the middle
+    # of the free floor and through every doorway that planner.robot_radius fits.
+    route_graph:
+      # Room to spare beside a lane where the floor is open, m: a controller stops short of one that
+      # grazes an obstacle's inflation.
+      margin: 0.20
+      # Between the places where lanes meet, and the longest lane, m.
+      spacing: 0.80
+      reach: 1.60
+      # Lanes through rooms of these types carry a speed limit, % of the robot's top speed: two lists
+      # of one length, such as slow_types: ["hallway"], slow_percent: [60.0].
+      # slow_types: []
+      # slow_percent: []
+      # The route server's node, which gets each new graph; empty for none.
+      server: ""
 
     # Ask a describer (canopy_perception's object_describer) to name objects from their best crop.
     describe: false

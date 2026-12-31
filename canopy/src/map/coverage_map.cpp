@@ -306,12 +306,14 @@ int CoverageMap::bumpAttempts(int index, int shift)
     return attempts;
 }
 
-std::vector<CoverageTally> CoverageMap::tally(const cv::Mat& labels, int count, double now_s) const
+double CoverageMap::freshSince(double now_s) const
 {
-    // Seen before this, a target is old news to a search.
-    const double               since = std::isfinite(now_s) && params_.max_age_s > 0.0 ?
-                                           now_s - params_.max_age_s :
-                                           -std::numeric_limits<double>::infinity();
+    return params_.max_age_s > 0.0 ? now_s - params_.max_age_s :
+                                     -std::numeric_limits<double>::infinity();
+}
+
+std::vector<CoverageTally> CoverageMap::tally(const cv::Mat& labels, int count, double since) const
+{
     std::vector<CoverageTally> tallies(static_cast<std::size_t>(std::max(count, 0)) + 1);
     if (labels.empty() || labels.rows != geometry_.height || labels.cols != geometry_.width)
     {
@@ -412,6 +414,25 @@ bool CoverageMap::restoreLayers(
     surface_quality_ = surface_quality;
     flags_           = flags;
     return true;
+}
+
+double CoverageMap::newestSeen() const
+{
+    const auto newest = [](const std::vector<float>& seen) {
+        return seen.empty() ? kNeverSeen : std::ranges::max(seen);
+    };
+    return origin_s_ + std::max(newest(seen_at_), newest(surface_seen_at_));
+}
+
+void CoverageMap::forgetBefore(double stamp_s)
+{
+    ++version_;
+    const double since = stamp_s - origin_s_;
+    for (std::size_t index = 0; index < quality_.size(); ++index)
+    {
+        quality_[index]         = seen_at_[index] < since ? 0 : quality_[index];
+        surface_quality_[index] = surface_seen_at_[index] < since ? 0 : surface_quality_[index];
+    }
 }
 
 bool CoverageMap::restoreSeen(

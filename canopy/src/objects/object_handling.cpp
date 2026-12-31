@@ -57,6 +57,8 @@ int ObjectMap::pickUp(const Grasp& grasp)
         object    = std::move(*known);
         held.from = object.box_centre;
         objects_.erase(known);
+        rememberPlace(object);
+        settlePlaces(object.expected, grasp.stamp);
     }
     else
     {
@@ -95,7 +97,6 @@ int ObjectMap::pickUp(const Grasp& grasp)
     object.last_seen    = grasp.stamp;
     object.state        = ObjectState::kActive;
     object.support      = 0;
-    object.placed       = false;
     object.words        = grasp.words;
     object.held_by      = grasp.robot;
     record({ .stamp  = grasp.stamp,
@@ -191,19 +192,12 @@ ObjectMap::release(std::string_view hand, bool placed, Eigen::Vector2d& from)
     // Its voxels are still where it was picked, as is a box an operator drew there.
     object.box_pinned = false;
     refreshShape(object);
-    const Eigen::Vector3d shift(
-        place.x() - object.box_centre.x(),
-        place.y() - object.box_centre.y(),
-        place.z() - object.z_min);
-    for (std::uint64_t& key : object.voxels)
-    {
-        key = keyOf(centreOf(key) + shift);
-    }
-    std::ranges::sort(object.voxels);
-    object.voxels.erase(
-        std::unique(object.voxels.begin(), object.voxels.end()),
-        object.voxels.end());
-    refreshShape(object);
+    relocate(
+        object,
+        Eigen::Isometry3d(Eigen::Translation3d(
+            place.x() - object.box_centre.x(),
+            place.y() - object.box_centre.y(),
+            place.z() - object.z_min)));
     return object;
 }
 
@@ -216,15 +210,24 @@ int ObjectMap::putDown(std::string_view hand, double stamp)
         return 0;
     }
     const std::string robot = std::exchange(object->held_by, {});
-    object->placed          = true;
-    object->last_seen       = stamp;
-    object->state           = ObjectState::kActive;
-    object->existence       = ExistenceBelief::restored(
+    expectAt(
+        object->expected,
+        { .why    = ExpectedPlace::Why::kPutDown,
+          .box    = object->box(),
+          .z_min  = object->z_min,
+          .z_max  = object->z_max,
+          .room   = {},
+          .since  = stamp,
+          .detail = robot },
+        params_.expectation);
+    object->last_seen = stamp;
+    object->state     = ObjectState::kActive;
+    object->existence = ExistenceBelief::restored(
         params_.existence.priorFor(object->label()),
-        { .probability   = params_.placed_belief,
-                .updated       = stamp,
-                .last_detected = stamp,
-                .last_absent   = stamp - 1.0 });
+        { .probability   = params_.expectation.belief,
+          .updated       = stamp,
+          .last_detected = stamp,
+          .last_absent   = stamp - 1.0 });
     record({ .stamp  = stamp,
              .id     = object->id,
              .kind   = ObjectEvent::Kind::kPlaced,
@@ -237,7 +240,7 @@ int ObjectMap::putDown(std::string_view hand, double stamp)
     noted_[object->id] = Noted{ object->state, object->box() };
     const int id       = object->id;
     // What already stands there is another, however close: this one has only now been brought.
-    const double there = params_.placed_reach_m + neighbourGap();
+    const double there = params_.expectation.reach_m + neighbourGap();
     for (const MappedObject& other : objects_)
     {
         if (other.state != ObjectState::kRemoved &&
@@ -301,9 +304,12 @@ HeldObject* ObjectMap::heldIn(const Detection& detection, const Observation& obs
 bool ObjectMap::beforePlacing(const Detection& detection, const Observation& observation) const
 {
     return std::ranges::any_of(objects_, [&](const MappedObject& object) {
-        return object.placed && observation.stamp <= object.last_seen &&
+        const ExpectedPlace* guess = object.guess();
+        return guess != nullptr && guess->why == ExpectedPlace::Why::kPutDown &&
+               observation.stamp <= guess->since &&
                detail::labelShare(object, std::string(observation.label)) > 0.0 &&
-               (object.box_centre - detection.centroid.head<2>()).norm() <= params_.placed_reach_m;
+               (object.box_centre - detection.centroid.head<2>()).norm() <=
+                   params_.expectation.reach_m;
     });
 }
 

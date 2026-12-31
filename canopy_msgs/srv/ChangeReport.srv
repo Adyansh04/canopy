@@ -1,0 +1,25 @@
+# What is different in the building since some moment, and what could not be checked.
+
+# Counted from; zero for since canopy started, which is since the robot was last here when it resumed
+# a saved world.
+builtin_interfaces/Time since
+
+# Only this room, by its id or words of its name or type: what stands or stood in it. Empty for all.
+string room
+
+# Whether to choose pictures of each change; without them the answer is faster.
+bool pictures
+---
+bool success
+string message
+
+builtin_interfaces/Time since
+
+# By room, then by object.
+WorldChange[] changes
+
+# The rooms, how many objects each had or has, and how many of those a camera has seen, or seen gone,
+# since.
+string[] room_ids
+uint32[] things
+uint32[] checked

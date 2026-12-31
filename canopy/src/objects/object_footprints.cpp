@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <opencv2/imgproc.hpp>
+#include <tuple>
 #include <utility>
 
 #include "canopy/objects/object_map.hpp"
@@ -35,10 +36,13 @@ std::map<int, Footprint> fitToMap(
     cv::Mat   labels;
     const int blobs = cv::connectedComponents(furniture != 0, labels, 8, CV_32S);
 
-    // Floor objects, each with its box's frame.
+    // Who claims cells, each with its box's frame: the floor objects, and the places something has
+    // left, where a saved map goes on showing it. A place takes its cells from the neighbours, who
+    // would grow into it, and gets no box.
     struct Owner
     {
-        const MappedObject* object;
+        const MappedObject* object;  ///< None for a place.
+        Footprint           box;
         double              c;
         double              s;
         double              half_u;
@@ -50,17 +54,33 @@ std::map<int, Footprint> fitToMap(
         int                 cells       = 0;
     };
     std::vector<Owner> owners;
+    const auto         claim = [&](const MappedObject* object, const Footprint& box) {
+        owners.push_back({ object,
+                           box,
+                           std::cos(box.yaw),
+                           std::sin(box.yaw),
+                           std::max(0.5 * box.size.x(), geometry.resolution),
+                           std::max(0.5 * box.size.y(), geometry.resolution) });
+    };
     for (const MappedObject& object : objects)
     {
         // An operator's box is where they put it, but still holds the plan's cells under it: else
         // the chair beside a table set by hand takes the table's.
         if (object.state == ObjectState::kActive && object.support == 0)
         {
-            owners.push_back({ &object,
-                               std::cos(object.box_yaw),
-                               std::sin(object.box_yaw),
-                               std::max(0.5 * object.box_size.x(), geometry.resolution),
-                               std::max(0.5 * object.box_size.y(), geometry.resolution) });
+            claim(&object, object.box());
+        }
+        // One the clean-up took for a phantom never stood there.
+        else if (object.support == 0 && object.removed_by.empty())
+        {
+            claim(nullptr, object.box());
+        }
+        for (const ExpectedPlace& place : object.expected)
+        {
+            if (place.why == ExpectedPlace::Why::kStoodHere && place.support == 0)
+            {
+                claim(nullptr, place.box);
+            }
         }
     }
 
@@ -69,7 +89,7 @@ std::map<int, Footprint> fitToMap(
     for (std::size_t slot = 0; slot < owners.size(); ++slot)
     {
         const Owner&    owner   = owners[slot];
-        const auto&     centre  = owner.object->box_centre;
+        const auto&     centre  = owner.box.centre;
         const double    reach_u = owner.half_u + params.reach;
         const double    reach_v = owner.half_v + params.reach;
         const double    radius  = std::hypot(reach_u, reach_v);
@@ -111,8 +131,8 @@ std::map<int, Footprint> fitToMap(
             const double py = geometry.centreY(y);
             // Metres outside the box, and depth in it in box widths.
             const auto place = [&](const Owner& owner) {
-                const double dx = px - owner.object->box_centre.x();
-                const double dy = py - owner.object->box_centre.y();
+                const double dx = px - owner.box.centre.x();
+                const double dy = py - owner.box.centre.y();
                 const double u  = std::abs((dx * owner.c) + (dy * owner.s));
                 const double v  = std::abs((dy * owner.c) - (dx * owner.s));
                 return std::pair{
@@ -120,9 +140,12 @@ std::map<int, Footprint> fitToMap(
                     std::max(u / owner.half_u, v / owner.half_v)
                 };
             };
+            // What stands in a cell now comes before what has left it.
             const auto rank = [&](const Owner& owner) {
                 const auto [outside, depth] = place(owner);
-                return std::pair{ outside / std::max(owner.half_u, owner.half_v), depth };
+                return std::tuple{ outside / std::max(owner.half_u, owner.half_v),
+                                   owner.object == nullptr,
+                                   depth };
             };
             Owner& best = owners[*std::ranges::min_element(list, {}, [&](std::size_t candidate) {
                 return rank(owners[candidate]);
@@ -157,6 +180,10 @@ std::map<int, Footprint> fitToMap(
     const double cell_area = geometry.resolution * geometry.resolution;
     for (const Owner& owner : owners)
     {
+        if (owner.object == nullptr)
+        {
+            continue;
+        }
         const double share    = owner.cells * cell_area;
         const double box_area = owner.object->box_size.x() * owner.object->box_size.y();
         const bool   drifted  = share >= params.min_adrift_share && adrift(*owner.object);

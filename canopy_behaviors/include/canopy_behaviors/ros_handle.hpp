@@ -13,7 +13,9 @@
 #include <rclcpp/node_interfaces/node_clock_interface.hpp>
 #include <rclcpp/node_interfaces/node_graph_interface.hpp>
 #include <rclcpp/node_interfaces/node_logging_interface.hpp>
+#include <rclcpp/node_interfaces/node_parameters_interface.hpp>
 #include <rclcpp/node_interfaces/node_services_interface.hpp>
+#include <rclcpp/node_interfaces/node_topics_interface.hpp>
 #include <rclcpp/node_interfaces/node_waitables_interface.hpp>
 
 namespace canopy_behaviors
@@ -26,23 +28,27 @@ namespace canopy_behaviors
  */
 struct RosHandle
 {
-    rclcpp::node_interfaces::NodeBaseInterface::SharedPtr      base;
-    rclcpp::node_interfaces::NodeGraphInterface::SharedPtr     graph;
-    rclcpp::node_interfaces::NodeServicesInterface::SharedPtr  services;
-    rclcpp::node_interfaces::NodeLoggingInterface::SharedPtr   logging;
-    rclcpp::node_interfaces::NodeWaitablesInterface::SharedPtr waitables;
-    rclcpp::node_interfaces::NodeClockInterface::SharedPtr     clock;
+    rclcpp::node_interfaces::NodeBaseInterface::SharedPtr       base;
+    rclcpp::node_interfaces::NodeGraphInterface::SharedPtr      graph;
+    rclcpp::node_interfaces::NodeServicesInterface::SharedPtr   services;
+    rclcpp::node_interfaces::NodeLoggingInterface::SharedPtr    logging;
+    rclcpp::node_interfaces::NodeWaitablesInterface::SharedPtr  waitables;
+    rclcpp::node_interfaces::NodeClockInterface::SharedPtr      clock;
+    rclcpp::node_interfaces::NodeTopicsInterface::SharedPtr     topics;
+    rclcpp::node_interfaces::NodeParametersInterface::SharedPtr parameters;
 
     /// The handle of @p node, a node of any rclcpp node type.
     template <typename NodeT>
     [[nodiscard]] static RosHandle of(const std::shared_ptr<NodeT>& node)
     {
-        return { .base      = node->get_node_base_interface(),
-                 .graph     = node->get_node_graph_interface(),
-                 .services  = node->get_node_services_interface(),
-                 .logging   = node->get_node_logging_interface(),
-                 .waitables = node->get_node_waitables_interface(),
-                 .clock     = node->get_node_clock_interface() };
+        return { .base       = node->get_node_base_interface(),
+                 .graph      = node->get_node_graph_interface(),
+                 .services   = node->get_node_services_interface(),
+                 .logging    = node->get_node_logging_interface(),
+                 .waitables  = node->get_node_waitables_interface(),
+                 .clock      = node->get_node_clock_interface(),
+                 .topics     = node->get_node_topics_interface(),
+                 .parameters = node->get_node_parameters_interface() };
     }
 };
 

@@ -5,6 +5,8 @@ one it never saw. canopy's `~/clean_up`, called once exploring is over, takes ou
 no object: the floor mapped as a table, or a piece of a sofa seen as a chair. The editor is for the
 rest. Nothing is written until you save, and every edit can be undone until then.
 
+https://github.com/user-attachments/assets/61adeeb0-cd23-41fd-bbe1-0825cfe05850
+
 The screenshots are of a real run: the six-room test flat, explored by a simulated Unitree G1 with
 the real models, then cleaned up.
 
@@ -85,6 +87,31 @@ Click a room's floor. Check its type against what is in it: R1 was typed "kitche
 but it also holds a sofa, a television and a coffee table, so it is an open-plan living room and
 kitchen. **Set type**, and the room typer and the describer leave it alone. Clearing the type hands
 it back to them. The review list flags rooms typed with low confidence and rooms with no type yet.
+
+## Rooms from a floor plan
+
+With a drawing of the building, its rooms and their names need not be found one by one.
+
+https://github.com/user-attachments/assets/f1318203-cbca-48e5-90d2-84a8d7d5b4f3
+
+1. **Floor plan…** loads it: a PNG, JPEG or SVG of the plan, walls dark on light. Save a page of a
+   PDF as a picture first.
+2. Click a corner of the building on the plan, then the same corner on the map, three times. The
+   blue frame shows where to click next. Pick corners far apart; a click may be a little off, since
+   the plan is then moved onto the walls.
+3. The rooms are listed, with a tick on each that agrees with the map (green). An orange one does
+   not, and says why: the map is open where the plan has a wall, has a wall across it, or has not
+   seen enough of its floor. The wall that is missing on one side is marked red.
+4. Correct the names, or type them where the plan is a picture without text. Click the map to name a
+   part of a room, such as the kitchen end of a living room: a room with two names is parted where
+   it is narrowest between them, or halfway. If pale lines are taken for walls, or walls are missed,
+   move the slider.
+5. **Take the rooms.** They keep their outline from then on, up to the walls the map really has. A
+   name with a room type in it, such as "bedroom 2", sets the type as well; canopy types the others
+   again. It is one edit: Undo takes all of it back.
+
+A room taken from a plan says so when you select it. **Shape it by the walls** drops the outline
+again.
 
 ## What was removed
 

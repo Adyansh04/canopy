@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""Upgrades a world saved in canopy's retired G1WM format to the current CNPY format, in place.
+"""Upgrades a world an earlier canopy saved, in place.
 
     upgrade_world.py WORLD_DIR [--check]
 
-Rewrites the four-byte magic at the start of objects.bin and coverage.bin, the only part of the
-format that changed. Both files are checked before either is written, so a world is never left
-half upgraded. --check reports what would change and writes nothing. Exits 1 when a file is
-missing or in neither format.
+- The retired G1WM format becomes CNPY: the four-byte magic at the start of objects.bin and
+  coverage.bin, the only part that changed.
+- A world without a floor_plan.yaml has its floor plan in map.pgm, whose filled-in furniture draws a
+  localiser into it. The plan becomes floor_plan.pgm, and map.pgm the map the world was built on, by
+  its surfaces, which coverage.bin holds.
 
-Python rather than C++: a one-off fix of two files, run by hand on a saved world.
+Everything is checked before anything is written, so a world is never left half upgraded. --check
+reports what would change and writes nothing. Exits 1 when a file is missing or in neither format.
+
+Python rather than C++: a one-off fix, run by hand on a saved world.
 """
 
 from __future__ import annotations
 
 import argparse
+import struct
 import sys
 from pathlib import Path
 
@@ -22,9 +27,58 @@ RETIRED = b"G1WM"
 CURRENT = b"CNPY"
 FILES = ("objects.bin", "coverage.bin")
 
+# Cell classes in coverage.bin, and what map_saver writes for each.
+FREE, OCCUPIED = 1, 2
+GREY = {FREE: 254, OCCUPIED: 0}
+UNKNOWN_GREY = 205
+
+
+def surfaces_pgm(cells: bytes, width: int, height: int) -> bytes:
+    """Return a map as map_saver writes it, unknown wherever an occupied cell touches no free one.
+
+    Args:
+        cells: Cell classes, row major from the map's origin.
+        width: Columns.
+        height: Rows.
+
+    Returns:
+        A binary PGM, whose rows run from the map's highest y.
+    """
+
+    def shown(x: int, y: int) -> int:
+        cell = cells[y * width + x]
+        if cell == OCCUPIED and not any(
+            cells[row * width + column] == FREE
+            for row in range(max(0, y - 1), min(height, y + 2))
+            for column in range(max(0, x - 1), min(width, x + 2))
+        ):
+            return UNKNOWN_GREY
+        return GREY.get(cell, UNKNOWN_GREY)
+
+    pixels = bytes(shown(x, y) for y in range(height - 1, -1, -1) for x in range(width))
+    return b"P5\n%d %d\n255\n" % (width, height) + pixels
+
+
+def map_of(directory: Path) -> bytes:
+    """Return the map a saved world was built on, as a PGM.
+
+    Args:
+        directory: The world directory, holding map.pgm and coverage.bin.
+
+    Raises:
+        ValueError: If the two do not have the same size.
+    """
+    _, size, _ = (directory / "map.pgm").read_bytes().split(b"\n", 2)
+    width, height = (int(side) for side in size.split())
+    coverage = (directory / "coverage.bin").read_bytes()
+    (count,) = struct.unpack_from("<I", coverage, 8)  # After the magic and the version.
+    if count != width * height or len(coverage) < 12 + count:
+        raise ValueError(f"{directory}: coverage.bin and map.pgm differ in size")
+    return surfaces_pgm(coverage[12 : 12 + count], width, height)
+
 
 def upgrade(directory: Path, *, check: bool) -> list[str]:
-    """Upgrade the binary files of one saved world.
+    """Upgrade the files of one saved world.
 
     Args:
         directory: The world directory, holding objects.bin and coverage.bin.
@@ -51,10 +105,19 @@ def upgrade(directory: Path, *, check: bool) -> list[str]:
             lines.append(f"{name}: {'would upgrade' if check else 'upgraded'} G1WM to CNPY")
         else:
             raise ValueError(f"{path}: not a canopy world file (starts with {magic!r})")
+    split = (directory / "map.yaml").is_file() and not (directory / "floor_plan.yaml").exists()
+    built_on = map_of(directory) if split else b""
+    if split:
+        lines.append(f"map.pgm: {'would split' if check else 'split'} into map and floor plan")
     if not check:
         for path in retired:
             with path.open("r+b") as stream:
                 stream.write(CURRENT)
+        if split:
+            meta = (directory / "map.yaml").read_text()
+            (directory / "map.pgm").replace(directory / "floor_plan.pgm")
+            (directory / "map.pgm").write_bytes(built_on)
+            (directory / "floor_plan.yaml").write_text(meta.replace("map.pgm", "floor_plan.pgm"))
     return lines
 
 

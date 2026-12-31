@@ -147,6 +147,16 @@ class ParseAnswerTest(unittest.TestCase):
         answer = parse_answer('{"name": "A large red office chair."}', "object")
         self.assertEqual(answer["name"], "red office chair")
 
+    def test_other_names_are_a_few_nouns_besides_the_name(self):
+        def others(value):
+            answer = parse_answer(json.dumps({"name": "sofa", "other_names": value}), "object")
+            return answer["other_names"]
+
+        self.assertEqual(others(["A couch.", "Sofa", "settee", "couch"]), ["couch", "settee"])
+        self.assertEqual(others(["a", "b", "c", "d", "e"]), ["b", "c", "d"])
+        self.assertEqual(others("couch"), [])
+        self.assertEqual(parse_answer('{"name": "sofa"}', "object")["other_names"], [])
+
     def test_room_type_is_one_of_the_list(self):
         def room(value):
             return parse_answer(json.dumps({"room_type": value}), "room")["room_type"]

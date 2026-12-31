@@ -289,12 +289,19 @@ public:
      * therefore of what can be seen. `unobservable` counts every target written off, seen after
      * all or not.
      *
-     * @param now_s With `max_age_s` set, targets last seen well more than that before @p now_s
-     *              count as unseen; NaN (the default) counts every well-seen target.
+     * @param since Targets last seen well before this, s, count as unseen; by default all that
+     *              were ever seen well count.
      */
     [[nodiscard]] std::vector<CoverageTally> tally(
         const cv::Mat& labels, int count,
-        double now_s = std::numeric_limits<double>::quiet_NaN()) const;
+        double since = -std::numeric_limits<double>::infinity()) const;
+
+    /// From when on a sighting is no old news at @p now_s, s (`max_age_s`); minus infinity when
+    /// none ever is.
+    [[nodiscard]] double freshSince(double now_s) const;
+
+    /// When any target or surface was last seen well, s; minus infinity if none ever was.
+    [[nodiscard]] double newestSeen() const;
 
     /// When the target at @p index was last seen well, s; minus infinity if never.
     [[nodiscard]] double seenAt(int index) const
@@ -307,6 +314,12 @@ public:
     {
         return origin_s_ + surface_seen_at_[static_cast<std::size_t>(index)];
     }
+
+    /**
+     * @brief Has every target that was last seen before @p stamp_s, s, count as never seen, so that
+     * a plan made on this map looks at it again.
+     */
+    void forgetBefore(double stamp_s);
 
     /// The room label a target counts for: its cell's, or for a face the cell's it faces, since
     /// faces sit in occupied cells outside every room. Surfaces take @p index minus cellCount().

@@ -158,6 +158,9 @@ def _gemini_schema(schema: dict[str, Any]) -> dict[str, Any]:
             key: _gemini_schema(value) for key, value in schema["properties"].items()
         }
         converted["required"] = schema["required"]
+    if "items" in schema:
+        converted["items"] = _gemini_schema(schema["items"])
+        converted["maxItems"] = schema["maxItems"]
     return converted
 
 

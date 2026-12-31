@@ -24,6 +24,7 @@ void registerNodes(BT::BehaviorTreeFactory& factory, const std::optional<RosHand
         WorldTrigger::portsFor("/canopy/clean_up"),
         ros);
     factory.registerNodeType<LookAround>("LookAround", ros);
+    factory.registerNodeType<Dwell>("Dwell", ros);
 }
 
 }  // namespace canopy_behaviors

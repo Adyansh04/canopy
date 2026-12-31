@@ -5,6 +5,8 @@
 string camera
 # What to find, in plain words.
 string prompt
+# A picture to segment in place of the camera's newest frame; empty for that frame.
+sensor_msgs/Image image
 ---
 bool success
 # Why not, when it failed; empty otherwise.

@@ -7,12 +7,17 @@
 #include "canopy/observations/camera_lift.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <memory_resource>
 #include <numeric>
-#include <utility>
+#include <span>
+#include <vector>
 
+#include "canopy/detail/disjoint_sets.hpp"
 #include "canopy/observations/voxel_keys.hpp"
 
 namespace canopy
@@ -37,6 +42,170 @@ private:
     ObservationBatch& batch_;
 };
 
+/// Sets @p flags to 1 for each of the @p count pixels from @p row on that are in the mask together
+/// with those @p rim beside them and @p rows above and below, and to 0 for the others.
+void flagInside(
+    const std::uint8_t* row, std::size_t count, std::ptrdiff_t rim, std::ptrdiff_t rows,
+    std::uint8_t* __restrict flags)
+{
+    // No branch, which would be a guess at every edge, and nothing that keeps the compiler from
+    // doing sixteen at once.
+    const auto in = [row](std::ptrdiff_t at) { return row[at] != 0 ? 1 : 0; };
+    for (std::ptrdiff_t u = 0; u < static_cast<std::ptrdiff_t>(count); ++u)
+    {
+        flags[u] = static_cast<std::uint8_t>(
+            in(u)&in(u - rim) & in(u + rim) & in(u - rows) & in(u + rows));
+    }
+}
+
+/// The pixels of @p mask to read, as v << 16 | u, row by row: the first, and of the others as many,
+/// evenly apart, as make no more than @p most.
+std::pmr::vector<std::uint32_t>
+pixelsToRead(const MaskInput& mask, std::size_t most, std::pmr::memory_resource* memory)
+{
+    const auto width  = static_cast<std::size_t>(mask.width);
+    const auto height = static_cast<std::size_t>(mask.height);
+    // Only those two pixels in from the mask's edge: the rim straddles depth edges and drags in the
+    // background. Small masks keep their rim; they have little else.
+    const std::size_t rim = width * height > 400 ? 2 : 0;
+    if (width <= 2 * rim || height <= 2 * rim)
+    {
+        return std::pmr::vector<std::uint32_t>(memory);
+    }
+    std::pmr::vector<std::uint8_t> flags(width * height, 0, memory);
+    for (std::size_t v = rim; v + rim < height; ++v)
+    {
+        const std::size_t first = (v * width) + rim;
+        flagInside(
+            mask.mask + first,
+            width - (2 * rim),
+            static_cast<std::ptrdiff_t>(rim),
+            static_cast<std::ptrdiff_t>(rim * width),
+            flags.data() + first);
+    }
+    const std::size_t count = std::accumulate(flags.begin(), flags.end(), std::size_t{ 0 });
+    const std::size_t step  = count <= most ? 1 : (count + most - 1) / most;
+    std::pmr::vector<std::uint32_t> pixels(memory);
+    pixels.reserve((count / step) + 1);
+    std::pmr::vector<std::uint32_t> columns(width, 0, memory);  // Of one row's flagged pixels.
+    std::size_t                     next = 0;                   // The next to read, among them.
+    for (std::size_t v = rim; v + rim < height; ++v)
+    {
+        const std::uint8_t* const flagged = flags.data() + (v * width);
+        std::size_t               in_row  = 0;
+        for (std::size_t u = rim; u + rim < width; ++u)
+        {
+            columns[in_row] = static_cast<std::uint32_t>(u);
+            in_row += flagged[u];
+        }
+        for (; next < in_row; next += step)
+        {
+            pixels.push_back((static_cast<std::uint32_t>(v) << 16U) | columns[next]);
+        }
+        next -= in_row;
+    }
+    return pixels;
+}
+
+/// Collects the voxels that points fall in, each hardly more than once: neighbouring pixels mostly
+/// share one.
+class SeenVoxels
+{
+public:
+    explicit SeenVoxels(std::pmr::memory_resource* memory)
+      : all_(memory)
+      , low_(memory)
+    {
+        lately_.fill(~std::uint64_t{ 0 });
+    }
+
+    /// Takes the voxel @p key of a point; @p below_edge when the point lies lower than the rows
+    /// where the image may cut a thing off.
+    void take(std::uint64_t key, bool below_edge)
+    {
+        const std::uint64_t entry = (key << 1U) | (below_edge ? 1U : 0U);
+        std::uint64_t&      last  = lately_[(entry * std::uint64_t{ 0x9E3779B97F4A7C15 }) >> 56U];
+        if (last == entry)
+        {
+            return;
+        }
+        last = entry;
+        all_.push_back(key);
+        if (below_edge)
+        {
+            low_.push_back(key);
+        }
+    }
+
+    /// All of them, sorted, each once.
+    [[nodiscard]] std::span<const std::uint64_t> sorted()
+    {
+        std::ranges::sort(all_);
+        all_.erase(std::unique(all_.begin(), all_.end()), all_.end());
+        return all_;
+    }
+
+    /// Those of the points below the edge, in no order.
+    [[nodiscard]] std::span<const std::uint64_t> low() const { return low_; }
+
+private:
+    std::pmr::vector<std::uint64_t> all_;
+    std::pmr::vector<std::uint64_t> low_;
+    std::array<std::uint64_t, 256>  lately_{};  // What was taken last, by a hash of it.
+};
+
+/// The largest group of the voxels @p keys, sorted, that touch one another, corners included.
+std::pmr::vector<std::uint64_t>
+largestCluster(std::span<const std::uint64_t> keys, std::pmr::memory_resource* memory)
+{
+    // Each pair once, from its lower key: the voxel above it, then the three over one another in
+    // each of the four columns beside it that sort after its own.
+    detail::DisjointSets clusters(keys.size(), memory);
+    for (std::size_t i = 1; i < keys.size(); ++i)
+    {
+        if (keys[i] == keys[i - 1] + 1)
+        {
+            clusters.join(i - 1, i);
+        }
+    }
+    for (const std::uint64_t beside : { VoxelGrid::beside(0, 1),
+                                        VoxelGrid::beside(1, -1),
+                                        VoxelGrid::beside(1, 0),
+                                        VoxelGrid::beside(1, 1) })
+    {
+        std::size_t at = 0;
+        for (std::size_t i = 0; i < keys.size(); ++i)
+        {
+            const std::uint64_t middle = keys[i] + beside;
+            at                         = boundFrom(keys, at, middle - 1);
+            for (std::size_t n = at; n < keys.size() && keys[n] <= middle + 1; ++n)
+            {
+                clusters.join(i, n);
+            }
+        }
+    }
+    std::pmr::vector<int> size(keys.size(), 0, memory);
+    std::size_t           largest = 0;
+    for (std::size_t i = 0; i < keys.size(); ++i)
+    {
+        const std::size_t cluster = clusters.of(i);
+        if (++size[cluster] > size[largest])
+        {
+            largest = cluster;
+        }
+    }
+    std::pmr::vector<std::uint64_t> cluster(memory);
+    cluster.reserve(static_cast<std::size_t>(size[largest]));
+    for (std::size_t i = 0; i < keys.size(); ++i)
+    {
+        if (clusters.of(i) == largest)
+        {
+            cluster.push_back(keys[i]);
+        }
+    }
+    return cluster;
+}
+
 }  // namespace
 
 std::optional<Observation> liftMask(
@@ -52,58 +221,32 @@ std::optional<Observation> liftMask(
     const ScratchScope         scope(batch);
     std::pmr::memory_resource* scratch = batch.scratch();
 
-    // Locals for what the loops read: through the references, every store would force a reload.
-    const int                 width  = mask.width;
-    const int                 height = mask.height;
-    const std::uint8_t* const bits   = mask.mask;
-    // Mask pixels two pixels in from its edge: the rim straddles depth edges and drags in the
-    // background. Small masks keep their rim; they have little else.
-    const bool erode  = width * height > 400;
-    const auto inside = [width, height, bits](int u, int v) {
-        return u >= 0 && v >= 0 && u < width && v < height &&
-               bits[(static_cast<std::size_t>(v) * width) + u] != 0;
-    };
-    // Every pixel read, as v << 16 | u, then evenly thinned: the first, and every step-th after.
-    std::pmr::vector<std::uint32_t> pixels(scratch);
-    pixels.reserve(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
-    for (int v = 0; v < height; ++v)
-    {
-        for (int u = 0; u < width; ++u)
-        {
-            if (!inside(u, v) || (erode && !(inside(u - 2, v) && inside(u + 2, v) &&
-                                             inside(u, v - 2) && inside(u, v + 2))))
-            {
-                continue;
-            }
-            pixels.push_back((static_cast<std::uint32_t>(v) << 16U) | static_cast<std::uint32_t>(u));
-        }
-    }
-    const auto        limit = static_cast<std::size_t>(std::max(params.max_points, 1));
-    const std::size_t step  = pixels.size() <= limit ? 1 : (pixels.size() + limit - 1) / limit;
+    const auto most = static_cast<std::size_t>(std::max(params.max_points, 1));
+    const std::pmr::vector<std::uint32_t> pixels = pixelsToRead(mask, most, scratch);
 
+    // Locals for what the loop reads: through the references, every store would force a reload.
     const DepthImage        depth           = frame.depth;
     const Eigen::Isometry3d map_from_camera = frame.map_from_camera;
     const bool              self            = frame.base_from_map.has_value();
     const Eigen::Isometry3d base_from_map =
         self ? *frame.base_from_map : Eigen::Isometry3d::Identity();
-    const Eigen::AlignedBox3d                       self_box  = params.self_box;
-    const double                                    min_depth = params.min_depth;
-    const double                                    max_depth = params.max_depth;
-    const double                                    floor_cut = params.floor_cut;
-    const double                                    fx        = k.fx;
-    const double                                    fy        = k.fy;
-    const double                                    cx        = k.cx;
-    const double                                    cy        = k.cy;
-    const int                                       x0        = mask.x;
-    const int                                       y0        = mask.y;
-    std::pmr::vector<std::uint64_t>                 keys(scratch);
-    std::pmr::vector<std::pair<std::uint64_t, int>> rows(scratch);  // Each point's voxel and row.
-    keys.reserve((pixels.size() / step) + 1);
-    rows.reserve((pixels.size() / step) + 1);
-    for (std::size_t index = 0; index < pixels.size(); index += step)
+    const Eigen::AlignedBox3d self_box  = params.self_box;
+    const double              min_depth = params.min_depth;
+    const double              max_depth = params.max_depth;
+    const double              floor_cut = params.floor_cut;
+    const double              fx        = k.fx;
+    const double              fy        = k.fy;
+    const double              cx        = k.cx;
+    const double              cy        = k.cy;
+    const int                 x0        = mask.x;
+    const int                 y0        = mask.y;
+    // Above this row a thing may be cut off by the image.
+    const int  edge = depth.height / 10;
+    SeenVoxels voxels(scratch);
+    for (const std::uint32_t pixel : pixels)
     {
-        const int pu = static_cast<int>(pixels[index] & 0xFFFFU) + x0;
-        const int pv = static_cast<int>(pixels[index] >> 16U) + y0;
+        const int pu = static_cast<int>(pixel & 0xFFFFU) + x0;
+        const int pv = static_cast<int>(pixel >> 16U) + y0;
         if (pu < 0 || pv < 0 || pu >= depth.width || pv >= depth.height)
         {
             continue;
@@ -119,71 +262,15 @@ std::optional<Observation> liftMask(
         {
             continue;
         }
-        keys.push_back(grid.key(point));
-        rows.emplace_back(keys.back(), pv);
+        voxels.take(grid.key(point), pv >= edge);
     }
-    std::ranges::sort(keys);
-    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+    const std::span<const std::uint64_t> keys = voxels.sorted();
     if (static_cast<int>(keys.size()) < params.min_voxels)
     {
         return std::nullopt;
     }
-
-    // Largest 26-connected cluster: whatever the mask caught behind the object falls away.
-    std::pmr::vector<int> parent(keys.size(), scratch);
-    std::iota(parent.begin(), parent.end(), 0);
-    const auto find = [&parent](int node) {
-        while (parent[static_cast<std::size_t>(node)] != node)
-        {
-            auto& up = parent[static_cast<std::size_t>(node)];
-            up       = parent[static_cast<std::size_t>(up)];
-            node     = up;
-        }
-        return node;
-    };
-    for (std::size_t i = 0; i < keys.size(); ++i)
-    {
-        for (int dx = -1; dx <= 1; ++dx)
-        {
-            for (int dy = -1; dy <= 1; ++dy)
-            {
-                for (int dz = -1; dz <= 1; ++dz)
-                {
-                    const std::uint64_t neighbour = VoxelGrid::shifted(keys[i], dx, dy, dz);
-                    if (neighbour <= keys[i])
-                    {
-                        continue;  // Each pair once, from its lower key.
-                    }
-                    const auto found = std::lower_bound(keys.begin(), keys.end(), neighbour);
-                    if (found != keys.end() && *found == neighbour)
-                    {
-                        const int a = find(static_cast<int>(i));
-                        const int b = find(static_cast<int>(found - keys.begin()));
-                        parent[static_cast<std::size_t>(std::max(a, b))] = std::min(a, b);
-                    }
-                }
-            }
-        }
-    }
-    std::pmr::vector<int> size(keys.size(), 0, scratch);
-    int                   largest = 0;
-    for (std::size_t i = 0; i < keys.size(); ++i)
-    {
-        const int root = find(static_cast<int>(i));
-        if (++size[static_cast<std::size_t>(root)] > size[static_cast<std::size_t>(largest)])
-        {
-            largest = root;
-        }
-    }
-    std::pmr::vector<std::uint64_t> cluster(scratch);
-    cluster.reserve(static_cast<std::size_t>(size[static_cast<std::size_t>(largest)]));
-    for (std::size_t i = 0; i < keys.size(); ++i)
-    {
-        if (find(static_cast<int>(i)) == largest)
-        {
-            cluster.push_back(keys[i]);
-        }
-    }
+    // Whatever the mask caught behind the object falls away.
+    const std::pmr::vector<std::uint64_t> cluster = largestCluster(keys, scratch);
     if (static_cast<int>(cluster.size()) < params.min_voxels)
     {
         return std::nullopt;
@@ -210,10 +297,9 @@ std::optional<Observation> liftMask(
     }
     // The view went past the object's top when its highest points are not all in the image's
     // top rows: a shelf taller than the camera looks is cut off there, a table's top runs down.
-    const int edge            = frame.depth.height / 10;
-    observation.top_seen      = std::ranges::any_of(rows, [&](const auto& point) {
-        return point.second >= edge && grid.centre(point.first).z() >= top - params.voxel &&
-               std::ranges::binary_search(cluster, point.first);
+    observation.top_seen      = std::ranges::any_of(voxels.low(), [&](std::uint64_t key) {
+        return grid.centre(key).z() >= top - params.voxel &&
+               std::ranges::binary_search(cluster, key);
     });
     observation.sensor_origin = frame.map_from_camera.translation().cast<float>();
     if (frame.base_from_map)

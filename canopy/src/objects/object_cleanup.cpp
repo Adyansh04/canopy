@@ -45,6 +45,15 @@ double jointExtent(const MappedObject& a, const MappedObject& b)
     return (high - low).maxCoeff();
 }
 
+/// Whether @p old was looked for since it was last seen, most of its place in view, and not found
+/// there, and @p found turned up only after that sighting: they are no two ends of one thing.
+bool leftBehind(const MappedObject& old, const MappedObject& found)
+{
+    constexpr float kMostly = 0.5F;
+    return found.first_seen > old.last_seen && old.look.stamp > old.last_seen &&
+           old.look.shown >= kMostly;
+}
+
 }  // namespace
 
 void ObjectMap::mergeInto(MappedObject& keep, MappedObject& drop) const
@@ -76,6 +85,13 @@ void ObjectMap::mergeInto(MappedObject& keep, MappedObject& drop) const
         keep.embedding       = drop.embedding;
         keep.embedding_count = drop.embedding_count;
     }
+    for (const Embedding& view : drop.views)
+    {
+        absorbLook(keep, view);
+    }
+    keep.colour = drop.colour && (!keep.colour || drop.best_view_score > keep.best_view_score) ?
+                      drop.colour :
+                      keep.colour;
     std::vector<std::uint64_t> merged;
     std::set_union(
         keep.voxels.begin(),
@@ -93,14 +109,30 @@ void ObjectMap::mergeInto(MappedObject& keep, MappedObject& drop) const
     {
         recordSighting(keep.sighting_stamps, stamp);
     }
+    // A look at a piece of it is a look at it: what a still camera saw of either is confirmed.
+    keep.still_seen = keep.still_seen || drop.still_seen;
+    keep.sources |= drop.sources;
+    if (drop.existence.lastDetected() > keep.existence.lastDetected())
+    {
+        keep.existence = drop.existence;
+    }
     keep.first_seen      = std::min(keep.first_seen, drop.first_seen);
     keep.last_seen       = std::max(keep.last_seen, drop.last_seen);
     keep.best_view_score = std::max(keep.best_view_score, drop.best_view_score);
+    if (keep.may_be.empty())
+    {
+        keep.may_be = drop.may_be;
+    }
+    if (keep.expected.empty())
+    {
+        keep.expected = drop.expected;
+    }
     // What an operator said about either survives the merge.
     if (keep.name.empty() || (drop.operator_named && !keep.operator_named))
     {
         keep.name           = drop.name;
         keep.caption        = drop.caption;
+        keep.other_names    = drop.other_names;
         keep.operator_named = drop.operator_named;
     }
     if (keep.operator_label.empty())
@@ -196,7 +228,9 @@ int ObjectMap::mergeDuplicates()
             MappedObject& a = objects_[i];
             MappedObject& b = objects_[j];
             // Two objects an operator labelled were told apart on purpose, as a split leaves them.
+            // One whose place is a guess is found there by a look, not by what it is near.
             if (a.state == ObjectState::kRemoved || b.state == ObjectState::kRemoved ||
+                a.guess() != nullptr || b.guess() != nullptr ||
                 (!a.operator_label.empty() && !b.operator_label.empty()))
             {
                 continue;
@@ -206,7 +240,8 @@ int ObjectMap::mergeDuplicates()
             {
                 continue;
             }
-            if (seenApart(a, b))
+            if (seenApart(a, b) ||
+                told_apart_.contains({ std::min(a.id, b.id), std::max(a.id, b.id) }))
             {
                 continue;
             }
@@ -219,7 +254,8 @@ int ObjectMap::mergeDuplicates()
             const bool parts =
                 same && (touching(a, b, params_.merge_gap) || nested(a, b) ||
                          (isSupport(a.label()) && touching(a, b, params_.support_merge_gap) &&
-                          jointExtent(a, b) <= params_.max_merged_extent));
+                          jointExtent(a, b) <= params_.max_merged_extent && !leftBehind(a, b) &&
+                          !leftBehind(b, a)));
             if (!overlapping && !parts)
             {
                 continue;
@@ -293,7 +329,8 @@ std::vector<std::string> ObjectMap::cleanUp(const CleanupParams& params)
         });
         const bool flat =
             std::ranges::find(params.flat_labels, object.label()) != params.flat_labels.end();
-        if (object.z_max < params.floor_top && (!flat || name.ends_with("floor")))
+        if (object.z_max < params.floor_top && object.box_size.maxCoeff() >= params.floor_extent &&
+            (!flat || name.ends_with("floor")))
         {
             why[object.id] = "the floor";
         }

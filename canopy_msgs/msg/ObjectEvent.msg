@@ -8,8 +8,8 @@ string id
 # Its label then.
 string label
 
-# appeared, moved, missing, seen_again, removed, merged, or, as a robot reported it, picked or
-# placed.
+# appeared, moved, missing, seen_again, removed, merged; rode_along, taken to have been moved with what
+# it stood on; as a robot reported it, picked or placed; told, as a person said where it is.
 string kind
 
 # Where it stood then: its footprint's centre, map frame. z is unused.
@@ -18,13 +18,15 @@ geometry_msgs/Point position
 string room_id
 
 # appeared: an object of its label that went missing before it appeared, which it may be after a
-# move. merged: the object it turned out to be part of, which goes on from here.
+# move. merged: the object it turned out to be part of, which goes on from here. rode_along: what it
+# stood on.
 string other_id
 
-# removed: why, such as "clean-up: floor".
+# removed: why, such as "clean-up: floor". told: who said so; appeared and missing: the same, where a
+# person's word and no look made it so.
 string detail
 
-# moved and placed: where it stood before, map frame; z unused.
+# moved, placed and rode_along: where it stood before, map frame; z unused.
 geometry_msgs/Point from_position
 
 # The source and robot whose observation made it happen, or the robot that picked or placed it;

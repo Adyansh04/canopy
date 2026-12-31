@@ -65,14 +65,18 @@ QUEUE_QOS = QoSProfile(
     durability=DurabilityPolicy.TRANSIENT_LOCAL,
 )
 
+# How long the node looks for the model server as it starts.
+CONNECT_MS = 1000
+
 
 @dataclass(frozen=True, eq=False)
 class Frame:
-    """A frame to segment, the words to look for in it besides the list, and whether something
-    waits for the answer."""
+    """A frame to segment, the words to look for in it besides the list or alone, and whether
+    something waits for the answer."""
 
     image: Image
     also: tuple[str, ...] = ()
+    only_also: bool = False
     urgent: bool = False
 
 
@@ -150,6 +154,8 @@ class Detector(Node):
 
     def _handshake(self) -> None:
         try:
+            if not self._client.connected(CONNECT_MS):
+                raise RuntimeError("nothing is there")
             reply = self._client.call("ping")
         except RuntimeError as error:
             self.get_logger().warning(
@@ -165,7 +171,7 @@ class Detector(Node):
         return self.get_clock().now().nanoseconds / 1e9
 
     def _on_request(self, msg: DetectRequest) -> None:
-        self._take(Frame(msg.image, tuple(msg.also), msg.urgent))
+        self._take(Frame(msg.image, tuple(msg.also), msg.only_also, msg.urgent))
 
     def _take(self, frame: Frame) -> None:
         # No phrases is the off switch: nothing is queued, so the count reads 0.
@@ -187,7 +193,9 @@ class Detector(Node):
     def _phrases(self, frame: Frame) -> list[tuple[str, str]]:
         """(name, phrase) pairs to ask for in ``frame``; none while the list is empty."""
         entries = self._param("phrases", []) or []
-        return phrase_pairs(entries, frame.also) if entries else []
+        if not entries:
+            return []
+        return phrase_pairs([] if frame.only_also else entries, frame.also)
 
     def _tick(self) -> None:
         if not (self._param("phrases", []) or []):
@@ -229,7 +237,7 @@ class Detector(Node):
                     "phrases": phrases,
                     "box_threshold": self._box_threshold,
                     "text_threshold": self._text_threshold,
-                    "embed": self._embed,
+                    "embed": self._embed and not frame.only_also,
                 },
             )
         except (RuntimeError, ValueError) as error:
@@ -263,9 +271,10 @@ class Detector(Node):
         """Queue a keyframe whose segmentation failed once more, first.
 
         Its view is the world model's only one from there for a while (a keyframe is not taken
-        again from the same spot), so one error must not lose it. A live stream has newer frames.
+        again from the same spot), so one error must not lose it. A live stream has newer frames, and
+        so has a thing being tracked.
         """
-        if not self._still:
+        if not self._still or frame.only_also:
             return
         header = frame.image.header
         key = (header.stamp.sec, header.stamp.nanosec, header.frame_id)
@@ -323,18 +332,13 @@ class Detector(Node):
         image = frame.image
         instances = suppress_duplicates(instances_from_segments(result.segments))
         reply = {"model": "sam3.1", "instances": instances}
-        if self._embed and instances:
-            pixels = image_to_array(image)
-            crops = [masked_crop(pixels, i["roi"], i["mask"]) for i in instances]
+        if self._embed and instances and not frame.only_also:
             try:
-                embedded = self._client.call("embed_image", {"images": crops})
+                self._add_embeddings(image, instances)
             except (RuntimeError, ValueError) as error:
                 self.get_logger().warning(
                     f"masks published without embeddings: {error}", throttle_duration_sec=5.0
                 )
-            else:
-                for instance, embedding in zip(instances, embedded["embeddings"], strict=True):
-                    instance["embedding"] = embedding
         self._publish(image, reply, names)
         # Drawn after the masks are out: a picture for a person must not cost the world model.
         if self._overlay.get_subscription_count() > 0:
@@ -342,6 +346,21 @@ class Detector(Node):
                 self._overlay.publish(overlay(image, instances))
             except (ValueError, KeyError, IndexError) as error:
                 self.get_logger().warning(f"overlay not drawn: {error}", throttle_duration_sec=5.0)
+
+    def _add_embeddings(self, image: Image, instances: list[dict[str, Any]]) -> None:
+        """Have the model server embed each instance. The masks do not wait for one that is down.
+
+        Raises:
+            RuntimeError: No server is there, or it did not embed.
+            ValueError: The image is not colour, or the answer does not fit the instances.
+        """
+        if not self._client.connected():
+            raise RuntimeError(f"no model server at {self._address}")
+        pixels = image_to_array(image)
+        crops = [masked_crop(pixels, i["roi"], i["mask"]) for i in instances]
+        embedded = self._client.call("embed_image", {"images": crops})
+        for instance, embedding in zip(instances, embedded["embeddings"], strict=True):
+            instance["embedding"] = embedding
 
     def close(self) -> None:
         if self._client is not None:

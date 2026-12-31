@@ -87,6 +87,25 @@ TEST(DepthHistory, SpansItsWindowOnAFastCameraToo)
     EXPECT_NE(history.at(105.95), nullptr);
 }
 
+TEST(DepthHistory, KeepsEveryFrameOfACameraOfItsOwnRateHoweverItJitters)
+{
+    DepthHistory history(6.0, 0.1, 64, 0.1);
+    for (int tick = 0; tick < 50; ++tick)
+    {
+        const double jitter = tick % 2 == 0 ? 0.004 : -0.004;
+        EXPECT_TRUE(history.push(frameAt(100.0 + (0.1 * tick) + jitter))) << tick;
+    }
+}
+
+TEST(DepthHistory, MatchesAsCloselyAsAsked)
+{
+    DepthHistory history(6.0, 0.1, 64, 0.1);
+    history.push(frameAt(100.0));
+    EXPECT_NE(history.at(100.07), nullptr);
+    EXPECT_EQ(history.at(100.07, 0.02), nullptr);
+    EXPECT_NE(history.at(100.01, 0.02), nullptr);
+}
+
 TEST(DepthHistory, IsEmptyUntilSomethingArrives)
 {
     const DepthHistory history(3.0, 0.005);

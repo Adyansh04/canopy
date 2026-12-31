@@ -42,7 +42,25 @@ void shiftTimes(SavedWorld& world, double shift_s)
         state.updated += shift_s;
         state.last_detected += shift_s;
         state.last_absent += shift_s;
+        state.first_absent += shift_s;
         object.existence = ExistenceBelief::restored(object.existence.prior(), state);
+        if (object.look.stamp > 0.0)
+        {
+            object.look.stamp += shift_s;
+        }
+        for (ExpectedPlace& place : object.expected)
+        {
+            place.since += shift_s;
+            place.last_empty += shift_s;
+        }
+    }
+    for (ToldThing& thing : world.told)
+    {
+        for (ExpectedPlace& place : thing.places)
+        {
+            place.since += shift_s;
+            place.last_empty += shift_s;
+        }
     }
     for (ObjectEvent& event : world.events)
     {

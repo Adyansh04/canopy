@@ -23,10 +23,17 @@
  * from its region, such as the corridor's side of a door, becomes a region of its own, and one
  * smaller than min_room_area joins the neighbour it shares most border with.
  *
+ * Outlines an operator drew, such as from the building's floor plan, come before all of that: each
+ * is a room, fitted to the walls near its lines.
+ *
  * @see Hydra, MIT SPARK: https://github.com/MIT-SPARK/Hydra
  */
 
+#include <Eigen/Core>
+#include <cstddef>
 #include <opencv2/core.hpp>
+#include <optional>
+#include <span>
 #include <vector>
 
 #include "canopy/map/grid.hpp"
@@ -46,10 +53,14 @@ struct RoomSegmentationParams
     double corridor_width    = 2.4;    ///< Narrower strips of a region can be corridors, m.
     double corridor_aspect   = 3.5;    ///< Least length over width for a strip to be one.
     double min_corridor_area = 4.0;    ///< m^2.
+    double drawn_slack       = 0.45;   ///< A wall stands within this of where it was drawn, m.
     /// Divide the free space into rooms. Off, it is one room: a site hall, which columns and
     /// stacked material would cut into rooms nobody means.
     bool split = true;
 };
+
+/// The corners of a room, map frame, m.
+using RoomOutline = std::vector<Eigen::Vector2d>;
 
 /// Where one region touches another.
 struct RegionContact
@@ -71,6 +82,16 @@ struct Region
 
     std::vector<cv::Point2d>   outline;  ///< Map frame, counter-clockwise.
     std::vector<RegionContact> contacts;
+    std::optional<std::size_t> drawn;  ///< Which of the drawn outlines it fills.
+};
+
+/// A straight line that parts the room it runs through, where no wall does.
+struct RoomCut
+{
+    Eigen::Vector2d at     = Eigen::Vector2d::Zero();  ///< A point of it in the room, map frame, m.
+    Eigen::Vector2d across = Eigen::Vector2d::UnitX();  ///< A unit vector square to it.
+
+    friend bool operator==(const RoomCut&, const RoomCut&) = default;
 };
 
 struct Segmentation
@@ -97,10 +118,18 @@ struct Segmentation
  * @param cells    CV_8U Cell image, from classifyOccupancy().
  * @param geometry Placement of @p cells.
  * @param params   Thresholds.
+ * @param cuts     Lines that part rooms no wall parts, each the room it lies in.
+ * @param drawn    Outlines of rooms, which hold over everything else.
  * @return Regions labelled 1..n; unknown and occupied cells stay 0.
  */
 Segmentation segmentRooms(
-    const cv::Mat& cells, const GridGeometry& geometry, const RoomSegmentationParams& params);
+    const cv::Mat& cells, const GridGeometry& geometry, const RoomSegmentationParams& params,
+    std::span<const RoomCut> cuts = {}, std::span<const RoomOutline> drawn = {});
+
+/// The label at @p at, map frame, or the nearest one within @p reach_m of it: furniture and walls
+/// stand outside every room. 0 for none.
+[[nodiscard]] int labelNear(
+    const cv::Mat& labels, const GridGeometry& geometry, const Eigen::Vector2d& at, double reach_m);
 
 /**
  * @brief Pairs each current region with the previous region it continues.

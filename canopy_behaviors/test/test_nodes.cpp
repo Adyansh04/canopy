@@ -341,7 +341,7 @@ TEST_F(CanopyNodes, QueriesFindObjectsAndApproachPosesHandOnWhatCanopyFound)
         "/canopy/get_approach_pose",
         [](const std::shared_ptr<canopy_msgs::srv::GetApproachPose::Request>&  request,
            const std::shared_ptr<canopy_msgs::srv::GetApproachPose::Response>& response) {
-            response->success              = request->target == "O2";
+            response->success              = request->target == "O2" && request->robot == "beta";
             response->target_id            = request->target;
             response->pose.pose.position.y = 2.5;
         });
@@ -350,7 +350,7 @@ TEST_F(CanopyNodes, QueriesFindObjectsAndApproachPosesHandOnWhatCanopyFound)
         <Sequence>
           <FindObjects query="mug" relation="on" relation_object_id="O9" object_id="{best}"
                        object_ids="{all}"/>
-          <GetApproachPose target="{best}" pose="{pose}" target_id="{at}"/>
+          <GetApproachPose target="{best}" robot="beta" pose="{pose}" target_id="{at}"/>
           <Inverter><FindObjects query="vase"/></Inverter>
         </Sequence>)"));
 
@@ -611,6 +611,38 @@ TEST_F(CanopyNodes, LookAroundTurnsByTheDifferenceToEachNextHeading)
         ::testing::ElementsAre(
             ::testing::FloatNear(1.5F, 1e-5F),
             ::testing::FloatNear(static_cast<float>(2.0 * std::numbers::pi - 4.5), 1e-5F)));
+}
+
+/// Says on canopy's `looked`, ten times a second, that it has had still views since @p ago.
+rclcpp::TimerBase::SharedPtr
+sayLooked(const rclcpp::Node::SharedPtr& node, const rclcpp::Duration& ago)
+{
+    const auto publisher = node->create_publisher<std_msgs::msg::Header>("/canopy/looked", 1);
+    return node->create_wall_timer(100ms, [node, publisher, ago] {
+        std_msgs::msg::Header looked;
+        looked.frame_id = "alpha/base";
+        looked.stamp    = node->now() - ago;
+        publisher->publish(looked);
+    });
+}
+
+TEST_F(CanopyNodes, DwellEndsWithTheCamerasViewsAndNotWithThoseFromBefore)
+{
+    const auto dwelt = [](const rclcpp::Duration& ago, const std::string& ports) {
+        Stubs      stubs;
+        const auto saying = sayLooked(stubs.server, ago);
+        stubs.start();
+        auto       tree    = stubs.factory().createTreeFromText(treeOf("<Dwell " + ports + "/>"));
+        const auto started = std::chrono::steady_clock::now();
+        EXPECT_EQ(run(tree), BT::NodeStatus::SUCCESS);
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    };
+    EXPECT_LT(dwelt(rclcpp::Duration(0ns), R"(dwell_s="4.0")"), 3.0);
+    EXPECT_GE(dwelt(rclcpp::Duration(60s), R"(dwell_s="1.0")"), 1.0);
+    EXPECT_GE(dwelt(rclcpp::Duration(0ns), R"(dwell_s="1.0" looked="")"), 1.0);
+    // Of several robots, only its own cameras.
+    EXPECT_LT(dwelt(rclcpp::Duration(0ns), R"(dwell_s="4.0" base_frame="alpha/base")"), 3.0);
+    EXPECT_GE(dwelt(rclcpp::Duration(0ns), R"(dwell_s="1.0" base_frame="beta/base")"), 1.0);
 }
 
 TEST_F(CanopyNodes, LookAroundHaltedBeforeItsTurnIsAnsweredCancelsTheTurn)

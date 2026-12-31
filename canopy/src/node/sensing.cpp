@@ -33,16 +33,23 @@ double yawOf(const geometry_msgs::msg::Quaternion& q)
 /// Seconds between held camera frames: 0.1, or wider so that 64 frames span @p history_s.
 double spacing(double history_s) { return std::max(0.1, history_s / 64.0); }
 
+/// How far back every frame is held for the masks of a moving camera, s, and how many at most.
+constexpr double      kEveryFrameS = 1.0;
+constexpr std::size_t kEveryFrame  = 32;
+
 }  // namespace
 
 WorldModelNode::CameraFeed::CameraFeed(std::string feed_name, bool credits_coverage, double history_s)
   : name(std::move(feed_name))
   , coverage(credits_coverage)
   // The 64 held span history_s: a frame per 0.1 s, or sparser for a longer history, which a slow
-  // detector's late masks need. Masks are used only from a still robot, so the frame kept beside
-  // a dropped one is the same view: a match within the spacing, not just the frame's own stamp.
+  // detector's late masks need. From a still robot the frame kept beside a dropped one is the same
+  // view: a match within the spacing, not just the frame's own stamp.
   , depth_history(history_s, spacing(history_s), 64, spacing(history_s))
   , color_history(history_s, spacing(history_s), 64, spacing(history_s))
+  // On the move only a mask's own frame will do.
+  , every_depth(kEveryFrameS, detail::kSameViewS, kEveryFrame, 0.0)
+  , every_color(kEveryFrameS, detail::kSameViewS, kEveryFrame, 0.0)
 {}
 
 void WorldModelNode::onColor(CameraFeed& camera, sensor_msgs::msg::Image::ConstSharedPtr color)
@@ -56,11 +63,19 @@ void WorldModelNode::onColor(CameraFeed& camera, sensor_msgs::msg::Image::ConstS
             camera.pending_color.pop_front();
         }
     }
+    if (camera.on_the_move)
+    {
+        camera.every_color.push(color);
+    }
     camera.color_history.push(std::move(color));
 }
 
 void WorldModelNode::onDepth(CameraFeed& camera, sensor_msgs::msg::Image::ConstSharedPtr depth)
 {
+    if (camera.on_the_move)
+    {
+        camera.every_depth.push(depth);
+    }
     if (!camera.depth_history.push(depth))
     {
         return;  // Coverage needs no more frames than masks do.
@@ -268,17 +283,18 @@ void WorldModelNode::updateCameraModel(
         }
         camera.model = model;
         camera.frame = frame;
-        // The planner predicts with the cameras whose depth credits coverage, once each is known.
+        // A robot's planner predicts with its cameras whose depth credits coverage, once each is
+        // known.
         std::vector<CameraModel> models;
         for (const CameraFeed& known : cameras_)
         {
-            if (known.coverage && known.model)
+            if (known.robot == camera.robot && known.coverage && known.model)
             {
                 models.push_back(*known.model);
             }
         }
-        onPlanner([this, models = std::move(models)]() mutable {
-            planner_.setCameras(std::move(models));
+        onPlanner([this, robot = camera.robot, models = std::move(models)]() mutable {
+            planners_[robot].planner.setCameras(std::move(models));
         });
         RCLCPP_INFO(
             get_logger(),
@@ -349,6 +365,10 @@ void WorldModelNode::integratePending()
             const auto masks = camera.pending_masks.front();
             camera.pending_masks.pop_front();
             const auto started = std::chrono::steady_clock::now();
+            if (takeTracked(camera, *masks))
+            {
+                continue;
+            }
             integrateMasks(camera, *masks);
             mask_timing_.record(std::chrono::steady_clock::now() - started);
             trace::batchFused(

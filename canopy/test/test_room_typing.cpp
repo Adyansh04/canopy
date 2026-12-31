@@ -5,7 +5,9 @@
 
 #include <gmock/gmock.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "canopy/rooms/room_typing.hpp"
@@ -34,10 +36,26 @@ TEST(RoomTyping, NamesDistinctiveRoomsFromTheirObjects)
     EXPECT_GT(storage.probability, 0.5);
 }
 
+TEST(RoomTyping, ABedroomStaysOneInADetectorsWords)
+{
+    const RoomTypeTable types = table();
+    // SAM 3.1 calls the wardrobe a cabinet and the mug a bowl, both of which kitchens have too.
+    const std::vector<std::string> seen   = { "bed",   "nightstand", "cabinet", "bowl",
+                                              "chair", "desk",       "clock" };
+    const RoomTyping               typing = classifyRoom(types, seen, 4.0, 4.0);
+    EXPECT_EQ(typing.type, "bedroom");
+    EXPECT_GT(typing.probability, 0.7);
+    // A desk and a cabinet without a bed are an office's.
+    const RoomTyping office = classifyRoom(types, { "desk", "chair", "cabinet" }, 4.0, 4.0);
+    EXPECT_EQ(office.type, "office");
+    EXPECT_GT(office.probability, 0.6);
+}
+
 TEST(RoomTyping, ReadsOtherWordsAsTheTablesOwn)
 {
     const RoomTypeTable types = table();
     EXPECT_EQ(types.canonical("Dustbin"), "trash can");
+    EXPECT_EQ(types.canonical("rubbish bin"), "trash can");
     EXPECT_EQ(types.canonical("fridge"), "refrigerator");
     EXPECT_EQ(types.canonical("lamp"), "lamp");
     EXPECT_EQ(classifyRoom(types, { "fridge", "counter", "dustbin" }, 5.0, 4.0).type, "kitchen");
@@ -45,6 +63,17 @@ TEST(RoomTyping, ReadsOtherWordsAsTheTablesOwn)
     // 4.4 times longer than wide the long-strip rule does not decide it; the object count does.
     EXPECT_EQ(classifyRoom(types, { "bookshelf", "shelf", "bookcase" }, 8.0, 1.8).type, "hallway");
     EXPECT_NE(classifyRoom(types, { "bookshelf", "chair", "desk" }, 8.0, 1.8).type, "hallway");
+}
+
+TEST(RoomTyping, BringsEveryOtherWordForTheSameThings)
+{
+    const std::vector<std::string> words = table().withSynonyms({ "counter", "shelf", "desk" });
+    // What SAM 3.1 is asked for, and what ground truth and people say.
+    for (const char* word : { "kitchen counter", "countertop", "shelving unit", "bookcase", "desk" })
+    {
+        EXPECT_NE(std::ranges::find(words, word), words.end()) << word;
+    }
+    EXPECT_EQ(std::ranges::find(words, "crate"), words.end());
 }
 
 TEST(RoomTyping, ALongEmptyStripIsAHallway)
@@ -101,6 +130,21 @@ TEST(RoomTyping, CallsARoomByItsTypeUntilItIsNamed)
     EXPECT_EQ(canopy::roomWord("", "study"), "study");
     EXPECT_EQ(canopy::roomWord("Anna's room", "bedroom"), "Anna's room");
     EXPECT_EQ(canopy::roomWord("room C", ""), "room C");
+}
+
+TEST(RoomTyping, TellsAWarehouseFromAStoreroom)
+{
+    const RoomTypeTable types = table();
+    EXPECT_EQ(
+        classifyRoom(types, { "pallet rack", "pallet", "cardboard box", "forklift" }, 18.0, 12.0)
+            .type,
+        "warehouse");
+    EXPECT_EQ(
+        classifyRoom(types, { "cardboard box", "crate", "shelf" }, 4.0, 3.0).type,
+        "storage room");
+    EXPECT_EQ(
+        classifyRoom(types, { "reception counter", "chair", "monitor" }, 5.0, 4.0).type,
+        "reception");
 }
 
 }  // namespace

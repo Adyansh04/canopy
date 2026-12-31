@@ -8,6 +8,7 @@
 
 #include <array>
 #include <opencv2/core.hpp>
+#include <span>
 #include <vector>
 
 #include "canopy/rooms/room_segmentation.hpp"
@@ -30,8 +31,9 @@ int persistenceLabels(
     const cv::Mat& cells, const cv::Mat& clearance, const RoomSegmentationParams& params,
     cv::Mat& labels);
 
-/// Merges regions under @p min_cells into the neighbour they share most border with.
-void mergeSmallRegions(cv::Mat& labels, int count, int min_cells);
+/// Merges regions under @p min_cells into the neighbour they share most border with; those whose
+/// label lies in @p kept stay whatever their size.
+void mergeSmallRegions(cv::Mat& labels, int count, int min_cells, cv::Range kept = {});
 
 /// Splits off the corridors: stretches of free space no disc of the corridor width fits in,
 /// when they are long and thin. Over all free space at once, since a hallway can have been
@@ -45,8 +47,19 @@ int splitCorridors(
 /// piece keeps the region's label. Returns the new label count.
 int separatePieces(cv::Mat& labels, int count, int min_cells);
 
-/// Renumbers labels 1..n in scan order, dropping empty ones. Returns n.
-int compactLabels(cv::Mat& labels, int count);
+/**
+ * Gives the floor in each of @p drawn a label of its own, @p count + 1 and on, whatever regions the
+ * walls made of it. A wall may stand up to @p slack_m from where it was drawn: the room ends at the
+ * wall, not at the line, and where no wall is it ends at the line. A room with no floor on the map
+ * gets no cell. Returns the new label count.
+ */
+int applyOutlines(
+    cv::Mat& labels, int count, const cv::Mat& cells, const GridGeometry& geometry,
+    std::span<const RoomOutline> drawn, double slack_m);
+
+/// Renumbers labels 1..n in scan order, dropping empty ones. Element l is the new number of label
+/// l, 0 for an empty one.
+std::vector<int> compactLabels(cv::Mat& labels, int count);
 
 /// The outline of region @p label: its largest contour, simplified to @p tolerance, m, and
 /// counter-clockwise in the map frame.

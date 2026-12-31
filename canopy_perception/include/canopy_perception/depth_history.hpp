@@ -23,8 +23,9 @@ public:
      * @param tolerance_s How closely a frame's stamp must match the mask's.
      * @param max_frames  Cap on frames held regardless of the window, 0 for none. Bounds memory
      *                    on a fast colour stream.
-     * @param min_spacing_s A frame this soon after the newest held is not kept, so max_frames
-     *                    spans the window on a fast camera too; 0 keeps every frame.
+     * @param min_spacing_s A frame this soon after the newest held, less a tenth for jitter, is not
+     *                    kept, so max_frames spans the window on a fast camera too; 0 keeps every
+     *                    frame.
      */
     DepthHistory(
         double history_s, double tolerance_s, std::size_t max_frames = 0,
@@ -34,8 +35,15 @@ public:
     /// oldest past the history window behind it or past `max_frames`. Returns whether it was kept.
     bool push(sensor_msgs::msg::Image::ConstSharedPtr frame);
 
-    /// The frame captured at @p stamp_s, or nullptr when none is within the tolerance.
-    [[nodiscard]] sensor_msgs::msg::Image::ConstSharedPtr at(double stamp_s) const;
+    /// The frame captured at @p stamp_s, or nullptr when none is within the history's tolerance.
+    [[nodiscard]] sensor_msgs::msg::Image::ConstSharedPtr at(double stamp_s) const
+    {
+        return at(stamp_s, tolerance_s_);
+    }
+
+    /// The frame captured at @p stamp_s, or nullptr when none is within @p tolerance_s.
+    [[nodiscard]] sensor_msgs::msg::Image::ConstSharedPtr
+    at(double stamp_s, double tolerance_s) const;
 
     /// The newest frame no later than @p stamp_s, or the oldest held when all are later.
     [[nodiscard]] sensor_msgs::msg::Image::ConstSharedPtr atOrBefore(double stamp_s) const;

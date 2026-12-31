@@ -62,7 +62,7 @@ int borderingMost(const cv::Mat& labels, const cv::Mat& mask, cv::Point origin, 
 
 }  // namespace
 
-void mergeSmallRegions(cv::Mat& labels, int count, int min_cells)
+void mergeSmallRegions(cv::Mat& labels, int count, int min_cells, cv::Range kept)
 {
     const int rows = labels.rows;
     const int cols = labels.cols;
@@ -103,6 +103,7 @@ void mergeSmallRegions(cv::Mat& labels, int count, int min_cells)
         {
             const auto label_area = area[static_cast<std::size_t>(label)];
             if (label_area > 0 && label_area < min_cells &&
+                (label < kept.start || label >= kept.end) &&
                 (smallest == 0 || label_area < area[static_cast<std::size_t>(smallest)]))
             {
                 smallest = label;
@@ -276,7 +277,7 @@ int separatePieces(cv::Mat& labels, int count, int min_cells)
     return next;
 }
 
-int compactLabels(cv::Mat& labels, int count)
+std::vector<int> compactLabels(cv::Mat& labels, int count)
 {
     std::vector<int> relabel(static_cast<std::size_t>(count) + 1, 0);
     int              next = 0;
@@ -298,7 +299,7 @@ int compactLabels(cv::Mat& labels, int count)
             row[x] = mapped;
         }
     }
-    return next;
+    return relabel;
 }
 
 }  // namespace canopy::detail

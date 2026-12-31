@@ -126,7 +126,7 @@ void WorldModelNode::publishMarkers(const std::vector<CoverageTally>& tallies)
         text.pose.position.z = 1.2;
         text.scale.z         = 0.4;
         paint(text, { 1.0F, 1.0F, 1.0F }, 1.0F);
-        text.text = room.id + ": " + (room.type.empty() ? room.name : room.type) + "\n" +
+        text.text = room.id + ": " + roomWord(room.name, room.type) + "\n" +
                     std::to_string((100 * seen) / total) + "% seen";
         markers.markers.push_back(text);
 
@@ -160,7 +160,9 @@ void WorldModelNode::publishMarkers(const std::vector<CoverageTally>& tallies)
         cube.scale.x = box.size.x();
         cube.scale.y = box.size.y();
         cube.scale.z = std::max(0.02, object.height());
-        paint(cube, rgb, object.state == ObjectState::kStale ? 0.25F : 0.6F);
+        // Faint where no camera shows it: looked at and not found, or taken to be there unseen.
+        const bool unseen = object.state == ObjectState::kStale || object.guess() != nullptr;
+        paint(cube, rgb, unseen ? 0.25F : 0.6F);
         markers.markers.push_back(cube);
 
         auto label = base("object_names", visualization_msgs::msg::Marker::TEXT_VIEW_FACING);
@@ -176,28 +178,44 @@ void WorldModelNode::publishMarkers(const std::vector<CoverageTally>& tallies)
         {
             label.text += ", held";
         }
+        if (object.guess() != nullptr)
+        {
+            label.text += "?";
+        }
         markers.markers.push_back(label);
     };
     std::ranges::for_each(objects_.objects(), draw);
     std::ranges::for_each(objects_.held(), draw, &HeldObject::object);
 
-    // Where the robot is headed and what it will face there.
-    if (heading_to_)
+    // Where each robot is headed, as wide as it is, and what it will face there.
+    for (const RobotFeed& robot : robots_)
     {
-        auto spot    = base("viewpoint", visualization_msgs::msg::Marker::CYLINDER);
-        spot.pose    = poseOf(heading_to_->x, heading_to_->y, 0.02, 0.0);
-        spot.scale.x = spot.scale.y = 0.3;
+        if (!robot.heading_to)
+        {
+            continue;
+        }
+        const Viewpoint& to   = *robot.heading_to;
+        auto             spot = base("viewpoint", visualization_msgs::msg::Marker::CYLINDER);
+        spot.pose             = poseOf(to.x, to.y, 0.02, 0.0);
+        spot.scale.x = spot.scale.y = 2.0 * robot.planner.robot_radius;
         spot.scale.z                = 0.04;
-        paint(spot, { 1.0F, 0.85F, 0.1F }, 0.9F);
+        paint(spot, { 1.0F, 0.85F, 0.1F }, 0.6F);
         markers.markers.push_back(spot);
-        for (const double heading : heading_to_->headings)
+        if (!robot.id.empty())
+        {
+            auto label = base("viewpoint", visualization_msgs::msg::Marker::TEXT_VIEW_FACING);
+            label.pose.position = point(to.x, to.y, 0.3);
+            label.scale.z       = 0.2;
+            paint(label, { 1.0F, 0.85F, 0.1F }, 1.0F);
+            label.text = robot.id;
+            markers.markers.push_back(label);
+        }
+        for (const double heading : to.headings)
         {
             auto arrow = base("viewpoint", visualization_msgs::msg::Marker::ARROW);
-            arrow.points.push_back(point(heading_to_->x, heading_to_->y, 0.1));
-            arrow.points.push_back(point(
-                heading_to_->x + (0.7 * std::cos(heading)),
-                heading_to_->y + (0.7 * std::sin(heading)),
-                0.1));
+            arrow.points.push_back(point(to.x, to.y, 0.1));
+            arrow.points.push_back(
+                point(to.x + (0.7 * std::cos(heading)), to.y + (0.7 * std::sin(heading)), 0.1));
             arrow.scale.x = 0.05;
             arrow.scale.y = 0.12;
             arrow.scale.z = 0.15;
@@ -215,6 +233,26 @@ void WorldModelNode::appendRunMarkers(
     const auto base = [&](const std::string& ns, int type) {
         return newMarker(map_frame_, stamp, ns, id++, type);
     };
+
+    // Those passing, fading as the last sighting grows old.
+    for (const Passer& passer : passers_->seen())
+    {
+        const double age = stamp.seconds() - passer.tracker.seenAt();
+        const auto left = static_cast<float>(std::clamp(1.0 - (age / passing_forget_s_), 0.2, 1.0));
+        const Eigen::Vector2d& at   = *passer.tracker.at();
+        auto                   body = base("passing", visualization_msgs::msg::Marker::CYLINDER);
+        body.pose.position          = point(at.x(), at.y(), 0.85);
+        body.scale.x = body.scale.y = 0.45;
+        body.scale.z                = 1.7;
+        paint(body, { 1.0F, 0.45F, 0.1F }, 0.5F * left);
+        markers.markers.push_back(body);
+        auto name          = base("passing", visualization_msgs::msg::Marker::TEXT_VIEW_FACING);
+        name.pose.position = point(at.x(), at.y(), 1.9);
+        name.scale.z       = 0.2;
+        paint(name, { 1.0F, 1.0F, 1.0F }, left);
+        name.text = passer.label;
+        markers.markers.push_back(name);
+    }
 
     // Every viewpoint so far, to follow the order the robot takes: reached green, refused red,
     // second looks violet, the one it is walking to yellow; the last few numbered.
@@ -314,28 +352,32 @@ void WorldModelNode::appendRunMarkers(
     }
 }
 
-void WorldModelNode::extendTrail()
+void WorldModelNode::extendTrails()
 {
-    const auto robot = robotPose();
-    if (!robot)
+    for (std::size_t index = 0; index < robots_.size(); ++index)
     {
-        return;
-    }
-    if (!trail_.poses.empty())
-    {
-        const auto& last = trail_.poses.back().pose.position;
-        if (std::hypot(robot->x - last.x, robot->y - last.y) < kTrailSpacing)
+        RobotFeed& robot = robots_[index];
+        const auto at    = robotPose(index);
+        if (!at)
         {
-            return;
+            continue;
         }
+        if (!robot.trail.poses.empty())
+        {
+            const auto& last = robot.trail.poses.back().pose.position;
+            if (std::hypot(at->x - last.x, at->y - last.y) < kTrailSpacing)
+            {
+                continue;
+            }
+        }
+        geometry_msgs::msg::PoseStamped pose;
+        pose.header.frame_id = map_frame_;
+        pose.header.stamp    = now();
+        pose.pose            = poseOf(at->x, at->y, 0.02, at->yaw);
+        robot.trail.poses.push_back(pose);
+        robot.trail.header = pose.header;
+        robot.trail_pub->publish(robot.trail);
     }
-    geometry_msgs::msg::PoseStamped pose;
-    pose.header.frame_id = map_frame_;
-    pose.header.stamp    = now();
-    pose.pose            = poseOf(robot->x, robot->y, 0.02, robot->yaw);
-    trail_.poses.push_back(pose);
-    trail_.header = pose.header;
-    trail_pub_->publish(trail_);
 }
 
 }  // namespace canopy

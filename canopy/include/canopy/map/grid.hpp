@@ -91,6 +91,8 @@ struct Footprint
     Eigen::Vector2d centre = Eigen::Vector2d::Zero();
     Eigen::Vector2d size   = Eigen::Vector2d::Zero();  ///< Along the box axes, m.
     double          yaw    = 0.0;
+
+    friend bool operator==(const Footprint&, const Footprint&) = default;
 };
 
 /// A box's corners in order around it, map frame, with each side pushed out by @p grow, m.
@@ -171,6 +173,16 @@ remapLayer(const std::vector<T>& layer, const GridGeometry& from, const GridGeom
  * @param furniture CV_8U on the same grid, non-zero where a floor object stands; may be empty.
  */
 [[nodiscard]] cv::Mat settleEnclosedUnknown(const cv::Mat& cells, const cv::Mat& furniture = {});
+
+/**
+ * @brief A map as a scan shows it: walls and furniture by their surfaces, unknown behind them.
+ * @details An occupied cell that touches no free one, corners included, becomes unknown. Furniture
+ * filled in would let a localiser slide into it, every cell of it as good a match for the scan as
+ * its edge.
+ *
+ * @param cells Cell classes, CV_8UC1.
+ */
+[[nodiscard]] cv::Mat surfacesOnly(const cv::Mat& cells);
 
 /// How far completeMap() carries solid across unknown, in cells.
 struct PlanGaps

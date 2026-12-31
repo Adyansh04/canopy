@@ -50,6 +50,9 @@ def generate_test_description():
                         "phrases": ["red block", "block"],
                         "max_image_age_s": 5.0,
                         "box_threshold": 0.4,
+                        # Nothing listens there: the masks come without embeddings.
+                        "embed": True,
+                        "server_address": "tcp://127.0.0.1:1",
                     }
                 ],
             )
@@ -146,6 +149,13 @@ class TestDetectorService(unittest.TestCase):
         request = self.requests[-1]
         self.assertEqual(list(request.prompts), ["red block", "block"])
         self.assertAlmostEqual(request.min_score, 0.4, places=5)
+
+    def test_04_no_mask_waits_for_a_model_server_that_is_down(self):
+        self._await_mask()
+        masks = self._await_mask(timeout_s=5.0)
+
+        self.assertIsNotNone(masks, "held up by a server that only embeds")
+        self.assertEqual({len(i.embedding) for i in masks.instances}, {0})
 
     def test_02_a_box_repeated_under_another_phrase_is_kept_once(self):
         masks = self._await_mask()

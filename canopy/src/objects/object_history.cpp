@@ -38,7 +38,7 @@ int idNamed(std::string_view text)
     return std::stoi(std::string(text.substr(1)));
 }
 
-constexpr std::array<std::pair<ObjectEvent::Kind, std::string_view>, 8> kKindNames{ {
+constexpr std::array<std::pair<ObjectEvent::Kind, std::string_view>, 10> kKindNames{ {
     { ObjectEvent::Kind::kAppeared, "appeared" },
     { ObjectEvent::Kind::kMoved, "moved" },
     { ObjectEvent::Kind::kMissing, "missing" },
@@ -47,6 +47,8 @@ constexpr std::array<std::pair<ObjectEvent::Kind, std::string_view>, 8> kKindNam
     { ObjectEvent::Kind::kMerged, "merged" },
     { ObjectEvent::Kind::kPicked, "picked" },
     { ObjectEvent::Kind::kPlaced, "placed" },
+    { ObjectEvent::Kind::kRodeAlong, "rode_along" },
+    { ObjectEvent::Kind::kTold, "told" },
 } };
 
 }  // namespace
@@ -123,6 +125,7 @@ void ObjectMap::note(const MappedObject& object, double stamp)
     {
         event.other = missingKin(object);
         noted_.emplace(object.id, Noted{ object.state, object.box() });
+        forgetTold(event.label);
         record(std::move(event));
         return;
     }
@@ -165,7 +168,7 @@ int ObjectMap::missingKin(const MappedObject& object) const
     double              nearest = std::numeric_limits<double>::infinity();
     for (const MappedObject& other : objects_)
     {
-        // From the look that found it gone, as movedFrom() counts it.
+        // From the look that found it gone, as moveWorth() counts it.
         const double apart = std::abs(object.first_seen - other.existence.lastAbsent());
         if (other.id == object.id || !takenForGone(other) || !confirmed(other) ||
             other.label() != object.label() || object.first_seen < other.last_seen ||
@@ -173,7 +176,7 @@ int ObjectMap::missingKin(const MappedObject& object) const
         {
             continue;
         }
-        // As movedFrom() chooses, so the history names the object a move is linked to.
+        // The nearest is the likeliest.
         const double distance = (other.box_centre - object.box_centre).norm();
         if (distance < nearest)
         {

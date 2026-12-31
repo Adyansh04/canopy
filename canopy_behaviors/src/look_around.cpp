@@ -44,21 +44,25 @@ LookAround::LookAround(
   : BT::StatefulActionNode(name, config)
   , ros_(ros ? std::move(*ros) : rosHandleFrom(*config.blackboard))
   , group_(ros_.base->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false))
+  , stop_(ros_, group_)
 {
     executor_.add_callback_group(group_, ros_.base);
 }
 
 BT::PortsList LookAround::providedPorts()
 {
-    return {
+    BT::PortsList ports = dwellPorts();
+    ports.insert({
         BT::InputPort<BT::SharedQueue<double>>(
             "headings",
             "Map-frame yaws to face in turn, rad; the robot faces the first."),
-        BT::InputPort<double>("dwell_s", 2.0, "How long to stand at each heading, s."),
         BT::InputPort<double>("turn_allowance_s", 15.0, "How long Nav2 may take for one turn, s."),
         BT::InputPort<std::string>("action_name", "spin", "Nav2's spin action."),
-    };
+    });
+    return ports;
 }
+
+void LookAround::dwell() { stop_.begin(looked_, dwell_s_, base_frame_); }
 
 BT::NodeStatus LookAround::onStart()
 {
@@ -72,7 +76,9 @@ BT::NodeStatus LookAround::onStart()
     }
     // Read, not consumed: a loop elsewhere may walk the same queue.
     headings_.assign((*queue)->begin(), (*queue)->end());
-    dwell_                   = seconds(getInput<double>("dwell_s").value_or(2.0));
+    dwell_s_                 = getInput<double>("dwell_s").value_or(2.0);
+    looked_                  = getInput<std::string>("looked").value_or("");
+    base_frame_              = getInput<std::string>("base_frame").value_or("");
     allowance_               = seconds(getInput<double>("turn_allowance_s").value_or(15.0));
     const std::string action = getInput<std::string>("action_name").value_or("spin");
     if (client_ == nullptr || action_ != action)
@@ -86,11 +92,11 @@ BT::NodeStatus LookAround::onStart()
             group_);
         action_ = action;
     }
-    goal_        = {};
-    result_      = {};
-    handle_      = nullptr;
-    next_        = 1;
-    dwell_until_ = Clock::now() + dwell_;
+    goal_   = {};
+    result_ = {};
+    handle_ = nullptr;
+    next_   = 1;
+    dwell();
     return BT::NodeStatus::RUNNING;
 }
 
@@ -108,7 +114,7 @@ BT::NodeStatus LookAround::onRunning()
         if (handle_ == nullptr)
         {
             RCLCPP_WARN(ros_.logging->get_logger(), "[%s] the turn was refused", name().c_str());
-            dwell_until_ = Clock::now() + dwell_;
+            dwell();
             return BT::NodeStatus::RUNNING;
         }
         result_ = client_->async_get_result(handle_);
@@ -126,11 +132,11 @@ BT::NodeStatus LookAround::onRunning()
                 "[%s] a turn did not finish; looking from where it stopped",
                 name().c_str());
         }
-        result_      = {};
-        handle_      = nullptr;
-        dwell_until_ = Clock::now() + dwell_;
+        result_ = {};
+        handle_ = nullptr;
+        dwell();
     }
-    if (Clock::now() < dwell_until_)
+    if (!stop_.over())
     {
         return BT::NodeStatus::RUNNING;
     }

@@ -7,6 +7,7 @@
 
 #include <numbers>
 #include <tuple>
+#include <vector>
 
 #include "canopy/objects/object_map.hpp"
 #include "object_scene.hpp"
@@ -184,6 +185,43 @@ TEST(ObjectMap, JoinsTwoGlimpsesOfATableBeforeDroppingEither)
     EXPECT_GT(byLabel(map, "table")->box_size.maxCoeff(), 2.5);
 }
 
+TEST(ObjectMap, KeepsAMovedNightstandApartFromThePlaceItLeft)
+{
+    // 0.8 m from where it stood to where it turned up: as near as the two ends of a table.
+    ObjectMap    map;
+    MappedObject was = solid(map, 1, "nightstand", 10.0F, { 0.0, 0.0, 0.0 }, { 0.6, 0.6, 0.72 });
+    MappedObject is  = solid(map, 2, "nightstand", 10.0F, { 0.0, 1.4, 0.0 }, { 0.6, 2.0, 0.72 });
+    was.first_seen   = 1.0;
+    was.last_seen    = 50.0;
+    is.first_seen    = 100.0;
+    is.last_seen     = 120.0;
+    map.restore({ was, is }, 3);
+    EXPECT_EQ(map.mergeDuplicates(), 1);  // Nobody looked where it stood: it may be one long one.
+
+    was.look = { .stamp = 90.0, .shown = 0.7F, .hidden = 0.3F, .behind = 0 };
+    for (const auto& both : { std::vector{ was, is }, std::vector{ is, was } })
+    {
+        ObjectMap looked;
+        looked.restore(both, 3);
+        EXPECT_EQ(looked.mergeDuplicates(), 0);
+    }
+}
+
+TEST(ObjectMap, WhatWasSeenFromStandstillStaysConfirmedWithPiecesSeenOnTheWay)
+{
+    // One end of a table seen twice from standstill, all of it more often while the robot walked.
+    ObjectMap    map;
+    MappedObject end   = solid(map, 1, "table", 10.0F, { 0.0, 0.0, 0.0 }, { 0.8, 0.8, 0.72 });
+    MappedObject whole = solid(map, 2, "table", 10.0F, { 0.0, 0.0, 0.0 }, { 1.6, 0.8, 0.72 });
+    end.observations   = 2;
+    whole.observations = 5;
+    whole.still_seen   = false;
+    map.restore({ end, whole }, 3);
+    ASSERT_EQ(map.mergeDuplicates(), 1);
+    ASSERT_EQ(countActive(map), 1);
+    EXPECT_TRUE(map.confirmed(*byLabel(map, "table")));
+}
+
 TEST(ObjectMap, KeepsTwoObjectsAnOperatorToldApart)
 {
     ObjectMap    map;
@@ -195,6 +233,31 @@ TEST(ObjectMap, KeepsTwoObjectsAnOperatorToldApart)
     map.mergeDuplicates();
     EXPECT_EQ(map.objects().size(), 2U);
     EXPECT_EQ(map.nextId(), 9);  // The saved counter, not the highest id plus one.
+}
+
+TEST(ObjectMap, KeepsATableApartFromTheOneAPersonSaysItIsNot)
+{
+    // Linked as moved, 0.7 m clear of where it stood: as near as the two ends of one table.
+    const Camera camera{ .pitch = 0.3 };
+    const auto   pose = camera.pose(1.6, -1.5, std::numbers::pi / 2.0);
+    const Box    here{ "table", { 0.2, 1.0, 0.0 }, { 1.0, 1.6, 0.75 } };
+    const Box    there = shifted(here, { 1.5, 0.0, 0.0 });
+    ObjectMap    map;
+    for (const auto& [box, stamp] : std::vector<std::pair<Box, double>>{ { here, 1.0 },
+                                                                         { here, 2.0 },
+                                                                         { there, 3.0 },
+                                                                         { there, 4.0 },
+                                                                         { there, 5.0 } })
+    {
+        fuse(map, render(camera, pose, { box }, { box }, stamp));
+    }
+    ASSERT_EQ(countActive(map), 1);
+    const int id    = byLabel(map, "table")->id;
+    const int other = map.partMove(id, "Ana", 6.0);
+    ASSERT_NE(other, 0);
+    EXPECT_EQ(map.mergeDuplicates(), 0);
+    EXPECT_NE(std::as_const(map).find(id), nullptr);
+    EXPECT_NE(std::as_const(map).find(other), nullptr);
 }
 
 TEST(ObjectMap, KeepsWhatAnOperatorSaidThroughAMerge)
@@ -227,7 +290,9 @@ TEST(ObjectMap, CleansUpTheFloorButNotARugOrWhatAnOperatorChecked)
     kept.checked        = true;
     const MappedObject low_table =
         solid(map, 5, "coffee table", 9.0F, { 8.0, 0.0, 0.0 }, { 9.0, 1.0, 0.4 });
-    map.restore({ slab, rug, boards, kept, low_table });
+    const MappedObject basket =
+        solid(map, 6, "basket", 9.0F, { 10.0, 0.0, 0.0 }, { 10.4, 0.3, 0.12 });
+    map.restore({ slab, rug, boards, kept, low_table, basket });
 
     const std::vector<std::string> removed = map.cleanUp({});
     EXPECT_THAT(removed, testing::ElementsAre("1 table (the floor)", "3 rug (the floor)"));

@@ -44,8 +44,9 @@ void WorldModelNode::onDescription(const canopy_msgs::msg::Description::ConstSha
     {
         return;
     }
-    object->name    = description->name;
-    object->caption = description->caption;
+    object->name        = description->name;
+    object->caption     = description->caption;
+    object->other_names = description->other_names;
     describe_scheduler_.described(object->id);
     markChanged();
     if (!description->label_ok)
@@ -97,12 +98,16 @@ bool WorldModelNode::applyRestore()
     {
         // Kept, not saved over: the next autosave writes this run's world in its place.
         std::string       aside;
-        const std::string failure = setAsideWorld(world_dir_, aside);
+        const std::string failure = setAsideWorld(world_dir_, aside, !views_open_);
         RCLCPP_WARN(
             get_logger(),
             "the saved world was built %s; starting empty, %s",
             other_voxel ? "with another voxel size" : "on a different map",
             failure.empty() ? ("the old one moved to " + aside).c_str() : failure.c_str());
+        if (!views_open_)
+        {
+            openViews(0.0);
+        }
         return false;
     }
     // Everything kept per object id belongs to the world being replaced; the crops come back from
@@ -112,15 +117,27 @@ bool WorldModelNode::applyRestore()
     describe_scheduler_.clear();
     looked_again_.clear();
     // Simulated time starts again with each run: the saved stamps go on in this run's clock.
-    shiftTimes(
+    const double shift = sessionShift(
         snapshot,
-        sessionShift(
-            snapshot,
-            now().seconds(),
-            std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch())
-                .count()));
+        now().seconds(),
+        std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count());
+    shiftTimes(snapshot, shift);
+    openViews(shift);
+    resumed_s_   = now().seconds();
+    routes_kept_ = true;
+    if (!std::filesystem::exists(std::filesystem::path(world_dir_) / kRouteGraphFile))
+    {
+        markChanged();  // One saved without lanes gets them with the next save.
+    }
+    // A world saved before they were named as passing holds them as things.
+    std::erase_if(snapshot.objects, [this](const MappedObject& object) {
+        return passes(object.label());
+    });
+    std::erase_if(snapshot.events, [this](const ObjectEvent& event) { return passes(event.label); });
     objects_.restore(std::move(snapshot.objects), snapshot.next_object);
     objects_.restoreEvents(std::move(snapshot.events));
+    objects_.restoreTold(std::move(snapshot.told));
+    objects_.restoreToldApart(std::move(snapshot.told_apart));
     coverage_.restoreLayers(snapshot.quality, snapshot.surface_quality, snapshot.flags);
     // A world saved without the times counts what it saw as seen now.
     coverage_.restoreSeen(
@@ -131,6 +148,7 @@ bool WorldModelNode::applyRestore()
     walls_.restore(std::move(snapshot.structure_hits), std::move(snapshot.band_clear));
     // Fresh ids for regions no record lands in start past the saved ones, so none repeats.
     rooms_.reserveIds(snapshot.next_room);
+    rooms_.restoreShapes(std::move(snapshot.room_cuts), snapshot.rooms);
     resegment();
     // Names and types follow the room that now contains their point.
     rooms_.applyRecords(snapshot.rooms);
@@ -145,7 +163,14 @@ bool WorldModelNode::applyRestore()
             describe_scheduler_.described(object.id);
         }
     }
-    crops_ = loadCrops(world_dir_, ids);
+    for (auto& [id, jpeg] : loadCrops(world_dir_, ids))
+    {
+        crops_.keep(
+            id,
+            { .jpeg    = std::move(jpeg),
+              .score   = std::as_const(objects_).find(id)->best_view_score,
+              .bearing = std::numeric_limits<double>::quiet_NaN() });
+    }
     words_.assign(snapshot.words.begin(), snapshot.words.end());
     words_.resize(std::min(words_.size(), kMaxWords));
     explored_ = true;
@@ -153,6 +178,41 @@ bool WorldModelNode::applyRestore()
         get_logger(),
         "resumed %zu objects and the camera coverage",
         objects_.objects().size());
+    return true;
+}
+
+bool WorldModelNode::partRooms()
+{
+    if (cells_.empty())
+    {
+        return false;
+    }
+    std::vector<Furnishing> things;
+    for (const MappedObject& object : objects_.objects())
+    {
+        if (object.state == ObjectState::kActive && objects_.confirmed(object))
+        {
+            things.push_back({ .label = object.label(), .box = footprintOf(object) });
+        }
+    }
+    if (!rooms_.partByUse(
+            structureCells(),
+            geometry_,
+            segmentation_params_,
+            things,
+            frame_yaw_,
+            room_types_,
+            room_uses_))
+    {
+        return false;
+    }
+    typeRooms();
+    markChanged();
+    RCLCPP_INFO(
+        get_logger(),
+        "%zu lines part rooms by their use: %zu rooms",
+        rooms_.cuts().size(),
+        rooms_.rooms().size());
     return true;
 }
 
@@ -212,10 +272,13 @@ void WorldModelNode::requestDescriptions()
         const MappedObject& object = *objects_.find(choice.object_id);
         request.subject_id         = objectId(object.id);
         request.task               = canopy_msgs::msg::DescribeRequest::TASK_OBJECT;
-        sensor_msgs::msg::CompressedImage image;
-        image.format = "jpeg";
-        image.data   = crops_.at(object.id);
-        request.images.push_back(std::move(image));
+        for (const ObjectCrop& crop : crops_.of(object.id))
+        {
+            sensor_msgs::msg::CompressedImage image;
+            image.format = "jpeg";
+            image.data   = *crop.jpeg;
+            request.images.push_back(std::move(image));
+        }
         for (const auto& [label, weight] : object.votes)
         {
             request.labels.push_back(label);

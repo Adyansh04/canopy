@@ -84,15 +84,7 @@ public:
                 world.rooms->labelAt(context.second_look->spot.x(), context.second_look->spot.y()) ==
                     here->region.label)
             {
-                Viewpoint view = context.planner->glance(
-                    context.second_look->spot.x(),
-                    context.second_look->spot.y(),
-                    0.0);
-                view.headings = context.second_look->headings_rad;
-                view.kind     = ViewpointKind::kVerify;
-                return { .plan             = Plan{ PlanStatus::kViewpoint, std::move(view), {} },
-                         .used_second_look = true,
-                         .pass             = "room " + here->id };
+                return takeSecondLook(context, "room " + here->id);
             }
             Plan inside = context.planner->nextCoverageInRoom(
                 *context.coverage,

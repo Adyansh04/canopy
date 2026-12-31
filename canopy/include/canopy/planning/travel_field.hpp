@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <opencv2/core.hpp>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "canopy/map/grid.hpp"
@@ -55,8 +56,13 @@ public:
      * @param from_x    Where the walks start, map frame, m.
      * @param from_y    Where the walks start, map frame, m.
      * @param distances Set to one distance per cell index, m; infinity where unreachable.
+     * @param until     The cells whose distances are asked for: the walk ends once it has them all,
+     *                  and any other cell's distance may then be missing or too long. All cells
+     *                  when empty.
      */
-    void walksFrom(double from_x, double from_y, std::vector<float>& distances) const;
+    void walksFrom(
+        double from_x, double from_y, std::vector<float>& distances,
+        std::span<const int> until = {}) const;
 
     /// Distance to the nearest occupied cell, m, CV_32F; empty before compute().
     [[nodiscard]] const cv::Mat& clearance() const { return clearance_; }
@@ -80,6 +86,19 @@ public:
     [[nodiscard]] bool standable(double x, double y, double min_clearance_m) const;
 
     /**
+     * @brief Where to stand all over the map: one spot for each block of a lattice.
+     * @details A block's spot is its middle or, where that is too close to something, its most open
+     * cell, so that an aisle the lattice's middles miss has spots as well.
+     *
+     * @param step_cells      Side of a block, at least 1.
+     * @param min_clearance_m Clearance from occupied cells each spot has, no less than what
+     *                        compute() took for walking, m.
+     * @return The free cells, in rows; reachable from the start or not.
+     */
+    [[nodiscard]] std::vector<CellIndex>
+    standsOnLattice(int step_cells, double min_clearance_m) const;
+
+    /**
      * @brief The reachable cell nearest @p centre with @p min_clearance_m: within @p search_cells
      * of it along each axis, and at least @p stand_back_cells from it.
      * @return Its cell index, or -1 when there is none.
@@ -95,6 +114,17 @@ public:
      * @return The cell and its clearance; none when no cell of the room is reachable.
      */
     [[nodiscard]] std::optional<OpenSpot> mostOpenSpot(const cv::Mat& labels, int label) const;
+
+    /**
+     * @brief Where to look into a room from that nobody can stand in: the reachable cell with
+     *        @p min_clearance_m nearest to it over the floor of the rooms, so on its open side.
+     * @param labels   Room labels, CV_32S, on the field's grid.
+     * @param label    The room's label.
+     * @param within_m Farthest from the room, m.
+     * @return The cell; none when no such cell is that near.
+     */
+    [[nodiscard]] std::optional<CellIndex>
+    spotBefore(const cv::Mat& labels, int label, double min_clearance_m, double within_m) const;
 
 private:
     GridGeometry       geometry_;

@@ -24,6 +24,7 @@
   <depend>nav2_ros_common</depend>
   <depend>rclcpp</depend>
   <depend>rclcpp_action</depend>
+  <depend>std_msgs</depend>
   <depend>std_srvs</depend>
 
   <!-- ament_lint_common intentionally not used to avoid clang-format conflicts. -->

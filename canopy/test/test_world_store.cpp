@@ -61,6 +61,7 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     // What a map editor adds: a reviewed room with its outline, an operator's label and box.
     snapshot.rooms.back().checked = true;
     snapshot.rooms.back().outline = { { 0.0, 0.0 }, { 1.0, 0.0 }, { 1.0, 1.5 } };
+    snapshot.rooms.back().drawn   = { { -0.1, 0.0 }, { 1.1, 0.0 }, { 1.0, 1.6 } };
     MappedObject object;
     object.id              = 12;
     object.votes           = { { "dustbin", 2.5F }, { "bucket", 0.4F } };
@@ -76,6 +77,7 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     object.checked         = true;
     object.box_pinned      = true;
     object.removed_by      = "clean-up: the floor";
+    object.may_be          = { 3, 7 };
     object.box_centre      = { 1.0, 2.0 };
     object.box_size        = { 0.3, 0.4 };
     object.box_yaw         = 0.5;
@@ -126,7 +128,7 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     const cv::Mat other = (cv::Mat_<std::uint8_t>(1, 3) << kOccupied, kOccupied, kFree);
     EXPECT_TRUE(worldFits(*loaded, same, snapshot.geometry));
     EXPECT_FALSE(worldFits(*loaded, other, snapshot.geometry));
-    // Its floor plan, as map_server serves map.pgm back, fits as well.
+    // Its floor plan, which worlds from before floor_plan.pgm have in map.pgm, fits as well.
     const cv::Mat served = (cv::Mat_<std::uint8_t>(1, 3) << kFree, kOccupied, kOccupied);
     EXPECT_TRUE(worldFits(*loaded, served, snapshot.geometry));
     EXPECT_EQ(loaded->next_room, 4);
@@ -138,6 +140,7 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     EXPECT_TRUE(loaded->rooms[0].checked);
     ASSERT_EQ(loaded->rooms[0].outline.size(), 3U);
     EXPECT_DOUBLE_EQ(loaded->rooms[0].outline[2].y(), 1.5);
+    EXPECT_EQ(loaded->rooms[0].drawn, snapshot.rooms.back().drawn);
     ASSERT_EQ(loaded->objects.size(), 1U);  // Not the torn one.
     const MappedObject& back = loaded->objects[0];
     EXPECT_EQ(back.id, 12);
@@ -146,6 +149,7 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     EXPECT_TRUE(back.checked);
     EXPECT_TRUE(back.box_pinned);
     EXPECT_EQ(back.removed_by, object.removed_by);
+    EXPECT_EQ(back.may_be, object.may_be);
     EXPECT_DOUBLE_EQ(back.box_centre.y(), 2.0);
     EXPECT_DOUBLE_EQ(back.box_size.y(), 0.4);
     EXPECT_DOUBLE_EQ(back.box_yaw, 0.5);
@@ -195,8 +199,22 @@ TEST(WorldStore, LoadsAHeldObjectAsStaleAndAPlacedOneAsExpected)
     MappedObject placed = held;
     placed.id           = 2;
     placed.held_by.clear();
-    placed.placed = true;
-    placed.words  = "red mug";
+    placed.words       = "red mug";
+    placed.other_names = { "cup", "beaker" };
+    placed.expected    = {
+        { .why        = ExpectedPlace::Why::kRodeAlong,
+             .support    = 9,
+             .box        = { { 1.0, 2.0 }, { 0.1, 0.2 }, 0.3 },
+             .z_min      = 0.7,
+             .z_max      = 0.8,
+             .support_at = Eigen::Vector2d(1.1, 2.2),
+             .room       = {},
+             .since      = 50.0,
+             .last_empty = 60.0,
+             .detail     = "robot" },
+        { .why = ExpectedPlace::Why::kTold, .times = 2, .room = "R2", .since = 55.0, .detail = {} },
+    };
+    world.told = { { .words = "keys", .places = { placed.expected[1] } } };
     // An operator drew its box, which was saved where the hand was.
     held.box_pinned = true;
     world.objects   = { held, placed };
@@ -215,7 +233,9 @@ TEST(WorldStore, LoadsAHeldObjectAsStaleAndAPlacedOneAsExpected)
     EXPECT_EQ(loaded->objects[0].state, ObjectState::kStale);
     EXPECT_TRUE(loaded->objects[0].existence.missedSinceDetected());
     EXPECT_FALSE(loaded->objects[0].box_pinned);
-    EXPECT_TRUE(loaded->objects[1].placed);
+    EXPECT_EQ(loaded->objects[1].expected, placed.expected);
+    EXPECT_EQ(loaded->objects[1].other_names, placed.other_names);
+    EXPECT_EQ(loaded->told, world.told);
     EXPECT_EQ(loaded->objects[1].words, "red mug");
     EXPECT_EQ(loaded->objects[1].state, ObjectState::kActive);
 }
@@ -380,9 +400,9 @@ TEST(WorldStore, SavesTheMapAsMapServerReadsIt)
         (cv::Mat_<std::uint8_t>(2, 3) << kFree, kOccupied, kUnknown, kUnknown, kFree, kOccupied);
     const std::string directory =
         (std::filesystem::temp_directory_path() / "canopy_map_save").string();
-    ASSERT_EQ(saveOccupancy(directory, cells, geometry), "");
+    ASSERT_EQ(saveOccupancy(directory, "floor_plan", cells, geometry), "");
 
-    std::ifstream pgm(directory + "/map.pgm", std::ios::binary);
+    std::ifstream pgm(directory + "/floor_plan.pgm", std::ios::binary);
     const std::string bytes((std::istreambuf_iterator<char>(pgm)), std::istreambuf_iterator<char>());
     // Closed before the directory goes: on NFS an open file cannot be removed.
     pgm.close();
@@ -397,14 +417,31 @@ TEST(WorldStore, SavesTheMapAsMapServerReadsIt)
     EXPECT_EQ(static_cast<unsigned char>(bytes[header.size() + 4]), 0);
     EXPECT_EQ(static_cast<unsigned char>(bytes[header.size() + 5]), 205);
 
-    std::ifstream     yaml_file(directory + "/map.yaml");
+    std::ifstream     yaml_file(directory + "/floor_plan.yaml");
     const std::string yaml(
         (std::istreambuf_iterator<char>(yaml_file)),
         std::istreambuf_iterator<char>());
     yaml_file.close();
+    EXPECT_THAT(yaml, ::testing::HasSubstr("image: floor_plan.pgm"));
     EXPECT_THAT(yaml, ::testing::HasSubstr("origin: [-1, 2, 0]"));
     EXPECT_THAT(yaml, ::testing::HasSubstr("free_thresh: 0.196"));
     std::filesystem::remove_all(directory);
+}
+
+TEST(WorldStore, FitsAMapThatIsFilledInBehindTheSameSurfaces)
+{
+    // A 20 x 20 floor with an 8 x 8 cupboard, drawn solid when the world was built.
+    const GridGeometry geometry{ 0.05, 0.0, 0.0, 20, 20 };
+    cv::Mat            solid(20, 20, CV_8UC1, cv::Scalar(kFree));
+    solid(cv::Rect(6, 6, 8, 8)).setTo(kOccupied);
+    SavedWorld world;
+    world.geometry = geometry;
+    world.cells.assign(solid.datastart, solid.dataend);
+    EXPECT_TRUE(worldFits(world, surfacesOnly(solid), geometry));
+    // Moved by three cells it is another map.
+    cv::Mat moved(20, 20, CV_8UC1, cv::Scalar(kFree));
+    moved(cv::Rect(9, 9, 8, 8)).setTo(kOccupied);
+    EXPECT_FALSE(worldFits(world, moved, geometry));
 }
 
 TEST(WorldStore, KeepsOneCropFilePerObjectThatHasACrop)
@@ -412,16 +449,21 @@ TEST(WorldStore, KeepsOneCropFilePerObjectThatHasACrop)
     const std::filesystem::path directory =
         std::filesystem::temp_directory_path() / "canopy_test_crops";
     std::filesystem::remove_all(directory);
-    EXPECT_EQ(saveCrops(directory.string(), { { 3, { 1, 2, 3 } }, { 12, { 4, 5 } } }), "");
+    const auto jpeg = [](std::vector<std::uint8_t> bytes) {
+        return std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes));
+    };
+    EXPECT_EQ(
+        saveCrops(directory.string(), { { 3, jpeg({ 1, 2, 3 }) }, { 12, jpeg({ 4, 5 }) } }),
+        "");
     // Files that name no object, or no crop, are not the store's to remove.
     std::ofstream(directory / "crops" / "notes.txt") << "kept";
-    EXPECT_EQ(saveCrops(directory.string(), { { 12, { 6 } } }), "");
+    EXPECT_EQ(saveCrops(directory.string(), { { 12, jpeg({ 6 }) } }), "");
     EXPECT_FALSE(std::filesystem::exists(directory / "crops" / "O3.jpg"));
     EXPECT_TRUE(std::filesystem::exists(directory / "crops" / "notes.txt"));
 
     const Crops loaded = loadCrops(directory.string(), { 3, 12 });
     ASSERT_EQ(loaded.size(), 1U);
-    EXPECT_EQ(loaded.at(12), std::vector<std::uint8_t>{ 6 });
+    EXPECT_EQ(*loaded.at(12), std::vector<std::uint8_t>{ 6 });
     EXPECT_TRUE(loadCrops((directory / "missing").string(), { 12 }).empty());
     std::filesystem::remove_all(directory);
 }

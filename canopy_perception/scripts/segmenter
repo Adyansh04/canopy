@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Segments the newest frame of a named camera by a text prompt, on request.
+"""Segments the newest frame of a named camera, or a given picture, by a text prompt, on request.
 
 For agents and tools ("the floor", "every red mug"), apart from the world model: its detectors and
 their masks are not touched, so a floor never becomes an object. The masks come from the model
@@ -83,6 +83,8 @@ class Segmenter(Node):
         if not prompt:
             response.message = "the prompt is empty"
             return response
+        if request.image.data:
+            return self._segment_image(request.image, prompt, response)
         if image is None:
             known = ", ".join(sorted(self._images)) or "none yet"
             response.message = (
@@ -95,6 +97,11 @@ class Segmenter(Node):
         if age > self._max_image_age_s:
             response.message = f"the newest '{request.camera}' frame is {age:.1f} s old"
             return response
+        return self._segment_image(image, prompt, response)
+
+    def _segment_image(
+        self, image: Image, prompt: str, response: Segment.Response
+    ) -> Segment.Response:
         if self._segment_service:
             return self._segment_with_service(image, prompt, response)
         try:

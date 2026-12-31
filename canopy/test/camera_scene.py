@@ -21,6 +21,7 @@ from launch_ros.actions import LifecycleNode, Node
 from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image, RegionOfInterest as Roi
+from std_msgs.msg import Header
 from tf2_ros import TransformBroadcaster
 
 from canopy_msgs.msg import DetectRequest, InstanceMask, InstanceMaskArray, ObjectEvent
@@ -114,10 +115,14 @@ def depth_image(depth: np.ndarray, stamp: Time) -> Image:
     return image
 
 
-def colour_image(stamp: Time) -> Image:
+def colour_image(stamp: Time, grey: np.ndarray | None = None) -> Image:
+    """A picture of one grey, or of ``grey``, HEIGHT x WIDTH."""
     image = Image(height=HEIGHT, width=WIDTH, encoding="rgb8", step=3 * WIDTH)
     image.header.stamp, image.header.frame_id = stamp, CAMERA_FRAME
-    image.data = bytes([90]) * (HEIGHT * image.step)
+    if grey is None:
+        image.data = bytes([90]) * (HEIGHT * image.step)
+    else:
+        image.data = np.repeat(grey.astype(np.uint8), 3).tobytes()
     return image
 
 
@@ -215,9 +220,12 @@ class Stage:
         # The detector reads the camera itself, twice a second, and answers no request.
         self.streams = False
         self._frame_count = 0
+        self.held: list[InstanceMaskArray] | None = None  # Answers kept back, while it is a list.
+        self.grey: np.ndarray | None = None  # What its colour pictures show, for one grey else.
         self.body: dict[str, tuple[float, float, float]] = {}  # Frames of the robot, in the map.
         self.requests: list[DetectRequest] = []
         self.events: list[ObjectEvent] = []
+        self.looked: list[Header] = []  # Since when the camera has kept a still view.
         # The scene of each frame lately streamed, by its stamp: what its masks are cut from.
         self._streamed: deque[tuple[Time, list[Box], np.ndarray]] = deque(maxlen=100)
         self._map = self.node.create_publisher(OccupancyGrid, "/map", _LATCHED)
@@ -231,6 +239,7 @@ class Stage:
             DetectRequest, "/canopy/head/still_request", self._detect, _DEEP
         )
         self.node.create_subscription(ObjectEvent, "/canopy/object_events", self.events.append, 200)
+        self.node.create_subscription(Header, "/canopy/looked", self.looked.append, 10)
         self.node.create_timer(0.1, self._stream)
         self._map.publish(room_map(self.node.get_clock().now().to_msg()))
 
@@ -253,7 +262,7 @@ class Stage:
         self._streamed.append((stamp, list(self.boxes), shown))
         self._info.publish(camera_info(stamp))
         self._depth.publish(depth_image(depth, stamp))
-        self._colour.publish(colour_image(stamp))
+        self._colour.publish(colour_image(stamp, self.grey))
         self._frame_count += 1
         if self.streams and self._frame_count % 5 == 0:
             image = depth_image(depth, stamp)
@@ -266,7 +275,14 @@ class Stage:
         words = [*self.listed, *request.also]
         for stamp, boxes, shown in self._streamed:
             if stamp == request.image.header.stamp:
-                self._masks.publish(masks_of(boxes, shown, words, request.image))
+                self.answer(masks_of(boxes, shown, words, request.image))
+
+    def answer(self, masks: InstanceMaskArray) -> None:
+        """The detector's answer goes out, or is kept back."""
+        if self.held is None:
+            self._masks.publish(masks)
+        else:
+            self.held.append(masks)
 
     def show(self, *boxes: Box) -> None:
         """Puts boxes into the scene, and plays on until all its images show them."""

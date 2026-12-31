@@ -13,6 +13,7 @@
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -20,10 +21,12 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include "canopy/map/coverage_map.hpp"
+#include "canopy/observations/colour_signature.hpp"
 
 namespace canopy
 {
@@ -76,6 +79,7 @@ struct Observation
     std::optional<OrientedBox>       box;           ///< When the source measures one.
     std::span<const float>           embedding;     ///< Empty, or L2-normalised; held by the batch.
     std::optional<CropView>          crop;          ///< When an image shows it.
+    std::optional<ColourSignature>   colour;        ///< When a sharp one shows it in colour.
     /// Whether the view went past its top, when the source can tell; else read from the points.
     std::optional<bool>            top_seen;
     Eigen::Vector3f                sensor_origin = Eigen::Vector3f::Zero();  ///< Map frame, m.
@@ -149,6 +153,12 @@ public:
 
     [[nodiscard]] std::span<const Observation> observations() const { return observations_; }
     [[nodiscard]] std::span<const SourceView>  views() const { return views_; }
+    /// Leaves out the observations that @p left_out, called once with each in turn, says yes to.
+    template <std::predicate<const Observation&> LeftOut>
+    void leaveOut(LeftOut left_out)
+    {
+        std::erase_if(observations_, std::move(left_out));
+    }
     /// The views, for what their sources cannot know, such as how the robot moved.
     [[nodiscard]] std::span<SourceView> views() { return views_; }
     [[nodiscard]] bool empty() const { return observations_.empty() && views_.empty(); }

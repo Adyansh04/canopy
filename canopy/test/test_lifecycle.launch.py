@@ -4,13 +4,16 @@
 The node starts unconfigured with no world directory. The test drives it through configure,
 activate, deactivate, cleanup and a second configure with the lifecycle services, and asks
 find_objects at each step: absent before configure, refused while inactive, answered while active.
+Once active it subscribes to the map again when a publisher is there and none came.
 """
 
 from __future__ import annotations
 
 import os
+import sys
 import time
 import unittest
+from collections.abc import Callable
 
 import launch_testing
 import pytest
@@ -19,12 +22,21 @@ from launch import LaunchDescription
 from launch_ros.actions import LifecycleNode
 from lifecycle_msgs.msg import State, Transition
 from lifecycle_msgs.srv import ChangeState, GetState
+from nav_msgs.msg import OccupancyGrid
 from rclpy.client import Client
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
+from canopy_msgs.msg import RoomArray
 from canopy_msgs.srv import FindObjects
 
 PACKAGE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from camera_scene import room_map  # noqa: E402
+
 TIMEOUT_S = 15.0
+LATCHED = QoSProfile(
+    depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL
+)
 
 
 @pytest.mark.launch_test
@@ -106,3 +118,29 @@ class TestLifecycle(unittest.TestCase):
         self.transition(Transition.TRANSITION_CONFIGURE)
         self.transition(Transition.TRANSITION_ACTIVATE)
         self.assertNotIn("not active", self.find_reply().message)
+
+    def map_subscription(self) -> tuple[int, ...] | None:
+        """The id of canopy's subscription to the map; a new subscription has another."""
+        ends = self.node.get_subscriptions_info_by_topic("/map")
+        return next((tuple(e.endpoint_gid) for e in ends if e.node_name == "canopy"), None)
+
+    def wait_for(self, done: Callable[[], bool], what: str) -> None:
+        deadline = time.monotonic() + 2 * TIMEOUT_S
+        while not done():
+            self.assertLess(time.monotonic(), deadline, what)
+            rclpy.spin_once(self.node, timeout_sec=0.2)
+
+    def test_subscribes_again_when_no_map_came(self) -> None:
+        # Runs after the walk through the lifecycle, which leaves canopy active. A publisher that
+        # has sent nothing stands for one whose latched message was lost.
+        self.wait_for(lambda: self.map_subscription() is not None, "canopy subscribes to no map")
+        first = self.map_subscription()
+        publisher = self.node.create_publisher(OccupancyGrid, "/map", LATCHED)
+        self.wait_for(
+            lambda: self.map_subscription() not in (None, first),
+            "canopy waits for the map for ever",
+        )
+        rooms: list[RoomArray] = []
+        self.node.create_subscription(RoomArray, "/canopy/rooms", rooms.append, LATCHED)
+        publisher.publish(room_map(self.node.get_clock().now().to_msg()))
+        self.wait_for(lambda: bool(rooms and rooms[-1].rooms), "the map did not get through")

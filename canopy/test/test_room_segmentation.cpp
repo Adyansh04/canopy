@@ -5,6 +5,8 @@
 
 #include <gmock/gmock.h>
 
+#include <algorithm>
+#include <limits>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <set>
@@ -357,6 +359,152 @@ TEST(RoomSegmentation, GivesFloorOutsideEveryRoomToTheRoomItBordersMost)
     EXPECT_EQ(claimed.at<int>(0, 9), 2);
     EXPECT_EQ(claimed.at<int>(4, 17), 0);
     EXPECT_EQ(claimed.at<int>(8, 5), 0);  // Solid stays outside.
+}
+
+RoomOutline rectangle(double x0, double y0, double x1, double y1)
+{
+    return { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } };
+}
+
+/// The region that fills outline @p slot, or nullptr.
+const Region* filling(const Segmentation& rooms, std::size_t slot)
+{
+    const auto found = std::ranges::find_if(rooms.regions, [slot](const Region& region) {
+        return region.drawn == slot;
+    });
+    return found == rooms.regions.end() ? nullptr : &*found;
+}
+
+TEST(RoomSegmentation, TheLabelNearAPointIsTheNearestOne)
+{
+    const GridGeometry geometry{ .resolution = 0.1, .width = 60, .height = 40 };
+    cv::Mat            labels = cv::Mat::zeros(geometry.height, geometry.width, CV_32S);
+    cv::RNG            random(7);
+    for (int label = 1; label <= 25; ++label)
+    {
+        labels.at<int>(random.uniform(0, geometry.height), random.uniform(0, geometry.width)) =
+            label;
+    }
+    constexpr double kReachM = 1.2;
+    const int        reach   = geometry.cellsFor(kReachM);
+    for (int y = -3; y < geometry.height + 3; ++y)
+    {
+        for (int x = -3; x < geometry.width + 3; ++x)
+        {
+            int nearest = std::numeric_limits<int>::max();
+            for (int row = std::max(0, y - reach); row <= std::min(geometry.height - 1, y + reach);
+                 ++row)
+            {
+                for (int column = std::max(0, x - reach);
+                     column <= std::min(geometry.width - 1, x + reach);
+                     ++column)
+                {
+                    const int away = ((column - x) * (column - x)) + ((row - y) * (row - y));
+                    nearest = labels.at<int>(row, column) > 0 ? std::min(nearest, away) : nearest;
+                }
+            }
+            const int label =
+                labelNear(labels, geometry, { geometry.centreX(x), geometry.centreY(y) }, kReachM);
+            if (nearest == std::numeric_limits<int>::max())
+            {
+                EXPECT_EQ(label, 0) << x << ", " << y;
+                continue;
+            }
+            cv::Mat is = labels == label;
+            cv::Mat at;
+            cv::findNonZero(is, at);
+            ASSERT_EQ(at.total(), 1U) << x << ", " << y;
+            const auto found = at.at<cv::Point>(0) - cv::Point(x, y);
+            EXPECT_EQ((found.x * found.x) + (found.y * found.y), nearest) << x << ", " << y;
+        }
+    }
+}
+
+TEST(DrawnRooms, PartAnOpenRoomAtTheLine)
+{
+    cv::Mat cells(cellsOf(6.2), cellsOf(10.2), CV_8UC1, cv::Scalar(kOccupied));
+    fill(cells, 0.1, 0.1, 10.1, 6.1, kFree);
+    const std::vector<RoomOutline> drawn{ rectangle(0.1, 0.1, 4.0, 6.1),
+                                          rectangle(4.0, 0.1, 10.1, 6.1) };
+    const Segmentation             result = segmentRooms(cells, geometryOf(cells), {}, {}, drawn);
+    ASSERT_EQ(result.regions.size(), 2U);
+    ASSERT_NE(filling(result, 0), nullptr);
+    EXPECT_NEAR(filling(result, 0)->area, 3.9 * 6.0, 0.5);
+    EXPECT_NEAR(filling(result, 1)->area, 6.1 * 6.0, 0.5);
+}
+
+TEST(DrawnRooms, EndAtTheWallNotAtTheLine)
+{
+    // The wall and its door stand at x 5.1 to 5.2; the plan has them 0.3 m off, either way.
+    const cv::Mat cells = twoRooms(1.0);
+    for (const double off : { -0.3, 0.3 })
+    {
+        const std::vector<RoomOutline> drawn{ rectangle(0.1, 0.1, 5.15 + off, 4.1),
+                                              rectangle(5.15 + off, 0.1, 10.2, 4.1) };
+        const Segmentation result = segmentRooms(cells, geometryOf(cells), {}, {}, drawn);
+        ASSERT_EQ(result.regions.size(), 2U) << off;
+        EXPECT_NEAR(filling(result, 0)->area, 20.0, 0.5) << off;
+        EXPECT_NEAR(filling(result, 1)->area, 20.0, 0.5) << off;
+        ASSERT_EQ(result.regions[0].contacts.size(), 1U) << off;
+        EXPECT_NEAR(result.regions[0].contacts[0].x, 5.15, 0.1) << off;
+    }
+}
+
+TEST(DrawnRooms, KeepOneTheWallsWouldNotMake)
+{
+    // A store room 1.2 m deep, behind a door: too small for a room of its own by the walls.
+    cv::Mat cells(cellsOf(5.6), cellsOf(5.2), CV_8UC1, cv::Scalar(kOccupied));
+    fill(cells, 0.1, 0.1, 5.1, 4.1, kFree);
+    fill(cells, 1.0, 4.2, 2.4, 5.4, kFree);
+    fill(cells, 1.3, 4.1, 2.1, 4.2, kFree);
+    ASSERT_EQ(segmentRooms(cells, geometryOf(cells), {}).regions.size(), 1U);
+
+    const std::vector<RoomOutline> drawn{ rectangle(1.0, 4.2, 2.4, 5.4) };
+    const Segmentation             result = segmentRooms(cells, geometryOf(cells), {}, {}, drawn);
+    ASSERT_EQ(result.regions.size(), 2U);
+    ASSERT_NE(filling(result, 0), nullptr);
+    EXPECT_NEAR(filling(result, 0)->area, 1.4 * 1.2, 0.4);
+}
+
+TEST(DrawnRooms, LeaveOutARoomTheirOutlineGoesRound)
+{
+    // A corridor all round a store of 3 x 2 m, whose door is in its lower wall.
+    cv::Mat cells(cellsOf(6.2), cellsOf(9.2), CV_8UC1, cv::Scalar(kOccupied));
+    fill(cells, 0.1, 0.1, 9.1, 6.1, kFree);
+    fill(cells, 3.0, 2.0, 6.0, 4.0, kOccupied);
+    fill(cells, 3.1, 2.1, 5.9, 3.9, kFree);
+    fill(cells, 4.0, 2.0, 4.8, 2.1, kFree);
+    RoomOutline corridor = rectangle(0.1, 0.1, 9.1, 6.1);
+    // In from its first corner to the store's, round the store the other way, and back.
+    for (const Eigen::Vector2d& corner : std::vector<Eigen::Vector2d>{ { 0.1, 0.1 },
+                                                                       { 3.0, 2.0 },
+                                                                       { 3.0, 4.0 },
+                                                                       { 6.0, 4.0 },
+                                                                       { 6.0, 2.0 },
+                                                                       { 3.0, 2.0 } })
+    {
+        corridor.push_back(corner);
+    }
+    const std::vector<RoomOutline> drawn{ corridor };
+    const Segmentation             result = segmentRooms(cells, geometryOf(cells), {}, {}, drawn);
+    ASSERT_EQ(result.regions.size(), 2U);
+    ASSERT_NE(filling(result, 0), nullptr);
+    EXPECT_NEAR(filling(result, 0)->area, (9.0 * 6.0) - (3.0 * 2.0), 1.0);
+}
+
+TEST(DrawnRooms, HoldInAHallNobodyDividesAndAreNothingWhereNoFloorIs)
+{
+    const cv::Mat          cells = twoRooms(1.0);
+    RoomSegmentationParams params;
+    params.split = false;
+    const std::vector<RoomOutline> drawn{ rectangle(1.0, 1.0, 4.0, 3.0),
+                                          rectangle(20.0, 1.0, 24.0, 3.0) };
+    const Segmentation result = segmentRooms(cells, geometryOf(cells), params, {}, drawn);
+    ASSERT_EQ(result.regions.size(), 2U);
+    ASSERT_NE(filling(result, 0), nullptr);
+    EXPECT_EQ(filling(result, 1), nullptr);
+    // No wall stands near its lines: it ends at them.
+    EXPECT_NEAR(filling(result, 0)->area, 6.0, 0.4);
 }
 
 }  // namespace

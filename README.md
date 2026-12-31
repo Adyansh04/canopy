@@ -1,127 +1,160 @@
 # canopy
 
-A world model for ROS 2 robots that explore buildings. On top of the SLAM map it keeps the
-**rooms**, the **objects** in them and how much of every room the **cameras** have seen. It plans
-where the robot should stand and look next, and answers "where is the mug" and "how do I get
-there", so missions name targets instead of carrying coordinates.
+A world model for ROS 2 robots that work in buildings. On top of the SLAM map it keeps the rooms,
+the objects in them, and how much of each room the robot's cameras have seen. Ask it "where is the
+mug" and it answers with a room, a place on the map and a pose to stand at, so missions name things
+instead of carrying coordinates.
 
 ![canopy: the robot walks a building, rooms and objects appear as its cameras see them, a moved table keeps its id, and a query finds the mug](canopy/doc/architecture.svg)
 
 Built for ROS 2 Lyrical (Ubuntu 26.04), C++20. The models run on the host GPU, and no ROS message
 names one.
 
-## What it does
-
-**Maps a building**
-
-- Rooms and the doorways between them, cut from the SLAM map and typed by what is in them
-  (kitchen, office), with a floor plan whose walls are closed.
-- Objects from an open-vocabulary detector: masks and depth lifted into 3D boxes, confirmed by a
-  second sighting, merged when two views see one thing, and named by a vision-language model.
-- Camera coverage: how much of each room's floor the cameras have seen, and when.
-
-**Keeps the map live**
-
-- Each object carries a belief that it is still there. A look that sees through its place, or a
-  LiDAR sweep across it, counts against it; a sighting counts for it.
-- An object found somewhere new keeps its id once its old place is seen empty, and every change
-  is an event: appeared, moved (and from where), missing, seen again, removed.
-
-**Explores**
-
-- `next_viewpoint` plans where to stand and which way to look, by a named strategy:
-  `room_by_room` (the default), `two_pass`, `frontier`, `coverage`, `target_search` to look for one
-  thing, and `reverify` to patrol a known building for what changed.
-- Behaviour tree nodes (`canopy_behaviors`) walk that loop with Nav2; any agent can call the
-  services instead.
-
-**Answers**
-
-- `find_objects`: by name or synonym, in a room, `on`, `in` or `under` another, near a point,
-  seen since a time, above a belief. "Not found" says how much of the place was seen.
-- `get_approach_pose`: where to stand to reach an object, square to its clearest side.
-- `object_history`: what happened to an object, oldest first.
-
-**Fits a robot**
-
-- Inputs are configuration: RGB-D cameras with a detector, 3D detectors (`vision_msgs` boxes or
-  canopy's own), and a LiDAR cloud for the walls. Mock detectors stand in for simulation.
-- One canopy serves several robots, each keeping the room it works in until it is done.
-- A lifecycle component: fusion runs on one thread and publishes a snapshot after each change;
-  queries, planning and saving read snapshots and never wait for it.
-- The world is saved to a folder (`world.yaml`, the maps, a picture, a scene graph as JSON) and
-  resumed on the next run. A web editor checks and fixes it by hand.
+[See it work](#see-it-work) · [What you can ask it](#what-you-can-ask-it) ·
+[How it keeps the map true](#how-it-keeps-the-map-true) · [Building](#building) ·
+[Running it on a robot](#running-it-on-a-robot) · [How well it does](#how-well-it-does) ·
+[Packages](#packages)
 
 ## See it work
 
-Three runs of the simulated Unitree G1 with SAM 3.1 on its head and chest cameras. Each clip shows
-the map canopy builds in RViz, both cameras with their masks, and a caption for each step.
+Runs of a simulated Unitree G1, sped up. Each clip shows the map canopy keeps, both of the robot's
+cameras with the detector's masks, and a caption for each step.
 
-**Exploring a home.** No map to start: the robot walks the frontiers, rooms are cut from the map
-and typed, objects are fused in 3D, and the camera pass clears the floor still to see.
+### Map a building it has never seen
+
+The robot starts without a map and walks to the edges of what it knows. canopy cuts the rooms from
+the growing map and names each by what stands in it. A second pass then takes the cameras to the
+floor they have not seen yet.
 
 https://github.com/user-attachments/assets/ea1e355c-df28-4d11-b519-77a570908792
 
-**Finding a forklift.** `target_search` in a warehouse it has never seen: likely rooms first, a
-second look at a glimpse, then a close look before it reports the find.
+*A home explored with SAM 3.1 on the head and chest cameras.*
+
+### Find a thing
+
+A search goes to the likeliest rooms first, looks twice at a glimpse, and walks up close before it
+reports a find.
 
 https://github.com/user-attachments/assets/6bfac324-11ed-478a-984e-b56c2effb293
 
-**Furniture moved, ids kept.** A saved apartment patrolled with `reverify` after furniture was
-moved: the sofa and two armchairs are found at their new places under their old ids.
+*"Forklift", in a warehouse it has never seen.*
+
+When a thing is gone from its place, the search starts where that thing stood before, or where
+somebody said it is.
+
+https://github.com/user-attachments/assets/69fcb143-ec3d-49c4-a9ea-edb6ea48c27c
+
+*The toy robot is no longer on the desk. The TV cabinet, where it stood before, is looked at first.*
+
+### Notice what changed
+
+A patrol goes first where a change is likeliest for the walk. What it finds at a new place keeps its
+id, and what stood on a moved table is taken to have gone along until a camera has checked.
+
+https://github.com/user-attachments/assets/007d0ea6-ef87-49ac-98a2-713f37eed6a5
+
+*A dining table moved overnight, with a mug, a bowl, a book and a laptop on it.*
 
 https://github.com/user-attachments/assets/d804ff6c-004b-4846-a438-2d5368226e91
 
-## Packages
+*A sofa and two armchairs moved in a larger flat: each is found under its old id.*
 
-| Part | What it is |
-|---|---|
-| [`canopy`](canopy) | The world model: rooms, coverage, objects, the strategies and planner, and the lifecycle node around them. |
-| [`canopy_msgs`](canopy_msgs) | Its interfaces: masks, 3D observations, rooms, objects, events, and the exploration and search services. |
-| [`canopy_perception`](canopy_perception) | The front end: a detector and a describer that ask the model servers, a segmenter, and mock detectors for simulators. |
-| [`canopy_behaviors`](canopy_behaviors) | Behavior tree nodes (`NextViewpoint`, `ReportViewpoint`, `LookAround`, `FindObjects`, `GetApproachPose`, `SaveWorld`), a runner, and trees that explore, search and patrol with Nav2. |
-| [`servers`](servers) | The models, on the host GPU: YOLOE-26 detection (SAM 3.1 runs in TensorRT in sam3_inference), SigLIP 2 embeddings, and Gemini or a local Qwen VLM for names and room types. Not a ROS package. |
-| [`editor`](editor) | A web page for checking a saved world by hand: relabel, rename, delete, merge, split, move or add objects, and retype rooms. Not a ROS package. How to use it: [editor/doc/guide.md](editor/doc/guide.md). |
+### Let people pass
 
-## In pictures
+A person shows on the map while a camera sees them and is forgotten soon after. They never become an
+object, and they are blurred in every picture canopy keeps.
 
-The flat the pictures come from, in MuJoCo: a living room with an open kitchen and dining table,
-a bedroom, a study with a day bed, an office, a storage room and the hallway between them, with 44
-props and the Unitree G1 where it starts:
+https://github.com/user-attachments/assets/4e53a86f-3a6a-487b-9891-8407f54521fe
 
-![The six-room flat in MuJoCo](canopy/doc/apartment_mujoco.jpg)
+*Somebody walks through the flat while the robot maps it.*
 
-The simulated G1 exploring it from no map, watched in RViz (`rviz:=true`):
+### Keep to marked lanes
 
-- each room is tinted and labelled with how much of it the cameras have seen;
-- **red** is still to see, **cyan** what no standing spot can see;
-- big green discs are doorways, small dots the viewpoints, the blue line the robot's trail;
-- objects are boxed in their room's colour, and the head camera's picture sits top left.
+With every save, canopy lays lanes over the free floor and through every doorway: a route graph for
+Nav2's route server, which other stacks draw by hand.
 
-| Frontier pass, 4 min | Camera pass, 21 min | Done, 35 min |
+https://github.com/user-attachments/assets/a099f824-64d9-481f-90e8-392ee617a80b
+
+*The robot walks to the bed, the desk and the sofa along the lanes.*
+
+### Share one map between robots
+
+One canopy serves several robots. Each is planned for by its own size, reach and cameras.
+
+https://github.com/user-attachments/assets/6030d350-b465-49c3-b8fb-81adad6d61bd
+
+*Asked for the same three things, the humanoid and a small courier are each given a spot that fits
+them.*
+
+### Correct the map by hand
+
+The [map editor](editor/doc/guide.md) is a web page for what the robot got wrong: relabel, rename,
+move, merge or remove an object, or give a room its type.
+
+https://github.com/user-attachments/assets/61adeeb0-cd23-41fd-bbe1-0825cfe05850
+
+*A saved flat checked and corrected.*
+
+It also takes the rooms from a drawing of the building: three clicks line the drawing up with the
+map, and its outlines and names become the rooms.
+
+https://github.com/user-attachments/assets/f1318203-cbca-48e5-90d2-84a8d7d5b4f3
+
+*Seven rooms outlined and named by an architect's plan.*
+
+## What you can ask it
+
+Every answer is a ROS 2 service of the canopy node, so a behaviour tree, an agent or a script can
+ask.
+
+| You want to know | Service | The answer |
 |---|---|---|
-| ![Early in the frontier pass](canopy/doc/viewer/frontier_pass.png) | ![Halfway through the camera pass](canopy/doc/viewer/camera_pass.png) | ![Exploration finished](canopy/doc/viewer/done.png) |
-| The LiDAR map is still growing; the robot walks to its edges. | The map is closed; the robot goes where the cameras have seen least. | Every room 99 % seen. Asked for "the dustbin in the office", the robot walked to it. |
+| Where is the red mug? | `find_objects` | The objects that fit a name or a synonym, in a room, `on`, `in` or `under` another, near a point, or seen since a time. "Not found" says how much of the place the cameras saw in the last day. |
+| Where may it be, if it is gone? | `find_objects` | The places it may be at, each with a share: where it stood before, what it rode along on, where somebody said it is. |
+| Where do I stand to reach it? | `get_approach_pose` | A pose square to its clearest side, at the robot's own standoff. |
+| Where should I look next? | `next_viewpoint` | Where to stand and which way to face, by a strategy: `room_by_room` (the default), `two_pass`, `frontier`, `coverage`, `target_search` for one thing, `reverify` for a patrol. |
+| What changed since yesterday evening? | `change_report` | Each change once, room by room, with a picture from before and from after, and what could not be checked. |
+| What happened to this chair? | `object_history` | Its events: appeared, moved and from where, missing, seen again, removed. |
+| Have you ever seen a checkered tablecloth? | `search_views` | The places where the pictures canopy kept show it, for things no detector was asked for. |
+| Where is that cart now? | `track` | One moving thing, kept in sight for a robot that follows it. |
 
-What the run leaves in `world_dir`:
+It can be told things too: `tell_place` takes a person's word on where something is, and
+`report_handling` what the robot itself picked up or put down.
 
-| Semantic map | Against ground truth | The walk |
+## How it keeps the map true
+
+- An object enters the map with its second sighting, and views of one thing from several sides are
+  merged. A vision-language model names it, and can be left out.
+- Each object carries a belief that it is still there. A look that sees through its place, or a
+  LiDAR sweep across it, lowers the belief, and a sighting raises it. A thing hidden behind another
+  is unseen, not gone.
+- Of two like things that both moved, canopy says "one of these two" rather than guess.
+- An open room people use as two, such as a kitchen and a living room, becomes two rooms.
+- It keeps a picture of each new outlook, up to a size limit, and can forget those of a room or of a
+  time.
+- The world is saved to a folder and resumed on the next run: `world.yaml`, the maps, a picture and
+  a scene graph as JSON.
+
+[`canopy`](canopy#how-it-works) explains each part and its parameters.
+
+## What a run leaves behind
+
+The six-room flat most tests run in, with 44 props and the G1 where it starts, and what one
+exploration of it saves in `world_dir`:
+
+| The flat | The semantic map | Against ground truth |
 |---|---|---|
-| ![Semantic map](canopy/doc/apartment/semantic_map.png) | ![Floor plan against the simulator's truth](canopy/doc/apartment_truth.png) | ![The robot's walk](canopy/doc/apartment_walk.png) |
-| `semantic_map.png`: rooms named, objects boxed and labelled, after the clean-up and a check in the map editor. | The saved floor plan with the scene's real walls (blue) and furniture (orange) drawn over it. | The robot's path, blue early to red late, and each viewpoint. |
+| ![The six-room flat in MuJoCo](canopy/doc/apartment_mujoco.jpg) | ![Semantic map](canopy/doc/apartment/semantic_map.png) | ![Floor plan against the simulator's truth](canopy/doc/apartment_truth.png) |
+| A living room with an open kitchen, a bedroom, a study, an office, a storage room and the hallway between them. | `semantic_map.png`: rooms named, objects boxed and labelled, after a check in the map editor. | The saved floor plan with the scene's real walls (blue) and furniture (orange) drawn over it. |
 
-The [map editor](editor/doc/guide.md) is for checking that world by hand afterwards:
-
-![The map editor with the explored flat open](editor/doc/overview.png)
-
-Asked to go to an object, canopy picks where the robot should stand, at the robot's standoff (0.72 m
-in the picture). That is square to one of the object's sides and near its middle where one is clear,
-and round a corner where walls or furniture hem every side in. Each blue dot is such a pose for an
-object of that world, with the robot starting at the star, and its arrow is the way the robot faces.
-The potted plant in the living room's corner (red cross) has none: the walls and furniture round it
+Asked to go to an object, canopy picks where the robot should stand. Each blue dot below is such a
+pose for an object of that world, 0.72 m from it, and its arrow is the way the robot faces. The
+potted plant in the living room's corner (red cross) has none: the walls and furniture round it
 leave no spot with the robot's clearance.
 
 ![Where the robot stands to reach each object](canopy/doc/apartment_approach.png)
+
+[More pictures of that run](canopy/doc/README.md) show it pass by pass.
 
 ## Building
 
@@ -173,40 +206,60 @@ A world saved by an older canopy, in the retired `G1WM` format, is upgraded once
 
 ## How well it does
 
-On the simulated G1 above, from no map, with a head and a chest camera
-([grove-g1](https://github.com/Adyansh04/grove-g1), where canopy began). The flat has 46 objects a
-standing robot can see.
+On the simulated G1 with a head and a chest camera
+([grove-g1](https://github.com/Adyansh04/grove-g1), where canopy began). The six-room flat has 52
+objects a standing robot can see. From no map it sees 97 to 99 % of each room's floor and 94 to 99 %
+of its walls.
 
-| Detector | Rooms | Walls seen | Objects found | Boxes (median IoU) | Time |
-|---|---|---|---|---|---|
-| Ground-truth masks | 6 of 6 | 96-99 % | 100 % | 0.76-0.80 | 30-34 min |
-| SAM 3.1 + SigLIP 2 + describer | 6 of 6 | 96-99 % | 87-93 % | 0.68-0.72 | 31-33 min |
-| YOLOE-26 (`detector_yoloe.yaml`) + SigLIP 2 + describer | 6 of 6 | 95-99 % | 72-85 % | 0.67-0.83 | 34-42 min |
+| Detector, in the flat | Objects found | Boxes (median IoU) | Time |
+|---|---|---|---|
+| Ground-truth masks, from no map | 52 of 52 | 0.80 | 31 min |
+| Ground-truth masks, on a saved map | 52 of 52 | 0.76 | 26 min |
+| SAM 3.1 + SigLIP 2, on a saved map | 42 of 52 | 0.70 | 24 min |
+| YOLOE-26 (`detector_yoloe.yaml`) + SigLIP 2 + describer, from no map | 72-85 % | 0.67-0.83 | 34-42 min |
 
 With a real detector:
 
-- SAM 3.1 names only what is there: 3 to 5 objects that are not in the flat, against YOLOE's 22
-  on the same day. Most of its misses are names: the wardrobe comes back as a cabinet and a crate
-  as a cardboard box, and an object seen only once is dropped unconfirmed.
+- SAM 3.1 names little that is not there. Most of its misses are names: the wardrobe comes back as a
+  cabinet and a bookshelf as a shelving unit, which the describer mostly puts right. The rest are
+  toys a few centimetres wide.
 - YOLOE confuses furniture of one material on the simulator's renders (desk, cabinet, TV stand)
   and misses mugs and bowls on tables.
-- The describer names most of them correctly.
 
-The same robot in three buildings, with SAM 3.1:
+Nine buildings, each explored once with ground-truth masks on a saved map, and then asked about 50
+questions whose answers can be checked: what is there and what is not, how many, in which room,
+where, and on what. Nobody who wrote canopy furnished the five houses.
 
-| Run | Building | Result |
-|---|---|---|
-| Explore, `room_by_room` | apartment, 6 rooms | 32 min, twice |
-| Explore, `room_by_room` | home, 7 rooms, L-shaped and angled | 15 and 17 min |
-| Explore, `room_by_room` | warehouse, a hall of racks, a break room and an office | 61 and 66 min |
-| Search, `target_search` | warehouse: the forklift | found in 7 and 4 min |
-| Search, `target_search` | home: the toilet | found in 3 min |
-| Search, `target_search` | apartment: a piano, a toy robot | "none found" after every room, 29 and 27 min |
-| Explore, then three `reverify` patrols, furniture moved before each | apartment, 9 tracked pieces | ids kept, round by round: 8, 5, 3 and 4 of 9 |
+| Building | Rooms typed right | Objects found | Questions right | Time |
+|---|---|---|---|---|
+| Studio, 3 rooms | 3 | 31 of 31 | 50 of 50 | 6 min |
+| Five houses of [SceneSmith](https://huggingface.co/datasets/nepfaff/scenesmith-example-scenes), 12 rooms | 12 | 89-96 % | 40 to 50 of 50 | 4-8 min |
+| Home, 7 rooms, L-shaped and angled | 4 | 53 of 57 | 44 of 50 | 12 min |
+| The flat, 6 rooms | 4 | 52 of 52 | 50 of 50 | 26 min |
+| Warehouse, a hall of racks, a break room and an office | 2 | 76 of 82 | 44 of 47 | 52 min |
 
-Pieces that kept their ids include the coffee table, moved 3.5 m and back, both armchairs and the
-sofa. Look-alike chairs got new ids, and the mug and bowl riding on the moved table were not found
-again.
+What it makes of things that moved while nobody looked, on a `reverify` patrol of the studio:
+
+| What happened | What canopy says |
+|---|---|
+| Things were taken away and others put there | 36 of 36 noticed within 2 minutes, 29 within one, none of 144 others lost |
+| A table was moved with four things on it | all five under their ids in 3 of 3 rounds, one of the 15 marked as a guess |
+| Two like chairs were moved | "one of these two" for both, never one for the other |
+| Four things were carried to other rooms | 9 of 12 under their ids, one "one of these two", two as new things |
+
+With SAM 3.1, `target_search` found the forklift in the warehouse in 7 and 4 minutes and the toilet
+in the home in 3, and said "none found" for a piano once it had seen every room of the flat.
+
+## Packages
+
+| Part | What it is |
+|---|---|
+| [`canopy`](canopy) | The world model: rooms, coverage, objects, the strategies and planner, and the lifecycle node around them. |
+| [`canopy_msgs`](canopy_msgs) | Its interfaces: masks, 3D observations, rooms, objects, events, and the exploration and search services. |
+| [`canopy_perception`](canopy_perception) | The front end: a detector and a describer that ask the model servers, a segmenter, and mock detectors for simulators. |
+| [`canopy_behaviors`](canopy_behaviors) | Behavior tree nodes (`NextViewpoint`, `ReportViewpoint`, `LookAround`, `FindObjects`, `GetApproachPose`, `SaveWorld`), a runner, and trees that explore, search and patrol with Nav2. |
+| [`servers`](servers) | The models, on the host GPU: YOLOE-26 detection (SAM 3.1 runs in TensorRT in sam3_inference), SigLIP 2 embeddings, and Gemini or a local Qwen VLM for names and room types. Not a ROS package. |
+| [`editor`](editor) | A web page for checking a saved world by hand: relabel, rename, delete, merge, split, move or add objects, retype rooms, and take rooms from a floor plan. Not a ROS package. How to use it: [editor/doc/guide.md](editor/doc/guide.md). |
 
 ## Used by
 

@@ -1,0 +1,16 @@
+# Keeps one thing in sight, moving or not: canopy has its detectors look for it in every frame they keep
+# up with, while the robot moves too, and says where it is on `tracked`. It goes into no map.
+
+# What: words ("person", "cart"), of which the nearest one is taken, or an object's id ("O12"), which is
+# looked for where it stood. Empty ends the tracking.
+string target
+# The robot whose cameras look; empty with one robot.
+string robot
+# How long, s, from now; asking for the same thing again only renews it. 0 is 10 s.
+float32 for_s
+---
+bool success
+# Why not, when it failed; empty otherwise.
+string message
+# What the detectors are asked for.
+string label

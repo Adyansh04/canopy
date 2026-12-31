@@ -38,20 +38,6 @@ bool sameLetter(char a, char b)
            std::tolower(static_cast<unsigned char>(b));
 }
 
-/// The words of @p text, in lower case, split wherever it holds no letter or digit.
-std::vector<std::string> wordsOf(std::string_view text)
-{
-    std::string spaced = lowered(text);
-    std::ranges::replace_if(spaced, [](unsigned char c) { return std::isalnum(c) == 0; }, ' ');
-    std::istringstream       tokens(spaced);
-    std::vector<std::string> words;
-    for (std::string token; tokens >> token;)
-    {
-        words.push_back(std::move(token));
-    }
-    return words;
-}
-
 /// Up to 0.1 for the words of @p asked, distinct, beyond the first that the object's label, name
 /// or caption holds: among cubes, all matched by their label, "green cube" puts the one described
 /// green first. Under the 0.2 between the scores it is added to, it never lifts a match past one.
@@ -86,6 +72,19 @@ bool equalsIgnoringCase(std::string_view a, std::string_view b)
 bool containsWord(std::string_view haystack, std::string_view needle)
 {
     return !needle.empty() && !std::ranges::search(haystack, needle, sameLetter).empty();
+}
+
+std::vector<std::string> wordsOf(std::string_view text)
+{
+    std::string spaced = lowered(text);
+    std::ranges::replace_if(spaced, [](unsigned char c) { return std::isalnum(c) == 0; }, ' ');
+    std::istringstream       tokens(spaced);
+    std::vector<std::string> words;
+    for (std::string token; tokens >> token;)
+    {
+        words.push_back(std::move(token));
+    }
+    return words;
 }
 
 bool namesNothing(std::string_view query, const std::vector<std::string>& words)
@@ -128,6 +127,12 @@ std::vector<SearchMatch> searchObjects(
             {
                 score = 0.8 + wordBonus(asked, object);
             }
+            else if (std::ranges::any_of(object.other_names, [&](const std::string& name) {
+                         return types.canonical(name) == wanted || containsWord(name, query);
+                     }))
+            {
+                score = 0.7 + wordBonus(asked, object);
+            }
             else if (containsWord(object.caption, query))
             {
                 score = 0.6 + wordBonus(asked, object);
@@ -153,20 +158,21 @@ std::vector<SearchMatch> searchObjects(
         score               = std::max(
             score,
             std::clamp((cosine - params.embedding_floor) / params.embedding_span, 0.0, 1.0));
-        if (object.state == ObjectState::kStale)
-        {
-            score *= 0.5;
-        }
         if (score > 0.0)
         {
             matches.push_back({ .object = &object, .score = score });
         }
     }
+    bestFirst(matches);
+    return matches;
+}
+
+void bestFirst(std::vector<SearchMatch>& matches)
+{
     // Equal scores go by id, so one query is answered alike every time.
     std::ranges::sort(matches, [](const SearchMatch& a, const SearchMatch& b) {
         return a.score != b.score ? a.score > b.score : a.object->id < b.object->id;
     });
-    return matches;
 }
 
 const MappedObject* graspedObject(

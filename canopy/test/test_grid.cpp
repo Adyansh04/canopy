@@ -241,5 +241,21 @@ TEST(Grid, KeepsTheFloorBehindAWardrobeFreeButFillsWhatTheCameraMapped)
     EXPECT_EQ(completeMap(cells, walls, 0.0, { 20, 12, 3 }).at<std::uint8_t>(22, 23), kFree);
 }
 
+TEST(SurfacesOnly, LeavesWhatLiesBehindThemUnknown)
+{
+    // A 5 x 5 cupboard and a wall one cell thick in a free room.
+    cv::Mat cells(12, 12, CV_8UC1, cv::Scalar(kFree));
+    cells(cv::Rect(2, 2, 5, 5)).setTo(kOccupied);
+    cells.row(10).setTo(kOccupied);
+    const cv::Mat surfaces = surfacesOnly(cells);
+    EXPECT_EQ(cv::countNonZero(surfaces == kUnknown), 9);
+    EXPECT_EQ(surfaces.at<std::uint8_t>(4, 4), kUnknown);
+    EXPECT_EQ(surfaces.at<std::uint8_t>(2, 2), kOccupied);
+    EXPECT_EQ(cv::countNonZero(surfaces.row(10) == kOccupied), 12);
+    EXPECT_EQ(cv::countNonZero(surfaces == kFree), cv::countNonZero(cells == kFree));
+    // A map that is so already stays as it is.
+    EXPECT_EQ(cv::countNonZero(surfacesOnly(surfaces) != surfaces), 0);
+}
+
 }  // namespace
 }  // namespace canopy

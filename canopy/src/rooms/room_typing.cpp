@@ -59,6 +59,10 @@ RoomTypeTable RoomTypeTable::fromYaml(const std::string& path)
             row[slot] = object.second.as<double>();
         }
     }
+    for (const auto& type : root["open_plan"])
+    {
+        table.open_plan.push_back(type.as<std::string>());
+    }
     for (const auto& group : root["synonyms"])
     {
         const auto word = group.first.as<std::string>();
@@ -75,6 +79,25 @@ std::string RoomTypeTable::canonical(const std::string& word) const
     std::string key   = lowered(word);
     const auto  found = synonyms.find(key);
     return found == synonyms.end() ? key : found->second;
+}
+
+std::vector<std::string> RoomTypeTable::withSynonyms(const std::vector<std::string>& words) const
+{
+    std::set<std::string> all(words.begin(), words.end());
+    std::set<std::string> meant;
+    for (const std::string& word : words)
+    {
+        meant.insert(canonical(word));
+    }
+    all.insert(meant.begin(), meant.end());
+    for (const auto& [other, word] : synonyms)
+    {
+        if (meant.contains(word))
+        {
+            all.insert(other);
+        }
+    }
+    return { all.begin(), all.end() };
 }
 
 RoomTyping classifyRoom(

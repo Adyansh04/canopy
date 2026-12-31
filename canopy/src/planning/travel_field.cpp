@@ -5,12 +5,15 @@
 
 #include "canopy/planning/travel_field.hpp"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <numbers>
 #include <opencv2/imgproc.hpp>
 #include <queue>
+#include <span>
 #include <utility>
 
 namespace canopy
@@ -39,7 +42,8 @@ void TravelField::compute(
     walksFrom(x, y, travel_);
 }
 
-void TravelField::walksFrom(double from_x, double from_y, std::vector<float>& distances) const
+void TravelField::walksFrom(
+    double from_x, double from_y, std::vector<float>& distances, std::span<const int> until) const
 {
     const GridGeometry& geometry = geometry_;
     distances.assign(geometry.cellCount(), kUnreachable);
@@ -105,6 +109,7 @@ void TravelField::walksFrom(double from_x, double from_y, std::vector<float>& di
             }
         }
     }
+    std::ptrdiff_t left = std::ssize(until);
     while (!queue.empty())
     {
         const auto [cost, index] = queue.top();
@@ -112,6 +117,12 @@ void TravelField::walksFrom(double from_x, double from_y, std::vector<float>& di
         if (cost > distances[static_cast<std::size_t>(index)])
         {
             continue;
+        }
+        // The nearest cell left has its distance for good.
+        left -= std::ranges::count(until, index);
+        if (left == 0 && !until.empty())
+        {
+            return;
         }
         const int x = index % geometry.width;
         const int y = index / geometry.width;
@@ -147,6 +158,46 @@ bool TravelField::standable(double x, double y, double min_clearance_m) const
     return !clearance_.empty() && geometry_.contains(at) &&
            clearance_.at<float>(at.y, at.x) >= min_clearance_m &&
            std::isfinite(travel_[static_cast<std::size_t>(geometry_.index(at))]);
+}
+
+std::vector<CellIndex> TravelField::standsOnLattice(int step_cells, double min_clearance_m) const
+{
+    const auto open = [&](const cv::Point& at) {
+        return traversable_.at<std::uint8_t>(at) != 0 &&
+               clearance_.at<float>(at) >= min_clearance_m;
+    };
+    const auto most_open = [&](const cv::Rect& block) {
+        std::optional<cv::Point> best;
+        for (int y = block.y; y < block.br().y; ++y)
+        {
+            for (int x = block.x; x < block.br().x; ++x)
+            {
+                const cv::Point at(x, y);
+                if (open(at) && (!best || clearance_.at<float>(at) > clearance_.at<float>(*best)))
+                {
+                    best = at;
+                }
+            }
+        }
+        return best;
+    };
+    std::vector<CellIndex> spots;
+    const cv::Rect         map({ 0, 0 }, clearance_.size());
+    for (int top = 0; top < map.height; top += step_cells)
+    {
+        for (int left = 0; left < map.width; left += step_cells)
+        {
+            const cv::Point middle(left + (step_cells / 2), top + (step_cells / 2));
+            const auto      spot = map.contains(middle) && open(middle) ?
+                                       std::optional(middle) :
+                                       most_open(cv::Rect(left, top, step_cells, step_cells) & map);
+            if (spot)
+            {
+                spots.push_back({ spot->x, spot->y });
+            }
+        }
+    }
+    return spots;
 }
 
 int TravelField::nearestStandable(
@@ -203,6 +254,60 @@ std::optional<OpenSpot> TravelField::mostOpenSpot(const cv::Mat& labels, int lab
         }
     }
     return best;
+}
+
+std::optional<CellIndex> TravelField::spotBefore(
+    const cv::Mat& labels, int label, double min_clearance_m, double within_m) const
+{
+    if (clearance_.empty() || labels.rows != geometry_.height || labels.cols != geometry_.width)
+    {
+        return std::nullopt;
+    }
+    // Outwards from the room, a cell at a time, over floor that belongs to any room.
+    std::vector<int>       steps(static_cast<std::size_t>(labels.total()), -1);
+    std::vector<CellIndex> edge;
+    for (int y = 0; y < geometry_.height; ++y)
+    {
+        const auto* row = labels.ptr<int>(y);
+        for (int x = 0; x < geometry_.width; ++x)
+        {
+            if (row[x] == label)
+            {
+                steps[static_cast<std::size_t>(geometry_.index(x, y))] = 0;
+                edge.push_back({ x, y });
+            }
+        }
+    }
+    const int most = static_cast<int>(within_m / geometry_.resolution);
+    for (std::size_t next = 0; next < edge.size(); ++next)
+    {
+        const CellIndex at   = edge[next];
+        const int       here = geometry_.index(at);
+        const int       step = steps[static_cast<std::size_t>(here)];
+        if (step > most)
+        {
+            break;
+        }
+        if (clearance_.at<float>(at.y, at.x) >= min_clearance_m && reachable(here))
+        {
+            return at;
+        }
+        for (const auto& [dx, dy] : { std::pair{ 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } })
+        {
+            const CellIndex beside{ at.x + dx, at.y + dy };
+            if (!geometry_.contains(beside) || labels.at<int>(beside.y, beside.x) <= 0)
+            {
+                continue;
+            }
+            int& taken = steps[static_cast<std::size_t>(geometry_.index(beside))];
+            if (taken < 0)
+            {
+                taken = step + 1;
+                edge.push_back(beside);
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 }  // namespace canopy

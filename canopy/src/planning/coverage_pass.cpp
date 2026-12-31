@@ -48,7 +48,7 @@ std::optional<Plan> ViewpointPlanner::planCoverage(
     const cv::Mat& floor = walkable.size() == cells.size() ? walkable : cells;
     field_.compute(floor, coverage.geometry(), params_.walkClearance(), robot.x, robot.y);
 
-    detail::CoverageRound round(*this, coverage, room_labels, robot, floor);
+    detail::CoverageRound round(*this, coverage, room_labels, robot);
     if (!round.anyPending())
     {
         plan.status    = PlanStatus::kDone;
@@ -97,7 +97,8 @@ std::optional<Plan> ViewpointPlanner::planCoverage(
         plan.viewpoint = std::move(*first);
     }
     coverage.setPlanned(round.predictedAny());
-    plan.viewpoint.coverage = true;
+    plan.viewpoint.coverage  = true;
+    plan.viewpoint.seen_by_s = coverage.newestSeen();
     issue(plan.viewpoint);
     return plan;
 }
@@ -124,7 +125,7 @@ Plan ViewpointPlanner::nextCoverageInRoom(
     }
     const cv::Mat& floor = walkable.size() == cells.size() ? walkable : cells;
     field_.compute(floor, coverage.geometry(), params_.walkClearance(), robot.x, robot.y);
-    detail::CoverageRound round(*this, coverage, room_labels, robot, floor, room);
+    detail::CoverageRound round(*this, coverage, room_labels, robot, room);
     if (!round.anyPending())
     {
         plan.status = PlanStatus::kDone;
@@ -136,7 +137,10 @@ Plan ViewpointPlanner::nextCoverageInRoom(
     if (choice.gain < params_.min_viewpoint_gain)
     {
         plan.status = PlanStatus::kDone;
-        plan.reason = std::format("no viewpoint in room {} adds enough", room);
+        plan.reason = std::format(
+            "no viewpoint in room {} adds enough; {} targets written off as unobservable",
+            room,
+            round.writeOffUnseeable());
         return plan;
     }
     plan = std::move(choice.plan);
@@ -145,7 +149,8 @@ Plan ViewpointPlanner::nextCoverageInRoom(
         plan.viewpoint = std::move(*first);
     }
     coverage.setPlanned(round.predictedAny());
-    plan.viewpoint.coverage = true;
+    plan.viewpoint.coverage  = true;
+    plan.viewpoint.seen_by_s = coverage.newestSeen();
     issue(plan.viewpoint);
     return plan;
 }

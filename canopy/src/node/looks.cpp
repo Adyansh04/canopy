@@ -7,8 +7,10 @@
 #include <format>
 #include <limits>
 #include <memory>
+#include <ranges>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "canopy/node/world_model_node.hpp"
 
@@ -30,7 +32,11 @@ Pace WorldModelNode::paceOf(std::size_t robot) const
 
 const KeyframeRule& WorldModelNode::keyframeRuleOf(const CameraFeed& camera) const
 {
-    return paceOf(camera.robot) == Pace::kRoutine ? routine_rule_ : keyframe_rule_;
+    // Somebody in sight is looked at as often as while exploring: at the routine pace one who
+    // stands there would be forgotten between two looks.
+    const std::vector<Passer>& seen = passers_->seen();
+    const bool company = std::ranges::find(seen, camera.robot, &Passer::robot) != seen.end();
+    return paceOf(camera.robot) == Pace::kRoutine && !company ? routine_rule_ : keyframe_rule_;
 }
 
 void WorldModelNode::notePaces()
@@ -60,7 +66,7 @@ void WorldModelNode::onSetPace(
     const auto mode  = paceModeNamed(request->pace);
     if (!robot)
     {
-        response->message = std::format("no robot '{}'", request->robot);
+        response->message = noRobot(request->robot);
         return;
     }
     if (!mode)
@@ -101,6 +107,7 @@ bool WorldModelNode::takesStreamed(
         return false;
     }
     camera.streamed.take(*view, stamp, rule);
+    noteKept(camera, stamp);
     return true;
 }
 
@@ -151,10 +158,17 @@ std::vector<std::string> WorldModelNode::wordsFor(const CameraFeed& camera) cons
     }
     for (const MappedObject& object : objects_.objects())
     {
-        if (object.placed)
+        if (object.guess() != nullptr)
         {
             add(object.words);
         }
+    }
+    // The newest first, as many as cost the detector little.
+    constexpr std::size_t kMostTold = 6;
+    for (const ToldThing& thing :
+         objects_.told() | std::views::reverse | std::views::take(kMostTold))
+    {
+        add(thing.words);
     }
     return words;
 }
@@ -192,7 +206,7 @@ void WorldModelNode::onLookNow(
     const auto robot = robotNamed(request->robot);
     if (!robot)
     {
-        refuse(std::format("no robot '{}'", request->robot));
+        refuse(noRobot(request->robot));
         return;
     }
     if (cells_.empty())

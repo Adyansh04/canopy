@@ -38,7 +38,7 @@ public:
     /// @param only_room A room label to plan inside, its targets alone pending; 0 for all.
     CoverageRound(
         ViewpointPlanner& planner, CoverageMap& coverage, const cv::Mat& room_labels,
-        const Pose2D& robot, const cv::Mat& floor, int only_room = 0);
+        const Pose2D& robot, int only_room = 0);
 
     /// Whether any target is still waiting to be seen.
     [[nodiscard]] bool anyPending() const { return pending_count_ > 0; }
@@ -58,7 +58,8 @@ public:
     /// Forgets the failed visits in given-up rooms, so they get one more round.
     void forgiveGivenUpRooms();
 
-    /// Writes off every pending target no standable position sees well; returns how many.
+    /// Writes off every pending target, of the one room planned for, that no standable position
+    /// sees well; returns how many.
     int writeOffUnseeable();
 
     /// The first stop of the shortest walk through the few @p options that together see the most.
@@ -107,8 +108,9 @@ private:
     /// Casts every camera's rays from (@p x, @p y); false when none reaches a target.
     bool castAll(double x, double y);
     /// Whether @p target counts: once focusing, only targets in rooms short of their share do.
-    [[nodiscard]] double counts(int target) const;
-    [[nodiscard]] double weight(TargetKind kind) const;
+    [[nodiscard]] bool counts(int target) const;
+    /// Works out what seeing each target is worth, as the rooms and the focus are.
+    void weighTargets();
     /// Gain of @p heading over targets no chosen heading covers yet; @p commit marks them chosen
     /// and adds them to @p seen.
     double headingGain(int heading, bool commit, std::vector<int>* seen);
@@ -126,22 +128,23 @@ private:
     std::vector<CameraRays>   views_;
     std::vector<std::uint8_t> short_room_;  // By room label.
     std::vector<std::uint8_t> predicted_any_;
-    GridGeometry              geometry_;
-    cv::Mat                   room_labels_;
-    cv::Mat                   floor_;
-    cv::Mat       pending_;  // CV_8U, 255 where a floor or face cell or a surface is due.
-    PlannerParams params_;
-    int           count_;
-    int           only_room_     = 0;  // Plan inside this room alone; 0 for anywhere.
-    int           pending_count_ = 0;
-    int           current_room_  = 0;
-    int           per_heading_   = 1;
-    int           room_count_    = 0;
-    float         well_seen_     = 0.0F;
-    bool          has_rooms_;
-    bool          room_has_work_ = false;
-    bool          any_short_     = false;
-    bool          room_short_    = false;  // The robot's own room is short.
+    /// Per target, what seeing it is worth: every ray of every heading of every candidate asks.
+    std::vector<double> worth_;
+    GridGeometry        geometry_;
+    cv::Mat             room_labels_;
+    cv::Mat             pending_;  // CV_8U, 255 where a floor or face cell or a surface is due.
+    PlannerParams       params_;
+    int                 count_;
+    int                 only_room_     = 0;  // Plan inside this room alone; 0 for anywhere.
+    int                 pending_count_ = 0;
+    int                 current_room_  = 0;
+    int                 per_heading_   = 1;
+    int                 room_count_    = 0;
+    float               well_seen_     = 0.0F;
+    bool                has_rooms_;
+    bool                room_has_work_ = false;
+    bool                any_short_     = false;
+    bool                room_short_    = false;  // The robot's own room is short.
 };
 
 }  // namespace canopy::detail

@@ -55,7 +55,7 @@ TEST(CoverageMap, WhatWasSeenLongAgoIsUnsearchedToASearch)
     coverage.integrate(image, camera.intrinsics, pose, 1000.0);
     const cv::Mat labels(world.cells.size(), CV_32S, cv::Scalar(1));
     const auto    floor_seen = [&](double now_s) {
-        return coverage.tally(labels, 1, now_s)[1].floor_seen;
+        return coverage.tally(labels, 1, coverage.freshSince(now_s))[1].floor_seen;
     };
     const int seen = coverage.tally(labels, 1)[1].floor_seen;
     ASSERT_GT(seen, 100);

@@ -57,12 +57,14 @@ def stamp_of(path: str | Path) -> tuple[int, int]:
     return info.st_ino, info.st_mtime_ns
 
 
-def read_config(config: Path) -> tuple[set[str], dict[str, str], list[str], float]:
-    """Known labels, synonyms (other word -> the table's), room types and the voxel size.
+def read_config(
+    config: Path,
+) -> tuple[set[str], dict[str, str], list[str], dict[str, str], float]:
+    """Known labels, synonyms (other word -> the table's), room types, words for them and the voxel.
 
     They are read from canopy's config and the detector's word list.
     """
-    labels, synonyms, types, voxel = set(), {}, [], 0.04
+    labels, synonyms, types, room_words, voxel = set(), {}, [], {}, 0.04
     if VOCABULARY.exists():
         with open(VOCABULARY) as stream:
             body = yaml.safe_load(stream) or {}
@@ -78,6 +80,9 @@ def read_config(config: Path) -> tuple[set[str], dict[str, str], list[str], floa
         for word, others in (body.get("synonyms") or {}).items():
             for other in others:
                 synonyms[other.lower()] = word
+        for room_type, others in (body.get("room_words") or {}).items():
+            for other in others:
+                room_words[other.lower()] = room_type
     # For worlds saved before world.yaml carried it: the size canopy maps objects at.
     params = config / "canopy.yaml"
     if params.exists():
@@ -87,14 +92,18 @@ def read_config(config: Path) -> tuple[set[str], dict[str, str], list[str], floa
             objects = (node or {}).get("ros__parameters", {}).get("objects") or {}
             voxel = float(objects.get("voxel", voxel))
     # A hallway is typed by its shape, not the table.
-    return labels, synonyms, sorted(set(types) | {"hallway"}), voxel
+    return labels, synonyms, sorted(set(types) | {"hallway"}), room_words, voxel
 
 
 def read_map(directory: Path) -> dict[str, Any]:
-    """map.yaml and map.pgm: resolution, origin, size, and the PNG the page draws with its CRC."""
-    with open(directory / "map.yaml") as stream:
+    """The floor plan: resolution, origin, size, and the PNG the page draws with its CRC.
+
+    A world from before floor_plan.yaml has its plan in map.yaml.
+    """
+    plan = directory / "floor_plan.yaml"
+    with open(plan if plan.exists() else directory / "map.yaml") as stream:
         meta = yaml.safe_load(stream)
-    data = (directory / meta.get("image", "map.pgm")).read_bytes()
+    data = (directory / meta["image"]).read_bytes()
     fields = []
     at = 0
     while len(fields) < 4:

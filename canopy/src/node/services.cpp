@@ -26,6 +26,9 @@ namespace
 /// Widest standoff an approach request may ask for, m.
 constexpr double kMaxStandoff = 10.0;
 
+/// How far before a room too narrow to stand in the robot may stand to look into it, m.
+constexpr double kBeforeRoomM = 2.0;
+
 }  // namespace
 
 std::vector<SearchMatch> WorldModelNode::matchObjects(
@@ -112,6 +115,11 @@ std::optional<ObjectQuery> WorldModelNode::queryOf(
             return std::nullopt;
         }
         query.relation_object = other->id;
+        query.text            = thingAsked(request.query, request.relation, *other);
+        if (query.text != request.query)
+        {
+            query.embedding.clear();  // Of words that are no longer asked for.
+        }
     }
     return query;
 }
@@ -137,13 +145,25 @@ void WorldModelNode::onFindObjects(
         response->scores.push_back(static_cast<float>(matches[i].score));
     }
     response->found = !matches.empty() && matches.front().score >= search_.found_score;
+    for (const ToldThing& thing : *snapshot->told)
+    {
+        if (!query->text.empty() &&
+            (containsWord(query->text, thing.words) || containsWord(thing.words, query->text)))
+        {
+            std::ranges::move(
+                toldMessages(*snapshot, thing, query->now_s),
+                std::back_inserter(response->told));
+        }
+    }
 
     // What share of the searched rooms the camera has seen: a "no" is only as good as this.
     // What was seen longer ago than coverage.max_age_s may have changed: it counts as unsearched.
+    const double                     now_s   = now().seconds();
+    const double                     fresh_s = snapshot->coverage->freshSince(now_s);
     const std::vector<CoverageTally> tallies = snapshot->coverage->tally(
         snapshot->rooms->labels(),
         static_cast<int>(snapshot->rooms->rooms().size()),
-        now().seconds());
+        fresh_s);
     const Room* in_room = request->room.empty() ? nullptr : snapshot->rooms->byText(request->room);
     double      seen    = 0.0;
     double      total   = 0.0;
@@ -162,7 +182,7 @@ void WorldModelNode::onFindObjects(
     {
         response->message = "no room called '" + request->room + "'";
     }
-    else if (request->query_embedding.empty() && namesNothing(request->query, search_.everything_words))
+    else if (query->embedding.empty() && namesNothing(query->text, search_.everything_words))
     {
         // Asked for everything, the count is the answer, whatever the list is cut to.
         response->message = std::format(
@@ -171,11 +191,19 @@ void WorldModelNode::onFindObjects(
             request->room.empty() ? "" : " in " + request->room,
             matches.size() > limit ? std::format("; the first {} listed", limit) : "");
     }
+    else if (const auto passing = whoPasses(*snapshot, query->text))
+    {
+        response->message = *passing;
+    }
     else if (!response->found)
     {
-        response->message = "not in the " +
-                            std::to_string(static_cast<int>(100.0 * response->searched_coverage)) +
-                            "% of the searched area the camera has seen";
+        // Told without its time, a small share reads as a map hardly seen.
+        response->message = std::format(
+            "not in the {}% of the searched area the cameras saw{}",
+            static_cast<int>(100.0 * response->searched_coverage),
+            std::isfinite(fresh_s) ?
+                std::format(" in the last {:.3g} h", (now_s - fresh_s) / 3600.0) :
+                "");
     }
 
     // The rooms of what is listed, in the words they are called by, so a reader need not guess
@@ -251,8 +279,15 @@ void WorldModelNode::onGetApproachPose(
     const canopy_msgs::srv::GetApproachPose::Request::SharedPtr&  request,
     const canopy_msgs::srv::GetApproachPose::Response::SharedPtr& response) const
 {
-    const auto snapshot = world();
-    const auto robot    = robotPose();
+    const auto asker = robotNamed(request->robot);
+    if (!asker)
+    {
+        response->message = noRobot(request->robot);
+        return;
+    }
+    const RobotFeed& body     = robots_[*asker];
+    const auto       snapshot = world();
+    const auto       robot    = robotPose(*asker);
     if (snapshot->cells.empty() || !robot)
     {
         response->message = snapshot->cells.empty() ? "no map yet" : "no robot pose on TF yet";
@@ -262,7 +297,7 @@ void WorldModelNode::onGetApproachPose(
     reach.compute(
         snapshot->plan,
         snapshot->geometry,
-        planner_params_.walkClearance(),
+        body.planner.walkClearance(),
         robot->x,
         robot->y);
 
@@ -270,21 +305,32 @@ void WorldModelNode::onGetApproachPose(
     std::string target_id;
     if (const Room* room = snapshot->rooms->byText(request->target))
     {
-        // A room: its most open spot, facing along the walk to it.
-        const auto spot = reach.mostOpenSpot(snapshot->rooms->labels(), room->region.label);
-        if (!spot || spot->clearance_m < approach_params_.robot_radius)
+        // A room: its most open spot, facing along the walk to it. One too narrow to stand in is
+        // looked into from before it.
+        const cv::Mat& labels = snapshot->rooms->labels();
+        const double   needed = body.approach.robot_radius;
+        const auto     inside = reach.mostOpenSpot(labels, room->region.label);
+        const bool     fits   = inside && inside->clearance_m >= needed;
+        const auto     spot   = fits ? std::optional(inside->cell) :
+                                       reach.spotBefore(labels, room->region.label, needed, kBeforeRoomM);
+        if (!spot)
         {
-            response->message = room->name + " has no reachable open spot";
+            response->message =
+                room->name + " has no reachable open spot, nor is there one before it";
             return;
         }
-        const double x                 = snapshot->geometry.centreX(spot->cell.x);
-        const double y                 = snapshot->geometry.centreY(spot->cell.y);
+        const double x = snapshot->geometry.centreX(spot->x);
+        const double y = snapshot->geometry.centreY(spot->y);
+        const auto   ahead =
+            fits ? Eigen::Vector2d(x - robot->x, y - robot->y) :
+                     Eigen::Vector2d(room->region.centroid_x - x, room->region.centroid_y - y);
         response->success              = true;
         response->target_id            = room->id;
         response->pose.header.frame_id = map_frame_;
         response->pose.header.stamp    = now();
-        response->pose.pose            = poseOf(x, y, 0.0, std::atan2(y - robot->y, x - robot->x));
-        response->message              = "the middle of " + room->name;
+        response->pose.pose            = poseOf(x, y, 0.0, std::atan2(ahead.y(), ahead.x()));
+        response->message              = fits ? "the middle of " + room->name :
+                                                "before " + room->name + ", which is too narrow to stand in";
         return;
     }
 
@@ -347,7 +393,7 @@ void WorldModelNode::onGetApproachPose(
         snapshot->geometry,
         footprint,
         request->standoff,
-        approach_params_);
+        body.approach);
     if (!pose)
     {
         response->message = "no reachable spot near " + target_id;
@@ -416,8 +462,11 @@ void WorldModelNode::onCleanUp(const std_srvs::srv::Trigger::Response::SharedPtr
     {
         markChanged();
     }
+    // With the building known, what stands in an open room says whether it is two.
+    const bool parted = partRooms();
     response->success = true;
-    response->message = std::format("removed {} objects", removed.size());
+    response->message =
+        std::format("removed {} objects{}", removed.size(), parted ? ", parted rooms by use" : "");
 }
 
 void WorldModelNode::onSave(const std::shared_ptr<rmw_request_id_t>& header)

@@ -200,6 +200,7 @@ void WorldModelNode::drainSources()
             read.push_back(&source);
         }
     }
+    passObservations();
     bool scanned = false;
     for (SourceView& view : batch_.views())
     {
@@ -254,47 +255,53 @@ void WorldModelNode::drainSources()
 void WorldModelNode::createRobots()
 {
     robots_.clear();
+    planners_.clear();
     claims_.reset();
-    if (robot_names_.empty())
+    const bool alone = robot_names_.empty();
+    for (const std::string& id : alone ? std::vector<std::string>{ "" } : robot_names_)
     {
-        robots_.push_back({ .id            = {},
-                            .base_frame    = base_frame_,
-                            .odom_topic    = "odom",
-                            .motion        = {},
-                            .odometry_sub  = nullptr,
-                            .pace          = PaceKeeper(pace_mode_, pace_idle_s_),
-                            .noted_pace    = std::nullopt,
-                            .self_frames   = self_frames_,
-                            .self_margin_m = self_margin_m_ });
-        return;
-    }
-    for (const std::string& id : robot_names_)
-    {
-        if (id.empty() || std::ranges::count(robot_names_, id) > 1)
+        if (!alone && (id.empty() || std::ranges::count(robot_names_, id) > 1))
         {
             throw ConfigError(std::format("robots: '{}' is empty or listed twice", id));
         }
-        const Params params = scopedParams("robot." + id);
-        robots_.push_back(
-            { .id            = id,
-              .base_frame    = params.get<std::string>("base_frame", id + "/base_footprint"),
-              .odom_topic    = params.get<std::string>("odom_topic", id + "/odom"),
-              .motion        = {},
-              .odometry_sub  = nullptr,
-              .pace          = PaceKeeper(pace_mode_, pace_idle_s_),
-              .noted_pace    = std::nullopt,
-              .self_frames   = params.get("self_frames", std::vector<std::string>{}),
-              .self_margin_m = params.get("self_margin_m", self_margin_m_) });
-        if (const auto unread = params.unread(); !unread.empty())
+        const Params own = alone ? Params("robot", {}) : scopedParams("robot." + id);
+        const auto   of  = [&](const char* key, const std::string& single) {
+            return alone ? single : own.get(key, std::format("{}/{}", id, single));
+        };
+        RobotFeed& robot = robots_.emplace_back(
+            RobotFeed{ .id            = id,
+                       .base_frame    = of("base_frame", alone ? base_frame_ : "base_footprint"),
+                       .odom_topic    = of("odom_topic", "odom"),
+                       .pace          = PaceKeeper(pace_mode_, pace_idle_s_),
+                       .self_frames   = own.get("self_frames", self_frames_),
+                       .self_margin_m = own.get("self_margin_m", self_margin_m_) });
+        readBody(own, robot);
+        if (const auto unread = own.unread(); !unread.empty())
         {
-            throw ConfigError(std::format("robot.{} has keys canopy does not read", id));
+            throw ConfigError(
+                std::format("robot.{} has a key canopy does not read: {}", id, unread.front()));
         }
-        if (!(robots_.back().self_margin_m >= 0.0))
+        if (!(robot.self_margin_m >= 0.0))
         {
             throw ConfigError(std::format("robot.{}.self_margin_m must be 0 or above", id));
         }
     }
-    claims_ = std::make_unique<RoomClaims>(claim_timeout_s_);
+    if (!alone)
+    {
+        claims_ = std::make_unique<RoomClaims>(claim_timeout_s_);
+    }
+
+    route_params_.robot_radius = 0.0;
+    for (const RobotFeed& robot : robots_)
+    {
+        planners_.push_back({ .planner = ViewpointPlanner(robot.planner) });
+        planners_.back().planner.numberFrom(
+            static_cast<std::uint32_t>(planners_.size()),
+            static_cast<std::uint32_t>(robots_.size()));
+        // Every robot takes the lanes: they fit the widest.
+        route_params_.robot_radius =
+            std::max(route_params_.robot_radius, robot.planner.robot_radius);
+    }
 }
 
 std::optional<std::size_t> WorldModelNode::robotNamed(std::string_view id) const
@@ -306,6 +313,20 @@ std::optional<std::size_t> WorldModelNode::robotNamed(std::string_view id) const
     const auto found = std::ranges::find(robots_, id, &RobotFeed::id);
     return found != robots_.end() ? std::optional<std::size_t>(found - robots_.begin()) :
                                     std::nullopt;
+}
+
+std::string WorldModelNode::noRobot(std::string_view id) const
+{
+    std::string known;
+    for (const RobotFeed& robot : robots_)
+    {
+        known += known.empty() ? "" : ", ";
+        known += robot.id;
+    }
+    return std::format(
+        "no robot '{}'; {}",
+        id,
+        known.empty() ? "robots lists none" : "known: " + known);
 }
 
 void WorldModelNode::createStrategies()
@@ -331,7 +352,7 @@ void WorldModelNode::createStrategies()
                 throw ConfigError(
                     std::format("strategy.{} has keys it does not read: {}", name, keys));
             }
-            strategies.emplace(name, std::move(strategy));
+            strategies[name].strategy = std::move(strategy);
         }
     }
     if (!strategies_.front().contains(default_strategy_))

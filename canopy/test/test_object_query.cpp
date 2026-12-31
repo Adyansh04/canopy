@@ -102,6 +102,17 @@ TEST(ObjectQuery, FindsWhatRestsOnWhatStandsInAndWhatIsUnder)
     EXPECT_TRUE(kitchen.ids(related("", Relation::kOn, 99)).empty());
 }
 
+TEST(ObjectQuery, LeavesOutWhatSaysItsRelationAgain)
+{
+    const MappedObject table = object(5, "dining table", { 2.0, 1.0 }, 0.0, 0.75);
+    EXPECT_EQ(thingAsked("mug on the dining table", "on", table), "mug");
+    EXPECT_EQ(thingAsked("on O5", "on", table), "");
+    EXPECT_EQ(thingAsked("ON the table", "on", table), "");
+    EXPECT_EQ(thingAsked("lamp on wheels on the table", "on", table), "lamp on wheels");
+    EXPECT_EQ(thingAsked("mug on a tray", "on", table), "mug on a tray");
+    EXPECT_EQ(thingAsked("mug_4", "on", table), "mug_4");
+}
+
 TEST(ObjectQuery, FiltersByDistanceTimeBeliefAndStaleness)
 {
     Kitchen     kitchen;
@@ -129,6 +140,36 @@ TEST(ObjectQuery, FiltersByDistanceTimeBeliefAndStaleness)
     fresh.text          = "mug";
     fresh.include_stale = false;
     EXPECT_THAT(kitchen.ids(fresh), ::testing::ElementsAre(2));
+}
+
+TEST(ObjectQuery, RanksWhatIsNotWhereItWasLowerAndListsAGoneOneOnlyForItsOtherPlaces)
+{
+    Kitchen      kitchen;
+    MappedObject second = *kitchen.world.objects[1];
+    MappedObject fourth = *kitchen.world.objects[3];
+    ASSERT_EQ(second.label(), "mug");
+    second.state             = ObjectState::kStale;
+    fourth.state             = ObjectState::kRemoved;
+    kitchen.world.objects[1] = std::make_shared<const MappedObject>(second);
+    kitchen.world.objects[3] = std::make_shared<const MappedObject>(fourth);
+    ObjectQuery mug;
+    mug.text = "mug";
+    EXPECT_THAT(kitchen.ids(mug), ::testing::ElementsAre(2));
+    // It once stood elsewhere: somewhere to look.
+    fourth.expected          = { ExpectedPlace{} };
+    kitchen.world.objects[3] = std::make_shared<const MappedObject>(fourth);
+    const auto matches       = runQuery(kitchen.world, mug, {}, {});
+    ASSERT_EQ(matches.size(), 2U);
+    EXPECT_EQ(matches[0].object->id, 2);
+    EXPECT_DOUBLE_EQ(matches[0].score, 0.5);
+    EXPECT_EQ(matches[1].object->id, 4);
+    EXPECT_DOUBLE_EQ(matches[1].score, 0.25);
+    // Nobody asked for it by name, or a person said it is no object: not there.
+    ObjectQuery all;
+    EXPECT_THAT(kitchen.ids(all), ::testing::Not(::testing::Contains(4)));
+    fourth.removed_by        = "operator";
+    kitchen.world.objects[3] = std::make_shared<const MappedObject>(fourth);
+    EXPECT_THAT(kitchen.ids(mug), ::testing::ElementsAre(2));
 }
 
 TEST(ObjectQuery, RanksPlainTextAsTheSearchDoes)

@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 ROOM_TABLE = REPO / "canopy/config/room_types.yaml"
+# More words for an object, for a search to know: a longer list drifts to other things.
+MOST_OTHER_NAMES = 3
 
 
 @functools.cache
@@ -39,6 +41,9 @@ ROOM_SYNONYMS = {
     "closet": "storage room",
     "garage": "storage room",
     "utility": "storage room",
+    "warehouse hall": "warehouse",
+    "loading": "warehouse",
+    "lobby": "reception",
     "corridor": "hallway",
     "hall": "hallway",
     "entry": "hallway",
@@ -74,15 +79,21 @@ def prompt_for(task: str, n_images: int, context: Mapping[str, Any]) -> str:
         votes = votes_in(context, "labels")
         if not votes:
             raise ValueError("an object's context needs the detector's labels")
-        views = "The image shows" if n_images == 1 else f"The {n_images} images show"
+        views = (
+            "The image shows one indoor object"
+            if n_images == 1
+            else f"The {n_images} images show one indoor object from different sides"
+        )
         # The detector's label comes last and only for label_ok: named up front, it anchors the
         # model, which then calls a fridge a cabinet because the detector did.
         # Never "a robot saw": shown too little, a small model answers with the prompt's words.
         return (
-            f"{views} one indoor object, cut out of a camera image on a grey background.\n\n"
+            f"{views}, cut out of a camera image on a grey background.\n\n"
             "Answer in JSON:\n"
             "- name: what the object is, judged from the image alone: a common noun of 1 to 3 "
             'words, singular and lower case, such as "office chair", "mug" or "floor lamp".\n'
+            "- other_names: at most 3 more nouns that people use for this same object, such as "
+            '"couch" for a sofa; none that fit another kind of object.\n'
             "- caption: one short sentence on how it looks: colour, material, notable parts.\n"
             "- label_ok: an object detector, which is often wrong, called it "
             f'"{next(iter(votes))}". True if that is a fair name for what you see, else false.\n'
@@ -115,6 +126,12 @@ def answer_schema(task: str) -> dict[str, Any]:
     }
     if task == "room":
         properties["room_type"] = {"type": "string", "enum": list(_room_types())}
+    else:
+        properties["other_names"] = {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": MOST_OTHER_NAMES,
+        }
     return {"type": "object", "properties": properties, "required": list(properties)}
 
 
@@ -162,8 +179,13 @@ def parse_answer(text: str, task: str) -> dict[str, Any]:
     room_type = room_type_of(fields.get("room_type")) if task == "room" else ""
     if task == "object" and not name:
         raise ValueError(f"the answer names no object: {text[:200]!r}")
+    listed = fields.get("other_names")
+    others = [_noun(other) for other in listed] if isinstance(listed, list) else []
     return {
         "name": name or room_type,
+        "other_names": [other for other in dict.fromkeys(others) if other and other != name][
+            :MOST_OTHER_NAMES
+        ],
         "caption": " ".join(str(fields.get("caption") or "").split())[:300],
         "label_ok": str(fields.get("label_ok")).strip().lower() in ("true", "yes", "1"),
         "room_type": room_type,

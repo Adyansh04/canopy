@@ -12,11 +12,13 @@ find_package(nav2_msgs REQUIRED)
 find_package(nav2_ros_common REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_action REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 
 # The nodes, for runners that link them and register them with a node of their own.
 add_library(canopy_behaviors SHARED
   src/look_around.cpp
+  src/look_stop.cpp
   src/registration.cpp
   src/ros_handle.cpp
   src/service_nodes.cpp
@@ -31,6 +33,7 @@ target_link_libraries(canopy_behaviors PUBLIC
   ${canopy_msgs_TARGETS}
   ${geometry_msgs_TARGETS}
   ${nav2_msgs_TARGETS}
+  ${std_msgs_TARGETS}
   ${std_srvs_TARGETS}
 )
 
@@ -81,6 +84,7 @@ ament_export_dependencies(
   nav2_ros_common
   rclcpp
   rclcpp_action
+  std_msgs
   std_srvs
 )
 

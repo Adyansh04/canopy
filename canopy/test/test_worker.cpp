@@ -5,6 +5,7 @@
 #include <chrono>
 #include <future>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -40,9 +41,9 @@ TEST(Worker, RefusesJobsBeyondItsCapacity)
 {
     std::promise<void> release;
     auto               gate = release.get_future().share();
+    std::promise<void> started;  // Outlives the worker, whose thread may still be setting it.
     Worker             worker("canopy_test", 2);
     // The first job holds the thread, so the next two wait in the queue and fill it.
-    std::promise<void> started;
     ASSERT_TRUE(worker.post([&] {
         started.set_value();
         gate.wait();
@@ -69,6 +70,16 @@ TEST(Worker, RunsWhatIsQueuedBeforeItStops)
         }
     }
     EXPECT_EQ(ran.load(), 5);
+}
+
+TEST(Worker, AJobThatFailsEndsOnlyItself)
+{
+    std::atomic<int> ran{ 0 };
+    Worker           worker("canopy_test", 10);
+    ASSERT_TRUE(worker.post([] { throw std::runtime_error("no such picture"); }));
+    ASSERT_TRUE(worker.post([&] { ++ran; }));
+    worker.flush();
+    EXPECT_EQ(ran.load(), 1);
 }
 
 TEST(Worker, RunsJobsOffTheCallersThread)

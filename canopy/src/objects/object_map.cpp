@@ -21,8 +21,33 @@ using detail::thinned;
 using detail::touching;
 using detail::trimmedRange;
 
-std::string MappedObject::label() const
+double MappedObject::standsSince() const
 {
+    double since = first_seen;
+    for (const ExpectedPlace& place : expected)
+    {
+        since = place.why == ExpectedPlace::Why::kStoodHere ? std::max(since, place.since) : since;
+    }
+    return since;
+}
+
+const ExpectedPlace* MappedObject::cameFrom() const
+{
+    const ExpectedPlace* last = nullptr;
+    for (const ExpectedPlace& place : expected)
+    {
+        if (place.why == ExpectedPlace::Why::kStoodHere &&
+            (last == nullptr || place.since > last->since))
+        {
+            last = &place;
+        }
+    }
+    return last;
+}
+
+const std::string& MappedObject::label() const
+{
+    static const std::string none;
     if (!operator_label.empty())
     {
         return operator_label;
@@ -31,7 +56,7 @@ std::string MappedObject::label() const
         std::max_element(votes.begin(), votes.end(), [](const auto& a, const auto& b) {
             return a.second < b.second;
         });
-    return best == votes.end() ? std::string{} : best->first;
+    return best == votes.end() ? none : best->first;
 }
 
 float MappedObject::confidence() const
@@ -52,6 +77,7 @@ float MappedObject::confidence() const
 
 ObjectMap::ObjectMap(ObjectMapParams params)
   : params_(std::move(params))
+  , supports_(params_.support_labels.begin(), params_.support_labels.end())
 {}
 
 std::uint64_t ObjectMap::keyOf(const Eigen::Vector3d& point) const
@@ -70,10 +96,10 @@ SurvivalPrior ExistenceParams::priorFor(std::string_view label) const
     {
         if (labels[i] == label)
         {
-            return { .mean_life_s = mean_life_s[i] };
+            return { .mean_life_s = mean_life_s[i], .staying = staying_share };
         }
     }
-    return { .mean_life_s = default_mean_life_s };
+    return { .mean_life_s = default_mean_life_s, .staying = staying_share };
 }
 
 void ObjectMap::setReliabilities(std::vector<SensorReliability> reliabilities)
@@ -243,72 +269,88 @@ std::vector<const MappedObject*> ObjectMap::glimpses() const
     return out;
 }
 
+void ObjectMap::relocate(MappedObject& object, const Eigen::Isometry3d& to) const
+{
+    for (std::uint64_t& key : object.voxels)
+    {
+        key = keyOf(to * centreOf(key));
+    }
+    std::ranges::sort(object.voxels);
+    object.voxels.erase(
+        std::unique(object.voxels.begin(), object.voxels.end()),
+        object.voxels.end());
+    if (object.box_pinned)
+    {
+        const Eigen::Vector3d centre(object.box_centre.x(), object.box_centre.y(), 0.0);
+        object.box_centre = (to * centre).head<2>();
+        object.box_yaw += std::atan2(to.linear()(1, 0), to.linear()(0, 0));
+    }
+    refreshShape(object);
+}
+
+double ObjectMap::bottomOf(const MappedObject& object)
+{
+    heights_.clear();
+    for (const std::uint64_t key : object.voxels)
+    {
+        heights_.push_back(centreOf(key).z());
+    }
+    if (heights_.empty())
+    {
+        return object.z_min;
+    }
+    const auto tenth = heights_.begin() + static_cast<std::ptrdiff_t>(heights_.size() / 10);
+    std::nth_element(heights_.begin(), tenth, heights_.end());
+    return std::max(object.z_min, *tenth - (0.5 * params_.voxel));
+}
+
+bool ObjectMap::restsOn(const Footprint& box, double bottom, const MappedObject& under) const
+{
+    return isSupport(under.label()) && under.box_size.prod() > box.size.prod() &&
+           bottom >= under.top - params_.support_below &&
+           bottom <= under.top + params_.support_above &&
+           detail::within(under.box(), box.centre, params_.support_margin);
+}
+
+int ObjectMap::supportOf(const Footprint& box, double bottom) const
+{
+    double best_top = -1.0;
+    int    support  = 0;
+    for (const MappedObject& under : objects_)
+    {
+        // An object has a footprint no larger than its own, so it is no support of itself.
+        if (under.state != ObjectState::kRemoved && under.top > best_top &&
+            restsOn(box, bottom, under))
+        {
+            best_top = under.top;
+            support  = under.id;
+        }
+    }
+    return support;
+}
+
 void ObjectMap::relateSupports()
 {
     ++version_;
-    // A mask's edge drags a little of what an object stands on into its voxels: its bottom is
-    // where nine in ten of them lie above, not its lowest voxel.
-    std::vector<double> bottoms(objects_.size());
-    std::vector<double> heights;
-    for (std::size_t slot = 0; slot < objects_.size(); ++slot)
+    for (MappedObject& object : objects_)
     {
-        heights.clear();
-        for (const std::uint64_t key : objects_[slot].voxels)
-        {
-            heights.push_back(centreOf(key).z());
-        }
-        if (heights.empty())
-        {
-            bottoms[slot] = objects_[slot].z_min;
-            continue;
-        }
-        const auto tenth = heights.begin() + static_cast<std::ptrdiff_t>(heights.size() / 10);
-        std::nth_element(heights.begin(), tenth, heights.end());
-        bottoms[slot] = std::max(objects_[slot].z_min, *tenth - (0.5 * params_.voxel));
-    }
-    for (std::size_t slot = 0; slot < objects_.size(); ++slot)
-    {
-        MappedObject& object   = objects_[slot];
-        const double  bottom   = bottoms[slot];
-        object.support         = 0;
-        double       best_top  = -1.0;
-        const double footprint = object.box_size.x() * object.box_size.y();
-        for (const MappedObject& under : objects_)
-        {
-            if (under.id == object.id || under.state == ObjectState::kRemoved ||
-                !isSupport(under.label()) || under.box_size.x() * under.box_size.y() <= footprint)
-            {
-                continue;
-            }
-            if (bottom < under.top - params_.support_below ||
-                bottom > under.top + params_.support_above)
-            {
-                continue;
-            }
-            const Eigen::Vector2d offset      = object.box_centre - under.box_centre;
-            const double          c           = std::cos(under.box_yaw);
-            const double          s           = std::sin(under.box_yaw);
-            const double          side_margin = params_.support_margin;
-            if (std::abs((c * offset.x()) + (s * offset.y())) >
-                    (0.5 * under.box_size.x()) + side_margin ||
-                std::abs((-s * offset.x()) + (c * offset.y())) >
-                    (0.5 * under.box_size.y()) + side_margin)
-            {
-                continue;
-            }
-            if (under.top > best_top)
-            {
-                best_top       = under.top;
-                object.support = under.id;
-            }
-        }
+        object.support = supportOf(object.box(), bottomOf(object));
     }
 }
 
-bool ObjectMap::isSupport(const std::string& label) const
+bool ObjectMap::isSupport(std::string_view label) const
 {
-    return std::find(params_.support_labels.begin(), params_.support_labels.end(), label) !=
-           params_.support_labels.end();
+    // An "office desk" is a desk and a "desk chair" a chair: the last words say what a thing is.
+    while (!supports_.contains(label))
+    {
+        const std::size_t space = label.find(' ');
+        if (space == std::string_view::npos)
+        {
+            return false;
+        }
+        label.remove_prefix(space + 1);
+    }
+    return true;
 }
 
 std::vector<Surface> ObjectMap::surfaces() const

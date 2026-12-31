@@ -145,15 +145,16 @@ void planFiveViewpoints(benchmark::State& state, const std::string& type)
     auto                  rooms    = std::make_shared<RoomModel>();
     rooms->resegment(cells, geometry, {});
     WorldSnapshot snapshot;
-    snapshot.geometry                = geometry;
-    snapshot.cells                   = cells;
-    snapshot.plan                    = cells;
-    snapshot.rooms                   = rooms;
-    const cv::Mat        floor_known = cells == kFree;
-    const RoomTypeTable  types;
-    const SearchParams   search;
-    const ApproachParams approach;
-    StrategyRegistry     registry;
+    snapshot.geometry                   = geometry;
+    snapshot.cells                      = cells;
+    snapshot.plan                       = cells;
+    snapshot.rooms                      = rooms;
+    const cv::Mat           floor_known = cells == kFree;
+    const RoomTypeTable     types;
+    const SearchParams      search;
+    const ApproachParams    approach;
+    const ExpectationParams expectation;
+    StrategyRegistry        registry;
     registerBuiltinStrategies(registry);
     for (auto _ : state)
     {
@@ -177,7 +178,8 @@ void planFiveViewpoints(benchmark::State& state, const std::string& type)
                                         .now_s       = 0.0,
                                         .room_types  = &types,
                                         .search      = &search,
-                                        .approach    = &approach };
+                                        .approach    = &approach,
+                                        .expectation = &expectation };
             const StrategyPlan planned = strategy->next(context);
             if (planned.plan.status != PlanStatus::kViewpoint)
             {

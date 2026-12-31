@@ -73,6 +73,7 @@ class MirrorsCanopyTest(unittest.TestCase):
             (node,) = yaml.safe_load(stream).values()
         cleanup = node["ros__parameters"]["cleanup"]
         self.assertEqual(review.FLOOR_TOP, cleanup["floor_top"])
+        self.assertEqual(review.FLOOR_EXTENT, cleanup["floor_extent"])
         self.assertEqual(review.FLAT_LABELS, set(cleanup["flat_labels"]))
         self.assertEqual(review.FLOOR_STANDING, cleanup["floor_standing"])
         self.assertEqual(review.PIECE_SHARE, cleanup["fragment_share"])
@@ -82,7 +83,7 @@ class MirrorsCanopyTest(unittest.TestCase):
 class EditorTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(tempfile.mkdtemp(prefix="canopy_editor_test_"))
-        for name in ("world.yaml", "objects.bin", "map.pgm", "map.yaml"):
+        for name in ("world.yaml", "objects.bin", "floor_plan.pgm", "floor_plan.yaml"):
             shutil.copy(EXAMPLE / name, self.directory / name)
         self.world = edits.World(self.directory)
 
@@ -109,6 +110,40 @@ class EditorTest(unittest.TestCase):
         self.assertEqual({i: set(r["_voxels"]) for i, r in again.objects.items()}, before)
         self.assertEqual(again.rooms.keys(), self.world.rooms.keys())
         self.assertEqual(again.map["width"], self.world.map["width"])
+
+    def test_tells_the_page_the_words_for_a_rooms_type(self):
+        view = self.world.view()
+        self.assertEqual(view["room_words"]["corridor"], "hallway")
+        self.assertLessEqual(set(view["room_words"].values()), set(view["room_types"]))
+
+    def test_shows_where_else_an_object_may_be_and_keeps_it(self):
+        place = {
+            "why": "stood_here",
+            "centre": [1.5, 2.5],
+            "size": [0.4, 0.3],
+            "yaw": 0.5,
+            "z": [0.7, 0.9],
+            "since": 100.0,
+            "times": 2,
+            "last_empty": 90.0,
+        }
+        record = self.an_object("bowl")
+        # Of the last somebody said the room, no more.
+        kitchen = {"why": "told", "room": "R2", "since": 200.0, "times": 1, "detail": "Ana"}
+        record["expected"] = [
+            place,
+            {**place, "why": "told", "support": 3, "last_empty": 101.0},
+            kitchen,
+        ]
+        record["may_be"] = [17, 18]
+        again = self.reopened()
+        shown = next(o for o in again.view()["objects"] if o["id"] == record["id"])
+        self.assertEqual(shown["may_be"], [17, 18])
+        before, told, somewhere = shown["expected"]
+        self.assertEqual((somewhere["room"], somewhere["size"]), ("R2", None))
+        self.assertEqual((before["why"], before["times"], before["support"]), ("stood_here", 2, 0))
+        self.assertEqual((before["empty"], told["empty"]), (False, True))
+        self.assertEqual(again.objects[record["id"]]["expected"], record["expected"])
 
     def test_keys_round_trip_the_way_canopy_makes_them(self):
         key = geometry.key_of(-3.21, 7.5, 0.83, 0.04)
@@ -274,12 +309,76 @@ class EditorTest(unittest.TestCase):
         cleared = self.world.rooms[room]
         self.assertEqual((cleared["type_source"], cleared["type_confidence"]), ("", 0.0))
 
+    def test_takes_a_plans_rooms_and_gives_them_back(self):
+        before = {i: dict(room) for i, room in self.world.rooms.items()}
+        living = max(before.values(), key=lambda room: len(geometry.lattice(room["outline"])))
+        xs, ys = zip(*living["outline"], strict=True)
+        middle = (min(ys) + max(ys)) / 2.0
+        # The living room is two on the plan, the south one larger by a metre.
+        south, north = (
+            [[min(xs), low], [max(xs), low], [max(xs), high], [min(xs), high]]
+            for low, high in ((min(ys), middle + 0.5), (middle + 0.5, max(ys)))
+        )
+        plan = {
+            "op": "plan",
+            "rooms": [
+                {"name": "Lounge", "outline": south, "type": "Living Room"},
+                {"name": "Dining corner", "outline": north},
+            ],
+        }
+        self.world.apply(plan)
+        lounge = self.world.rooms[living["id"]]
+        self.assertEqual((lounge["name"], lounge["drawn"]), ("Lounge", south))
+        self.assertEqual((lounge["type"], lounge["type_source"]), ("living room", "operator"))
+        self.assertTrue(geometry.inside(south, lounge["x"], lounge["y"]))
+        (made,) = set(self.world.rooms) - set(before)
+        self.assertEqual(self.world.rooms[made]["name"], "Dining corner")
+        self.assertEqual(self.world.rooms[made]["type"], "")
+        # Unless somebody typed it, a room the plan does not type is canopy's to type again.
+        self.world.apply({"op": "plan", "rooms": [{"name": "Lounge", "outline": south}]})
+        self.assertEqual(self.world.rooms[living["id"]]["type"], "living room")
+        self.world.undo()
+
+        self.world.undo()
+        self.assertEqual(self.world.rooms, before)
+        self.world.redo()
+        self.assertEqual(self.world.rooms[made]["drawn"], north)
+
+        # One hands its shape back to the walls; the other survives the file.
+        self.world.apply({"op": "room_walls", "room": living["id"]})
+        self.assertNotIn("drawn", self.world.rooms[living["id"]])
+        with self.assertRaises(edits.EditError):
+            self.world.apply({"op": "room_walls", "room": living["id"]})
+        self.world.save()
+        again = edits.World(self.directory)
+        self.assertEqual(again.rooms[made]["drawn"], north)
+        self.assertGreater(again.next_room, int(made[1:]))
+
+    def test_a_plans_room_takes_the_place_of_those_it_covers(self):
+        living = max(self.world.rooms.values(), key=lambda r: len(geometry.lattice(r["outline"])))
+        everything = [corner for room in self.world.rooms.values() for corner in room["outline"]]
+        xs, ys = zip(*everything, strict=True)
+        whole = [[min(xs), min(ys)], [max(xs), min(ys)], [max(xs), max(ys)], [min(xs), max(ys)]]
+        self.world.apply({"op": "plan", "rooms": [{"name": "Hall", "outline": whole}]})
+        self.assertEqual([r["name"] for r in self.world.rooms.values()], ["Hall"])
+        self.assertIn(living["id"], self.world.rooms)
+        self.world.undo()
+        self.assertGreater(len(self.world.rooms), 3)
+        for rooms in ([], [{"name": "x", "outline": [[0, 0], [1, 1]]}], [{"outline": "square"}]):
+            with self.assertRaises(edits.EditError):
+                self.world.apply({"op": "plan", "rooms": rooms})
+
     def test_flags_the_floor_and_takes_checked_things_off_the_list(self):
         slab = self.add("table", z_min=0.0, z_max=0.08)
         self.world.apply({"op": "check", "id": slab, "checked": False})
         flagged = {s["id"]: s for s in review.suggestions(self.world) if s["kind"] == "object"}
         self.assertIn("flat on the floor: the floor itself?", flagged[slab]["reasons"])
         self.assertTrue(flagged[slab]["phantom"])
+        # Too small for floor, as canopy's own clean-up has it.
+        shoe = self.add("shoe", z_min=0.0, z_max=0.08, size=[0.3, 0.12])
+        self.world.apply({"op": "check", "id": shoe, "checked": False})
+        reasons = {s["id"]: s["reasons"] for s in review.suggestions(self.world)}
+        self.assertNotIn("flat on the floor: the floor itself?", reasons.get(shoe, []))
         self.world.apply({"op": "check", "id": slab})
         self.assertNotIn(slab, {s["id"] for s in review.suggestions(self.world)})
 
@@ -315,11 +414,27 @@ class EditorTest(unittest.TestCase):
         (self.directory / "world.yaml").unlink()
         self.assertTrue(self.world.view()["objects"])
 
+    def test_keeps_what_canopy_saves_after_the_objects(self):
+        path = self.directory / "objects.bin"
+        path.write_bytes(path.read_bytes() + b"other sides")
+        world = edits.World(self.directory)
+        world.apply({"op": "name", "id": self.an_object()["id"], "name": "the tall one"})
+        world.save()
+        self.assertTrue(path.read_bytes().endswith(b"other sides"))
+
+    def test_reads_the_plan_of_a_world_from_before_floor_plan_yaml(self):
+        size = self.world.view()["map"]["width"]
+        for suffix in ("pgm", "yaml"):
+            (self.directory / f"floor_plan.{suffix}").rename(self.directory / f"map.{suffix}")
+        meta = self.directory / "map.yaml"
+        meta.write_text(meta.read_text().replace("floor_plan.pgm", "map.pgm"))
+        self.assertEqual(edits.World(self.directory).view()["map"]["width"], size)
+
     def test_a_new_floor_plan_has_another_crc(self):
         crc = self.world.view()["map"]["crc"]
-        plan = bytearray((self.directory / "map.pgm").read_bytes())
+        plan = bytearray((self.directory / "floor_plan.pgm").read_bytes())
         plan[-1] ^= 0xFF
-        (self.directory / "map.pgm").write_bytes(bytes(plan))
+        (self.directory / "floor_plan.pgm").write_bytes(bytes(plan))
         edits.World(self.directory).save()
         self.assertNotEqual(self.world.view()["map"]["crc"], crc)
 
@@ -346,6 +461,23 @@ class EditorTest(unittest.TestCase):
         [made] = [r for r in again.objects.values() if r["name"] == "the tall one"]
         self.assertEqual(made["label"], "wardrobe")
         self.assertNotEqual(made["id"], lamp)
+
+    def test_edits_a_plans_room_again_under_the_id_it_has_then(self):
+        store = [[90, 90], [93, 90], [93, 94], [90, 94]]
+        self.world.apply({"op": "plan", "rooms": [{"name": "Store", "outline": store}]})
+        (mine,) = (i for i, room in self.world.rooms.items() if room["name"] == "Store")
+        self.world.apply({"op": "room_name", "room": mine, "name": "Cellar"})
+        # canopy gives the id to a room of its own meanwhile.
+        canopy = edits.World(self.directory)
+        shed = [[x + 20, y] for x, y in store]
+        canopy.apply({"op": "plan", "rooms": [{"name": "Shed", "outline": shed}]})
+        self.assertEqual(canopy.rooms[mine]["name"], "Shed")
+        canopy.save()
+        self.assertIn("made 2 of 2", self.world.rebase())
+        again = self.reopened()
+        self.assertEqual(again.rooms[mine]["name"], "Shed")
+        (cellar,) = (r for r in again.rooms.values() if r["name"] == "Cellar")
+        self.assertEqual(cellar["drawn"], store)
 
     def test_refuses_a_file_that_is_no_canopy_world(self):
         data = bytearray((self.directory / "objects.bin").read_bytes())

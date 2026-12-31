@@ -56,7 +56,7 @@ WorldLock::~WorldLock()
     }
 }
 
-std::string setAsideWorld(const std::string& directory, std::string& aside)
+std::string setAsideWorld(const std::string& directory, std::string& aside, bool with_views)
 {
     const std::filesystem::path root(directory);
     const std::filesystem::path to = root / ("unfit-" + std::to_string(std::time(nullptr)));
@@ -72,12 +72,16 @@ std::string setAsideWorld(const std::string& directory, std::string& aside)
                               "coverage.bin",
                               "map.pgm",
                               "map.yaml",
+                              "floor_plan.pgm",
+                              "floor_plan.yaml",
                               "semantic_map.png",
                               "wall_hits.png",
                               "scene_graph.json",
-                              "crops" })
+                              "crops",
+                              "views" })
     {
-        if (std::filesystem::exists(root / name))
+        const bool stays = !with_views && std::string_view(name) == "views";
+        if (!stays && std::filesystem::exists(root / name))
         {
             std::filesystem::rename(root / name, to / name, error);
             if (error)

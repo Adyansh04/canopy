@@ -14,15 +14,19 @@
     <button id="undo" title="Undo (Ctrl+Z)">Undo</button>
     <button id="redo" title="Redo (Ctrl+Y)">Redo</button>
     <button id="add" title="Draw a box for an object the models missed">Add object</button>
+    <button id="load-plan" title="Take rooms and their names from a drawn floor plan, an image">Floor plan…</button>
+    <input id="plan-file" type="file" accept="image/*" hidden>
     <button id="reload" title="Discard unsaved edits and read the world from disk again">Reload</button>
     <button id="save" class="primary" title="Write world.yaml and objects.bin (Ctrl+S)">Save</button>
   </header>
   <main>
     <div id="stage">
+      <canvas id="plan"></canvas>
       <canvas id="map"></canvas>
       <div id="hint" class="hint"></div>
     </div>
     <aside>
+      <section id="plan-section" hidden></section>
       <section id="selection"><p class="muted">Click an object or a room on the map.</p></section>
       <section>
         <h2>Review <span id="review-count" class="badge"></span></h2>
@@ -46,6 +50,6 @@
   <footer id="status" role="status"></footer>
   <datalist id="labels"></datalist>
   <datalist id="room-types"></datalist>
-  <script src="/app.js"></script>
+  <script type="module" src="/app.js"></script>
 </body>
 </html>

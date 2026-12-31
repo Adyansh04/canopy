@@ -28,6 +28,14 @@ saving) and wires them to topics and services.
 - A room keeps its id (`R3`) when SLAM redraws the map.
 - `rooms.split: false` makes the whole free space one room, for a site hall that columns and
   stacked material would otherwise cut into rooms.
+- An open room that people call two is two (`room_uses`): at the clean-up, a straight line along the
+  walls parts it when what stands on the two sides fits two types, such as a kitchen and a living
+  room (`open_plan` in `config/room_types.yaml`), far better than all of it fits one
+  (`rooms.uses.min_gain`). The line is saved with the world. A room an operator typed stays whole.
+- A room can also be drawn: the [map editor](../editor) takes outlines and names from the building's
+  floor plan. Such a room is what its outline holds, up to the walls the map has within
+  `rooms.drawn_slack` (0.45 m) of its lines, so a plan need not be exact, and up to the line where
+  no wall is. It keeps its id, name and outline in every later map, and nothing parts it further.
 - A room's type comes from the objects in it (a bed makes a bedroom), or from the describer when
   they leave it in doubt, until more of them settle on another type. A long, narrow room is a
   hallway whatever stands in it.
@@ -71,29 +79,42 @@ Along the way:
   a localiser's decimetre drift. An embedding agrees only when close (`objects.kin_similarity`):
   crops of unlike things still look alike to an image embedder, and a bowl must not join its
   table.
+- **A pose that is off is put right first** (`frame_alignment`): when most things a still frame
+  shows, on different furniture, are out of place by one and the same step and turn, it is the
+  localiser that drifted, not the things that moved (`objects.align.*`). A table moved with all that
+  stands on it speaks with one voice, and stays a move.
 - **Two sightings confirm an object.** Two cameras catching the same instant count once; until the
   second sighting the object is hidden, and the camera pass goes back to look again.
 - Parts of one object seen from different sides merge when they touch. Two that a frame shows side
   by side, each with a mask of its own, stay two however close they stand (a row of cubes), until
   one mask covers both. Tables and shelves, which one frame shows in pieces, merge all the same.
 - Whether an object is still there is a belief, a persistence filter: detections raise it, a view
-  that sees through where it stood lowers it, and time wears it down by its label's mean lifetime
-  (`objects.existence.*`). A camera's frames of one stop count as one look
-  (`objects.view_absence_gap_s`), as a LiDAR's scans do. Below `stale_below` the object is stale,
-  below `remove_below` removed, once a view has seen through where it stood since it was last
-  detected: time alone only lowers the belief, which `~/objects` reports as `existence`.
+  that sees through where it stood lowers it, and time wears it down by its label's mean lifetime,
+  to no less than the share of things nobody ever moves (`objects.existence.*`): on a map months
+  old, too, one look alone strikes nothing off. A camera's frames of one stop count as one look
+  (`objects.view_absence_gap_s`), as a LiDAR's scans do, which judge nothing narrower than
+  `objects.position_tolerance`. Below `stale_below` the object is stale, below `remove_below`
+  removed, once a view has seen through where it stood since it was last detected: time alone only
+  lowers the belief, which `~/objects` reports as `existence`.
 - A still view clears the voxels it sees more than `objects.miss_margin` past, so a box shrinks
   where part of an object went. An object it occludes keeps its voxels and its belief. Seen past or
   through means the whole voxel, not its centre: a small object's top lies up to half a voxel under
   that, and a far view grazing it would strike the object off (`objects.*_pose_error_rad` widen the
   test by how far a view's pose may be off).
-- An object found elsewhere after it went missing keeps its id when it has the same label (or
-  embedding) and is in the same room, the nearest such one if several went: a `moved` event records
-  both places. Missing takes two looks through its place since it was last detected
-  (`objects.relink_misses`), or a belief below `objects.existence.stale_below`: one look can see
-  past a small object. Without them, both stay, as two tables would. A tracked box that shifts
-  `objects.move_distance` is a move only once clear of where it was: a sofa's box, growing as more
-  of it is seen, is not.
+- **An object found elsewhere after it went missing keeps its id** when it has the same label (or
+  embedding) and is in the same open space, rooms with no door between them; the only one of its
+  kind also in another room. A `moved` event records both places. Missing takes two looks through
+  its place since it was last detected (`objects.relink_misses`), or a belief below
+  `objects.existence.stale_below`: one look can see past a small object. Without them, both stay, as
+  two tables would.
+- Of several gone and several found, the best story for all of them together counts
+  (`move_matching`): how far each would have been moved, and how alike their sizes, colours (from
+  the best view) and looks (embeddings of up to four sides) are. When the next best story is within
+  `objects.move_margin_m`, nothing tells them apart: each found one says which it may be (`may_be`)
+  under an id of its own, until a look or a word does. While a like one of the same space has not
+  been looked at since, the verdict waits for that look, at most `objects.move_settle_s`.
+- A tracked box that shifts `objects.move_distance` is a move only once clear of where it was: a
+  sofa's box, growing as more of it is seen, is not.
 - A frame taken while the base moves only shows what is gone and seeds candidates; confirming an
   object, its box, its crop and coverage need still frames (`moving.*`).
 - A LiDAR scan shows what is gone as a camera view does, weighted by the scan source's
@@ -103,9 +124,13 @@ Along the way:
   (`moving.max_angular_speed`) shows nothing.
 - An object no mask has outlined, from a LiDAR or a 3D detector, takes its crop from the first
   still camera frame that shows it whole, and the describer names it from that.
+- The describer sees an object from up to three sides (`object_crops`): its best view, and the best
+  one of each side a camera has shown it from since. A better view or a new side asks again. A name
+  an operator gave stays.
 - Furniture boxes snap to the outline the map shows under them, so an approach pose is computed
-  from where the sofa really is. It stands square to a side, as near its middle as a short walk
-  allows, and at a corner only when no side is clear (`approach.*` in `config/canopy.yaml`).
+  from where the sofa really is. A saved map still shows what has left its place since; that outline
+  goes to no neighbour. A pose stands square to a side, as near its middle as a short walk allows,
+  and at a corner only when no side is clear (`approach.*` in `config/canopy.yaml`).
 
 ### What robots pick up and put down (`object_map`, `~/report_handling`)
 
@@ -115,7 +140,7 @@ each naming the hand by its TF frame:
 | Report | What canopy does |
 |---|---|
 | `picked` | Takes the object off the map into the hand: by its id, else the one nearest to the hand, whatever it is called. The words decide between two about as near, and name the one it took when nothing on the map is at the hand; where they match nothing either, it is a new object under them. Nothing misses it where it stood, and what a camera sees at the hand is not taken for a new one. It is shown where the hand is, with `held_by`. |
-| `placed` | Stands it under the hand, on the highest support there or the floor, with its id and a belief of `objects.placed_belief` (0.6). The next thing of its kind seen within `objects.placed_reach_m` is it, in whatever room, and gives its exact place and shape; until then the detector is asked for the words it was picked under, and it takes more than one view past that spot to call it gone. |
+| `placed` | Stands it under the hand, on the highest support there or the floor, with its id and a belief of `objects.expected.belief` (0.6). The next thing of its kind seen within `objects.expected.reach_m` (0.5 m) is it, in whatever room, and gives its exact place and shape; until then the detector is asked for the words it was picked under, and it takes more than one view past that spot to call it gone. |
 | `lost` | For one dropped, or a place that failed: it is stale under where the hand was, and found again as any moved object is. |
 
 - The history gets `picked` and `placed` events, so "where is the mug" has its answer at once.
@@ -126,19 +151,141 @@ each naming the hand by its TF frame:
   the detector took it for, and so are the parts of that mask that have masks of their own, such as
   fingers. For a gripper whose frame lies between its fingers, the margin is half its opening.
 
+### Where things may be (`expected_place`, `~/tell_place`)
+
+An object that is not where the map has it is seldom anywhere: it rode along on a moved table, went
+back to where it usually stands, or somebody knows. canopy keeps such places with each object
+(`expected` in `canopy_msgs/WorldObject`), and saves them with the world:
+
+| `why` | Where | What it means |
+|---|---|---|
+| `put_down` | under the hand that let go of it | The object is taken to be there, unseen, with a belief of `objects.expected.belief`. |
+| `rode_along` | at its place on the table, shelf or other support that was moved | The same. Of the ways round the support may have been put down, the one that agrees with what has been seen on it since is taken, else the least turn. The place follows the support while its box firms up. What a look found gone while the support still stood there stays behind. |
+| `stood_here` | where it stood before each move | A place to look at once it is gone from where it was last seen. A place on a support moves with the support. |
+| `seen_then` | where an old picture shows it (`~/search_views`) | A place to look at. |
+| `told` | on an object, at a point or somewhere in a room, as a person said (`~/tell_place`) | A place to look at first. Where a camera last showed it, the object is believed no more than `objects.expected.doubted` (0.1). |
+
+- A guess (the first two) goes the way of any object: a look that finds its place empty lowers the
+  belief, until it is stale and then removed. The next sighting settles it, and what a person had
+  said before that sighting too.
+- One found at an expected place keeps its id, in whatever room and however long it has been gone.
+- What is left of the belief in an object's own place is shared among the other places, by how often
+  it stood there (a person's word counts `told_weight` times one stay) and by the rest of the
+  building. A still look that sees a place empty takes its share away; time gives it back within
+  `return_h`.
+- Words a person says of something nobody has mapped ("my keys are in the bedroom") are kept with
+  the place, and a search for those words starts there.
+
+### Pictures of what was seen (`view_store`, `~/search_views`)
+
+The map holds what a detector was asked for. A picture holds the rest: canopy keeps one of each new
+outlook from standstill, with its depth and the camera's pose, in `views/` under `world_dir`.
+
+- `~/search_views` looks through them for any words with a segmenter (`views.segmenter`, such as
+  canopy_perception's), the newest of each outlook, one at a time (in a large building the
+  `views.max_searched` that differ most, about 6 s with SAM 3.1), so that the live detector keeps
+  its share of the machine. A find has a place on the map, as it was then, and the id of the object
+  the map has there, if any. With `keep`, one the map has not becomes a place to look at
+  (`seen_then`): the detector is asked for the words from then on, and a close look confirms it as
+  an object.
+- `~/get_view` shows a picture, or the best one of an object with nothing before it.
+- The files take at most `views.max_mb` (2 GB, at about 0.3 MB each); the oldest go first.
+  `~/forget_views` deletes those that show a room, or of a time, with the objects' crops, also when
+  none are kept any more; while a saved world waits for its map it refuses. `views.enabled: false`
+  keeps none.
+
+### What has changed (`change_report`, `~/change_report`)
+
+A report since a moment, or since a saved world was resumed, names each object once with what became
+of it, room by room, with a picture of its place from before and from after:
+
+| Change | When |
+|---|---|
+| `moved` | It stands elsewhere, or is in a robot's hand. |
+| `missing` | Looks past its place found it gone: one or two for what nobody has seen for days, more for what was just seen. |
+| `replaced` | The same, and something that came later stands there; or something that fills its place whole does. |
+| `new` | It appeared since, and which missing object it may be. |
+| `unseen` | Nobody knows: its place was not looked at, was hidden (and by what), shows something no detector called by this name, or was seen past too seldom to tell. |
+
+- A look counts how much of an object's place it showed and how much something nearer hid. Too
+  little in view is no absence: the object stays believed, and the look is kept with it
+  (`WorldObject.look_shown`, `look_hidden`, `hidden_by`).
+- Two things of one size that were swapped are told apart when what stands there is called something
+  the object never was and looks nothing like it, by its embedding or colours. Another name alone is
+  the same thing, taken for something else.
+- `~/judge_change` takes a person's word on a change: still there, gone, no such thing, not the same
+  one, or which missing thing a new one is (`same_as`). It counts until the next look, but two
+  things a person has told apart are never taken for one again.
+
 ### Finding things (`query`, `object_search`)
 
 - A query matches an object's id (`O12`), or its label or name in the room table's words: full
-  marks. A label or name holding the query, or held by it, scores less, the caption less again,
-  and a runner-up label by its share of the votes. Each further word of the query that the label,
-  name or caption holds adds a little within the score: "green cube" puts the cube described
-  green before the other cubes. Equal scores go by id.
+  marks. A label or name holding the query, or held by it, scores less, another name the describer
+  gave it (`other_names`: "couch" for a sofa) less again, then the caption, and a runner-up label by
+  its share of the votes. Each further word of the query that the label, name or caption holds adds
+  a little within the score: "green cube" puts the cube described green before the other cubes.
+  Equal scores go by id.
 - A query embedding scores by cosine (`search.embedding_*`); the better of the two counts.
-- A stale object scores half. A query of only words such as "all the objects" lists everything.
+- A stale object scores half, and one struck off after looks a quarter: that one is listed only when
+  the query names it and there are other places it may be at. A query of only words such as "all the
+  objects" lists everything that is there, and so does one that only says its relation again: "on
+  the table", asked `on` that table.
 - Filters run before the scoring: the room, how recently it was seen, the belief that it is still
   there, a distance from a point or another object, and a relation to another object: `on`
   (resting on it), `in` (its centre inside the other's box) or `under` (below the other's top,
   within its footprint).
+
+### Keeping a moving thing in sight (`~/track`)
+
+The map is of things that stay. For one that moves, `~/track` takes words ("person", "cart") or an
+object's id, and until its time is over:
+
+- the robot's detectors look for that alone, in every frame they keep up with and while the robot
+  moves, so a frame costs one phrase rather than the whole list;
+- the sighting nearest to where the target should be by its last places is it, its colours telling
+  it from others of its kind (`track.gate`, `track.top_speed`);
+- one unseen for `track.lost_s` is taken up again wherever the likest thing shows.
+
+Its place goes out on `~/tracked`, for a robot that follows it; nothing of it goes into the map. It
+needs a detector that takes canopy's frames (`still_frames`). Whoever asks renews it with `for_s`,
+so one that dies leaves no detector busy.
+
+### People pass (`passing`)
+
+What a detector calls by one of `passing.labels` ("person" by default) passes and never stays.
+canopy asks the detectors for those words with every still frame, and for each one found:
+
+- it becomes no object, and an older world that holds one drops it when it is loaded;
+- its place goes out on `~/passing` with an id and a speed, and expires `passing.forget_s` after the
+  last sighting; RViz shows it as a fading column, and `find_objects` for "person" says in its
+  message where somebody was seen, or how long ago a camera last looked and saw nobody;
+- while they are in sight, that robot's cameras are looked through as often as when it explores, at
+  the routine pace too: who stands there stays on `~/passing`;
+- it is blurred past recognition, with a rim around it, in every picture canopy keeps or hands to
+  the describer, and its pixels have no depth there;
+- what it hides counts as not seen, so nothing behind it goes missing.
+
+A detector that reads the camera itself needs the words in its own list. Somebody a detector misses
+is in the picture as they are: keep `world_dir` accordingly, or turn `views.enabled` off.
+
+### Lanes for a route server (`route_graph`)
+
+Nav2's route server walks fixed lanes, which people draw by hand. canopy lays them on its floor plan
+with every save, in `route_graph.geojson`:
+
+- Places lie along the middle of the free floor, `route_graph.spacing` apart, and lanes join those
+  that see each other with room to spare beside the robot (`route_graph.margin`).
+- Two rooms are joined through the widest way between them, as near the middle of a doorway as it
+  goes. Where `planner.robot_radius` does not fit there is no lane, and floor that no lane can reach
+  has none.
+- Each place and lane carries its room (`room`), the room's type (`class`), and each lane its
+  narrowest `clearance`, m. Lanes through rooms of the types in `route_graph.slow_types` carry a
+  `speed_limit`, %. Nav2's `SemanticScorer` and `AdjustSpeedLimit` read `class` and `speed_limit`.
+- With `route_graph.server` set, the route server gets the graph when it comes up and each time it
+  changed (`<server>/set_route_graph`).
+
+`ros2 run canopy make_route_graph <map.yaml> <out.geojson> [robot radius]` lays the same lanes over
+any map on disk, without rooms.
 
 ### How often it looks (`frames/pace`, `frames/look`)
 
@@ -203,19 +350,26 @@ multi-threaded`, or the queries wait for fusion.
 | Pub | `~/detections_3d` | `vision_msgs/Detection3DArray` (latched): the same objects as boxes, id in `id`, label and belief in the hypothesis |
 | Pub | `~/coverage` | `nav_msgs/OccupancyGrid` for RViz: 90 still to see, 99 written off |
 | Pub | `~/floor_plan`, `~/walls` | `nav_msgs/OccupancyGrid` (latched): the saved floor plan, and the walls-only map |
-| Pub | `~/trail` | `nav_msgs/Path` (latched): where the robot has walked |
+| Pub | `~/trail` | `nav_msgs/Path` (latched): where the robot has walked; `~/<id>/trail` for each of several robots |
 | Pub | `~/markers` | `visualization_msgs/MarkerArray` for RViz: rooms, doorways, objects, viewpoints, the cameras' view on the floor |
 | Pub | `~/describe_requests` | `canopy_msgs/DescribeRequest`, with `describe:=true` |
-| Pub | `~/object_events` | `canopy_msgs/ObjectEvent`, reliable, keep last 200: each change to an object as it is fused (appeared, moved with where from, missing, seen again, removed, merged) |
+| Pub | `~/object_events` | `canopy_msgs/ObjectEvent`, reliable, keep last 200: each change to an object as it is fused (appeared, moved with where from, missing, seen again, removed, merged, rode along) |
 | Pub | `~/timing` | `diagnostic_msgs/DiagnosticArray` every `timing_period_s` (10 s): count, mean, p50, p90, p99 and maximum of the depth, mask, cloud, observations, state and plan work since the last, and each robot's pace with the keyframes given out |
+| Pub | `~/tracked` | `geometry_msgs/PoseStamped`, reliable: where the thing asked for on `~/track` was in each frame that showed it, map frame, facing the way it moves. Nothing comes while it is out of sight |
+| Pub | `~/passing` | `canopy_msgs/PasserArray`, reliable: the people in sight lately, each with an id, a place and a speed; [above](#people-pass-passing) |
+| Pub | `~/looked` | `std_msgs/Header`, reliable: since when each camera of a robot (`frame_id`, its base) has kept a still view. A robot that has turned somewhere to look may turn on once this is later than it stopped, rather than after a time long enough for any view |
 | Pub | `~/<camera>/still_request` | `canopy_msgs/DetectRequest`, reliable: that camera's keyframes, one per view from a still base and camera (`keyframe.*`, `pace.*`), while a detector with `still_frames` reads them, with the words to look for besides its list; each is kept with its depth and poses until its masks come back, so a slow detector's masks still land |
 | Pub | `~/<camera>/still_image` | `sensor_msgs/Image`, reliable: the same keyframes as plain images, to show a detector's masks on |
 | Srv | `~/next_viewpoint`, `~/report_viewpoint` | the exploration loop |
-| Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given, near a point or object, `on`, `in` or `under` another, seen since a time, believed above `min_existence`; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them; `searched_coverage` counts what the camera saw within `coverage.max_age_s` |
-| Srv | `~/object_history` | `canopy_msgs/ObjectHistory`: what happened to the objects a query names, oldest first: when each appeared, moved, went missing (looked at and not found), was seen again, removed, merged, picked or placed, and the object it may have become after a move |
+| Srv | `~/find_objects`, `~/get_approach_pose` | finding things: an object by id, label, name or free text, in a room when given, near a point or object, `on`, `in` or `under` another, seen since a time, believed above `min_existence`; an empty query, or one of only words such as "all the objects", lists every object there, and its message counts them; `searched_coverage` counts what the camera saw within `coverage.max_age_s`. For a room, `get_approach_pose` gives its most open spot, or one before it, facing in, when it is too narrow to stand in |
+| Srv | `~/object_history` | `canopy_msgs/ObjectHistory`: what happened to the objects a query names, oldest first: when each appeared, moved, went missing (looked at and not found), was seen again, removed, merged, rode along on a moved table, was picked, placed or told of, and the object it may have become after a move |
 | Srv | `~/look_now` | `canopy_msgs/LookNow`: looks at what the cameras show now and answers once it is in the world, with what changed and the objects it saw |
 | Srv | `~/set_pace` | `canopy_msgs/SetPace`: holds how often canopy looks, for a while |
+| Srv | `~/track` | `canopy_msgs/Track`: keeps one thing in sight for a while, moving or not, and says where it is on `~/tracked`; [above](#keeping-a-moving-thing-in-sight-track) |
 | Srv | `~/report_handling` | `canopy_msgs/ReportHandling`: a robot's hand has picked, placed or lost an object, which keeps its id through it |
+| Srv | `~/change_report`, `~/judge_change` | `canopy_msgs/ChangeReport`, `JudgeChange`: what is different since a moment and what could not be checked, with pictures, and a person's word on it |
+| Srv | `~/search_views`, `~/get_view`, `~/forget_views` | `canopy_msgs/SearchViews`, `GetView`, `ForgetViews`: the pictures kept, looked through for any words, shown, and deleted |
+| Srv | `~/tell_place` | `canopy_msgs/TellPlace`: where something is on a person's word, which a search looks at first and the next sighting settles |
 | Srv | `~/save` | `std_srvs/Trigger`: writes the world to `world_dir` (it also saves every minute while something changes), unless someone else changed it on disk since |
 | Srv | `~/reload` | `std_srvs/Trigger`: takes the world in `world_dir` as it is on disk now, e.g. after the map editor |
 | Srv | `~/clean_up` | `std_srvs/Trigger`: once exploring is over, marks removed what is surely not an object (the floor, a piece inside something far more seen), with the reason; the map editor can bring any back |
@@ -238,16 +392,18 @@ multi-threaded`, or the queries wait for fusion.
 
 | File | What it is |
 |---|---|
-| `map.pgm`, `map.yaml` | The floor plan, as `map_saver` writes it: SLAM's map with every room closed and furniture solid. |
-| `semantic_map.png` | That plan with rooms tinted and named, and every object's box and label. |
+| `map.pgm`, `map.yaml` | The map a robot localises on when it resumes this world: the one it was built on, as `map_saver` writes it, by its surfaces. What lies behind one is unknown, as a scan leaves it; filled in, it would draw a localiser into the furniture. |
+| `floor_plan.pgm`, `floor_plan.yaml` | The floor plan for people and the map editor: that map with every room closed and furniture solid. |
+| `semantic_map.png` | The plan with rooms tinted and named, and every object's box and label. |
 | `world.yaml` | Rooms and objects in plain text: ids, names, types, boxes, what rests on what, the newest `max_events` of what happened to them, and the words tasks had detectors look for. |
 | `objects.bin`, `coverage.bin`, `crops/` | Object voxels, what the camera has seen with the map SLAM made and when, and each object's best view. |
 | `wall_hits.png` | The LiDAR's returns at wall height, to rebuild the floor plan offline. |
+| `route_graph.geojson` | Lanes for Nav2's route server, [below](#lanes-for-a-route-server-route_graph). |
 | `scene_graph.json` | The building as a scene graph for tools outside ROS: rooms with outlines, doorways and neighbours, and the objects canopy shows, with their rooms, boxes, beliefs, last sightings and what each rests on. `schema/scene_graph.schema.json` (installed in the package's share) defines it as `canopy.scene_graph/1`. |
 
 A later run with the same `world_dir` on the same map picks all of it up and carries on. What an
-operator fixed with the [map editor](../editor) stays fixed: their labels, boxes and room types
-win over later votes, the room typer and the describer.
+operator fixed with the [map editor](../editor) stays fixed: their labels, boxes, room types and
+drawn rooms win over later votes, the room typer, the describer and the map's walls.
 
 Saved times go on in the loading run's clock. A simulation's clock starts again with each run, so
 the saved stamps move back by the wall-clock time since the save (`world.yaml`'s `saved`): beliefs
@@ -305,22 +461,35 @@ the nearest doorway, with the pockets last. A room it finished opens again when 
 more than `reopen_area_share`.
 
 `target_search` looks for the request's `target`, such as `mug`, and is refused without one. It
-first looks at each object the target names best from `verify_standoff_m` away (for "green cube", a
-cube described green rather than any cube), then takes a second look at each glimpse of one from
-where it was seen, then searches the rooms the target is likeliest in by `room_types.yaml` (the
-nearest of equals first), each with a look around on entering, and follows frontiers to rooms not
-mapped yet. A room where the target is less likely than `unlikely_share` of its likeliest room type
-waits until the frontiers are done. A match with no reachable spot near it yet is looked at once the
-map around it is known. It answers done with the find's `target_id` once a verify look within
-`verify_max_range_m` sees it again and leaves it believed above `found_belief`; when nothing is left
-to search, with a believed match no close look saw again (the answer says so); otherwise with no
-`target_id`.
+first looks, from `verify_standoff_m` away, at each place the target stands or may stand: at the
+objects it names best (for "green cube", a cube described green rather than any cube) and at the
+places those, or ones since gone, are expected at. The likeliest for the walk there comes first, a
+look counting as `look_cost_m` of walking. Then it takes a second look at each glimpse of one from
+where it was seen, searches the rooms the target is likeliest in, by what a person said and by
+`room_types.yaml` (the nearest of equals first), each with a look around on entering, and follows
+frontiers to rooms not mapped yet. Only what the cameras have seen since the search began counts as
+searched: in an explored building too, the robot goes and looks. A room where the target is less
+likely than `unlikely_share` of its likeliest room type waits until the frontiers are done. A place
+with no reachable spot near it yet is looked at once the map around it is known. It answers done
+with the find's `target_id` once a look within `verify_max_range_m` sees one and leaves it believed
+above `found_belief`; when nothing is left to search, with a believed match no close look saw again
+(the answer says so); otherwise with no `target_id`.
 
-`reverify` patrols a long session: it looks again at each object believed below `verify_below`,
-or, with `verify_unseen_s` above 0, not detected for that long, nearest first; a look that sees
-through an object's old place lets one found elsewhere keep its id. Then it looks around each room whose floor was seen within `coverage.max_age_s` on
-less than `fresh_floor_share` of it, from the room's most open spot. It answers done once nothing
-is left in doubt; the next request starts another patrol.
+`reverify` patrols a long session. Each look goes to the stand and heading that show the most worth
+looking at for the seconds of walking and looking: how likely a change is there, times what it
+matters (`importance`, by label). Worth a look are
+
+- what was seen only once, from where it was seen, before it is forgotten;
+- objects believed below `verify_below`, not detected for `verify_unseen_s` (when that is set), or
+  whose like has turned up elsewhere since they were seen;
+- the places a missing object may be at;
+- tops on which something was likely put down since they were last seen (`additions_mean_h`).
+
+One stand looks at all that stands together, and a thing the first look did not settle gets one more
+from elsewhere. Then it looks around each room whose floor the cameras saw too long ago
+(`coverage.max_age_s`, or `verify_unseen_s` when that is sooner). It ends when nothing is left, or
+after `budget_s`. A patrol or a search that nobody asks on for `pace.idle_s` is given up, and the
+next request begins another.
 
 Each viewpoint says what it is for in `kind`: `frontier`, `coverage`, `look_around`, `verify` or
 `reverify` (with the object in `target_id` when it is about one).
@@ -339,12 +508,24 @@ such tree.
 One canopy can serve several robots that share a map. List them in `robots`, such as
 `["a", "b"]`, each with `robot.<id>.base_frame` and `robot.<id>.odom_topic` (unset:
 `<id>/base_footprint` and `<id>/odom`), and name each source's robot in `source.<name>.robot`.
-A frame then counts only when its own robot's base was still. `next_viewpoint` plans for the robot
-its request's `robot` names, with strategies of its own, and refuses one canopy does not serve.
-`room_by_room` and `target_search` keep robots apart: a room a robot works in is its own until it
-finishes it or `claim_timeout_s` (120 s) passes without a plan there. Every object names the robot
-that saw it last (`robot`), and every event the robot whose source made it. `get_approach_pose`
-and the markers use the first robot.
+A frame then counts only when its own robot's base was still. Any `planner.*` and `approach.*` value
+can be a robot's own, under `robot.<id>.`; the rest it shares:
+
+```yaml
+robots: ["courier", "lifter"]
+robot.courier.planner.robot_radius: 0.25
+robot.lifter.planner.robot_radius: 0.55
+robot.lifter.approach.standoff: 0.80
+```
+
+`next_viewpoint` and `get_approach_pose` plan for the robot their request's `robot` names, by its
+own size, reach, speeds and cameras, and refuse one canopy does not serve: a robot is never sent
+through a door it does not fit. `room_by_room` and `target_search` keep robots apart: a room a robot
+works in is its own until it finishes it or `claim_timeout_s` (120 s) passes without a plan there.
+Rooms are described from what the robot that stood in them saw. Every object names the robot that
+saw it last (`robot`), and every event the robot whose source made it. In RViz each robot's next
+stop is as wide as the robot, and its path is on `~/<id>/trail`. The lanes for Nav2 fit the widest
+robot.
 
 ## Tools
 

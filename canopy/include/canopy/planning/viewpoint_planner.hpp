@@ -18,10 +18,11 @@
 
 #include <Eigen/Geometry>
 #include <cstdint>
-#include <functional>
 #include <opencv2/core.hpp>
 #include <optional>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "canopy/map/coverage_map.hpp"
@@ -139,8 +140,10 @@ struct Viewpoint
     double              cost   = 0.0;  ///< Predicted time, s.
     std::vector<int>    predicted;     ///< Target cells it should see; surfaces offset by cells.
     GridGeometry        grid;          ///< The grid `predicted` indexes.
-    bool                coverage = false;  ///< Of the camera pass, whose outcomes rooms count.
-    ViewpointKind       kind     = ViewpointKind::kCoverage;
+    /// When the newest thing seen before it was planned was seen, s: what is seen since is its.
+    double        seen_by_s = -std::numeric_limits<double>::infinity();
+    bool          coverage  = false;  ///< Of the camera pass, whose outcomes rooms count.
+    ViewpointKind kind      = ViewpointKind::kCoverage;
 };
 
 enum class PlanStatus : std::uint8_t
@@ -181,6 +184,16 @@ public:
 
     /// With none, coverage planning waits for one.
     void setCameras(std::vector<CameraModel> cameras) { cameras_ = std::move(cameras); }
+
+    /// Numbers its viewpoints @p first, @p first + @p step and so on: the planners of several
+    /// robots then give no number twice.
+    void numberFrom(std::uint32_t first, std::uint32_t step)
+    {
+        next_id_ = first;
+        id_step_ = step;
+    }
+
+    [[nodiscard]] const std::vector<CameraModel>& cameras() const { return cameras_; }
 
     [[nodiscard]] const PlannerParams& params() const { return params_; }
 
@@ -277,7 +290,7 @@ public:
     [[nodiscard]] Viewpoint glance(double x, double y, double heading)
     {
         Viewpoint viewpoint;
-        viewpoint.id       = next_id_++;
+        viewpoint.id       = nextId();
         viewpoint.x        = x;
         viewpoint.y        = y;
         viewpoint.headings = { heading };
@@ -331,10 +344,10 @@ private:
     /// True, with @p plan set to stuck, while the robot stands where it got stuck.
     bool stuck(const Pose2D& robot, Plan& plan);
     /// The first stop of the shortest walk through the few @p options that together see the
-    /// most, each target counted at @p worth; empty when fewer than two are worth a visit.
+    /// most, each target counted at its @p worth; empty when fewer than two are worth a visit.
     [[nodiscard]] std::optional<Viewpoint> tourStart(
         std::vector<Viewpoint> options, const GridGeometry& geometry,
-        const std::function<double(int)>& worth) const;
+        std::span<const double> worth) const;
     /// Index of the first of @p stops (not empty) on the shortest walk from the robot through
     /// them all: nearest first, then 2-opt, over walking distances.
     [[nodiscard]] std::size_t
@@ -343,7 +356,8 @@ private:
     void castRays(
         const CoverageMap& coverage, const CameraModel& camera, double x, double y,
         std::vector<Hit>& hits, std::vector<int>& offsets) const;
-    [[nodiscard]] double blacklistFactor(double x, double y) const;
+    [[nodiscard]] double        blacklistFactor(double x, double y) const;
+    [[nodiscard]] std::uint32_t nextId() { return std::exchange(next_id_, next_id_ + id_step_); }
     /// Numbers @p viewpoint and keeps it for its report.
     void                 issue(Viewpoint& viewpoint);
     [[nodiscard]] double turnTime(double from_yaw, std::vector<double>& headings) const;
@@ -357,6 +371,7 @@ private:
     TravelField field_;  // From the robot, over the map of the last request.
 
     std::uint32_t               next_id_    = 1;
+    std::uint32_t               id_step_    = 1;
     bool                        focusing_   = false;  // Past the rate cut, on the short rooms.
     bool                        last_round_ = false;  // Given-up rooms had their one more round.
     std::vector<Viewpoint>      issued_;

@@ -16,6 +16,7 @@
 #include "canopy/map/grid.hpp"
 #include "canopy/rooms/room_segmentation.hpp"
 #include "canopy/rooms/room_typing.hpp"
+#include "canopy/rooms/room_uses.hpp"
 
 namespace canopy
 {
@@ -31,7 +32,9 @@ struct Room
     double      type_confidence = 0.0;  ///< How sure whatever typed it was, 0 to 1.
     TypeSource  type_source     = TypeSource::kNone;
     bool        checked         = false;  ///< An operator reviewed it in a map editor.
-    Region      region;                   ///< Its region in the latest segmentation.
+    RoomOutline drawn;                    ///< Its outline as an operator drew it; empty when the
+                                          ///< walls alone shape it.
+    Region region;                        ///< Its region in the latest segmentation.
 };
 
 /// What survives about a room; its geometry is re-segmented from the map on load.
@@ -45,15 +48,17 @@ struct RoomRecord
     double      x               = 0.0;  ///< A point inside the room, to find it again, m.
     double      y               = 0.0;
     bool        checked         = false;  ///< An operator reviewed it; carried for tools.
-    /// Its outline when saved, map frame, for tools: loading re-segments the map instead.
-    std::vector<Eigen::Vector2d> outline;
+    RoomOutline drawn;                    ///< As Room::drawn; it shapes the room again on load.
+    /// Its outline when saved, for tools: loading re-segments the map instead.
+    RoomOutline outline;
 };
 
 /**
  * @class RoomModel
  * @brief The rooms of the map and the room label of every cell, kept across re-segmentation.
  * @details A region that continues one of the previous segmentation's keeps that room's id, name
- * and type; a new region gets the next id and an alias people can say ("room D").
+ * and type; a new region gets the next id and an alias people can say ("room D"). A room an
+ * operator drew keeps the outline, and is the region that fills it.
  */
 class RoomModel
 {
@@ -70,6 +75,29 @@ public:
         const cv::Mat& walls_only, const GridGeometry& geometry,
         const RoomSegmentationParams& params);
 
+    /**
+     * @brief Parts each open room that is two by what stands in it, such as a kitchen that opens
+     * onto the living room, and joins those that no longer are.
+     * @details The parts are rooms like any other, of one open space, and stay parted in every
+     * later segmentation. A room an operator typed, checked or drew is left as it is.
+     *
+     * @param walls_only As for resegment(), which this calls when a line changed.
+     * @param things     What stands in the building.
+     * @param yaw        The walls' yaw, rad.
+     * @return Whether any room was parted or joined.
+     */
+    bool partByUse(
+        const cv::Mat& walls_only, const GridGeometry& geometry,
+        const RoomSegmentationParams& params, const std::vector<Furnishing>& things, double yaw,
+        const RoomTypeTable& table, const RoomUseParams& uses);
+
+    /// The lines that part rooms by their use.
+    [[nodiscard]] const std::vector<RoomCut>& cuts() const { return cuts_; }
+
+    /// Takes what shaped a saved world's rooms beside its walls, the lines and the rooms among
+    /// @p records an operator drew, in place of the rooms there are; for the next resegment().
+    void restoreShapes(std::vector<RoomCut> cuts, const std::vector<RoomRecord>& records);
+
     /// Carries the room labels onto a grown or shifted grid, nearest cell.
     void resample(const GridGeometry& geometry);
 
@@ -77,6 +105,7 @@ public:
     void reserveIds(int next_room);
 
     /// Takes the names and types saved with a world onto the rooms that now contain their points.
+    /// Drawn rooms are left out of it: restoreShapes() brought them whole.
     void applyRecords(const std::vector<RoomRecord>& records);
 
     /// The rooms as saved: names, types and a point inside each.
@@ -101,6 +130,10 @@ public:
     /// The room label of the cell at (@p x, @p y), or of the nearest room within 1.5 m; 0 for none.
     [[nodiscard]] int labelAt(double x, double y) const;
 
+    /// A number the rooms of one open space share, those with no door between them, at (@p x, @p y)
+    /// as labelAt() places it; 0 outside every room.
+    [[nodiscard]] int openSpaceAt(double x, double y) const;
+
     /// The room with region label @p label, or nullptr.
     [[nodiscard]] const Room* byLabel(int label) const;
 
@@ -123,11 +156,19 @@ public:
     [[nodiscard]] std::uint64_t version() const { return version_; }
 
 private:
-    std::vector<Room> rooms_;  // rooms_[i] has region label i + 1.
-    cv::Mat           labels_;
-    GridGeometry      geometry_;
-    int               next_room_ = 1;
-    std::uint64_t     version_   = 0;
+    /// The rooms somebody drew: those on the map, then those beyond_ it.
+    [[nodiscard]] std::vector<Room> drawnRooms() const;
+    /// Whether an operator typed, checked or drew @p room, so that nothing parts or joins it.
+    [[nodiscard]] static bool isSettled(const Room& room);
+
+    std::vector<Room>    rooms_;   // rooms_[i] has region label i + 1.
+    std::vector<Room>    beyond_;  // Drawn, with no free floor inside on this map yet.
+    std::vector<RoomCut> cuts_;
+    std::vector<int>     spaces_;  // The lowest region label of each room's open space.
+    cv::Mat              labels_;
+    GridGeometry         geometry_;
+    int                  next_room_ = 1;
+    std::uint64_t        version_   = 0;
 };
 
 }  // namespace canopy
