@@ -188,6 +188,9 @@ private:
     /// Has the cameras that have any of @p missed in view look again: a LiDAR sees small things
     /// with a ray or two, so where a camera can look it has the say.
     void askCameras(std::span<const int> missed, double stamp);
+    /// Has the other sources that have observed any of @p missed read again soon, also at the
+    /// routine pace: a camera looks often, and would outvote what one of them still sees.
+    void askSources(std::span<const int> missed);
     /// A LiDAR scan's returns into the wall band.
     void integrateScan(const ScanView& scan);
     /// Creates the subscriptions, each camera's topics among them.
@@ -240,13 +243,13 @@ private:
         CameraFeed(std::string feed_name, bool credits_coverage, double history_s);
 
         std::string name;
-        std::size_t place  = 0;  // Its place in cameras_, as looks name it.
-        SourceId    source = 0;  // Its place among the sources.
-        std::size_t robot  = 0;  // Index into robots_ of its robot.
+        std::size_t place = 0;  // Its place in cameras_, as looks name it.
+        std::size_t robot = 0;  // Index into robots_ of its robot.
         std::string depth_topic;
         std::string info_topic;
         std::string color_topic;
         std::string masks_topic;
+        SourceId    source      = 0;      // Its place among the sources.
         bool        coverage    = true;   // Its depth credits camera coverage.
         bool        mount_moves = false;  // On an arm: read again where held.
         // Its detector takes the stream, so that masks come of a robot that walks, too.
@@ -284,10 +287,10 @@ private:
         KeyframeChooser streamed;
         KeyframeChooser saved;  // Which of its frames are kept as pictures.
         double          fused_s = -std::numeric_limits<double>::infinity();  // The last answer's.
-        // The next still frame is a keyframe whatever the rules say: a second look's first.
-        bool force_keyframe = false;
         // Its newest still frame that a detector gets, or whose detections were used, s.
         double kept_s = -std::numeric_limits<double>::infinity();
+        // The frame whose detections nobody waits for any more: they did not come in time, s.
+        double given_up_s = -std::numeric_limits<double>::infinity();
 
         /// Something reads its keyframes.
         [[nodiscard]] bool keyframesRead() const
@@ -295,15 +298,23 @@ private:
             return still_pub->get_subscription_count() > 0 ||
                    request_pub->get_subscription_count() > 0;
         }
+
+        /// Its detector does answer, as far as anybody has waited for it.
+        [[nodiscard]] bool answers() const { return fused_s > given_up_s; }
+
+        /// The detections of its newest still frame are out.
+        [[nodiscard]] bool awaitsDetections() const { return kept_s > fused_s && answers(); }
     };
 
     /// A source besides the cameras, as it runs.
     struct SourceFeed
     {
         std::unique_ptr<SourceAdapter> adapter;
+        SourceId                       id    = 0;  // Its place among the sources.
         std::size_t                    robot = 0;  // Index into robots_ of its robot.
         double taken_s = -std::numeric_limits<double>::infinity();  // When it was last read.
-        // What it left in doubt then: something seen once, and objects it did not find.
+        // What is in doubt: something it saw once then, and objects it did not find, or that
+        // another did not since.
         bool             glimpsed = false;
         std::vector<int> missed;
     };
@@ -316,6 +327,25 @@ private:
         std::size_t   robot   = 0;
         double        until_s = 0.0;
         TargetTracker tracker;
+    };
+
+    /// The new frames a robot's cameras take at the viewpoint it is sent to, for one whose look
+    /// decides something.
+    struct PlannedLook
+    {
+        StopLook stop;
+        int      target  = 0;      ///< What it looks at, by id; 0 for nothing mapped.
+        bool     awaited = false;  ///< The next plan waits for it.
+    };
+
+    /// A request for a viewpoint that waits for what the robot's last look shows.
+    struct WaitingPlan
+    {
+        std::shared_ptr<rmw_request_id_t>                   header;
+        canopy_msgs::srv::NextViewpoint::Request::SharedPtr request;
+        std::size_t                                         robot = 0;
+        std::map<std::size_t, double> frames;  // By camera: the one whose detections it needs, s.
+        double                        deadline_s = 0.0;
     };
 
     /// A look a task asked for, until it is answered.
@@ -343,10 +373,15 @@ private:
     void onOdometry(std::size_t robot, const nav_msgs::msg::Odometry::ConstSharedPtr& odometry);
     void onDescription(const canopy_msgs::msg::Description::ConstSharedPtr& description);
 
-    /// Hands the plan to the planner's thread; the reply goes out once the plan is back.
+    /// Hands the plan to the planner's thread; the reply goes out once the plan is back. A strategy
+    /// that plans by what the last look found waits for that first, unless it has @p waited.
     void onNextViewpoint(
         const std::shared_ptr<rmw_request_id_t>&                   header,
-        const canopy_msgs::srv::NextViewpoint::Request::SharedPtr& request);
+        const canopy_msgs::srv::NextViewpoint::Request::SharedPtr& request, bool waited = false);
+    /// Plans for the requests whose detections have come, or did not in time.
+    void stepWaitingPlans();
+    /// Answers the waiting requests, those of @p robot alone when given, that there is no plan now.
+    void abandonPlans(const std::string& why, std::optional<std::size_t> robot = std::nullopt);
     void onReportViewpoint(
         const canopy_msgs::srv::ReportViewpoint::Request::SharedPtr&  request,
         const canopy_msgs::srv::ReportViewpoint::Response::SharedPtr& response);
@@ -372,6 +407,11 @@ private:
     void onTellPlace(
         const canopy_msgs::srv::TellPlace::Request::SharedPtr&  request,
         const canopy_msgs::srv::TellPlace::Response::SharedPtr& response);
+    /// The objects a person's word is about, those on the map first: one, several that go by its
+    /// words alike, or none that is mapped. @p problem is set where it names nothing.
+    [[nodiscard]] std::vector<const MappedObject*> toldOf(
+        const WorldSnapshot& world, const canopy_msgs::srv::TellPlace::Request& request,
+        std::string& problem) const;
     /// The place a word names, @p height high, m, for an object of that height; nullopt with
     /// @p problem set when it names none.
     [[nodiscard]] std::optional<ExpectedPlace> toldPlace(
@@ -498,8 +538,11 @@ private:
     /// only those a detector of keyframes would have been asked for.
     [[nodiscard]] bool
     takesStreamed(CameraFeed& camera, const std::string& frame, double stamp, FrameMotion motion);
-    /// Tells the keyframe rules and the looks what a still frame's detections left in doubt.
-    void noteLooked(CameraFeed& camera, double stamp, bool streamed, const FusionOutcome& fused);
+    /// Tells the keyframe rules and the looks what a still frame's detections left in doubt; @p
+    /// base is where the robot's base stood, map frame.
+    void noteLooked(
+        CameraFeed& camera, double stamp, const std::optional<Eigen::Isometry3d>& base,
+        bool streamed, const FusionOutcome& fused);
     /// Answers the looks that have seen enough, and those out of time.
     void stepLooks();
     /// Publishes what @p look changed, saves if it asked for that, and answers it.
@@ -523,10 +566,14 @@ private:
 
     /// Integrates queued depth frames and masks old enough for their transform to exist.
     void integratePending();
-    /// Stops forcing a keyframe at a second look's spot.
-    void endSecondLook(std::size_t robot);
-    /// Whether the base stood at the second look being walked to when @p stamp.
-    [[nodiscard]] bool atSecondLook(std::size_t robot, double stamp) const;
+    /// Has the cameras of @p robot take new frames at @p viewpoint, by @p rule each way it faces.
+    void planLook(std::size_t robot, const Viewpoint& viewpoint, LookRule rule, bool awaited);
+    /// What the planned look of @p robot needs from where its base stands, map frame, the way it
+    /// faces; null where that is not its viewpoint.
+    [[nodiscard]] Look* lookFrom(std::size_t robot, const std::optional<Eigen::Isometry3d>& base);
+    /// The cameras that the planned look of @p robot waits for, while the robot stands at it: those
+    /// whose detectors answer.
+    [[nodiscard]] std::vector<std::size_t> stillLooking(std::size_t robot);
     /// Publishes the colour frames up to @p horizon that are keyframes, and keeps them.
     void takeKeyframes(CameraFeed& camera, double horizon);
     /// Notes the still frame @p camera kept at @p stamp, and says since when each of its robot's
@@ -705,6 +752,7 @@ private:
         std::size_t                           asker = 0;  // Index into robots_ of who asked.
         std::string                           target;     // What a search looked for.
         std::optional<VainSearch>             in_vain;
+        bool                                  decides = false;  // As StrategyPlan's.
     };
     /// On the planner's thread: the planner's calls for one request.
     [[nodiscard]] PlanOutcome runPlan(PlanJob job);
@@ -950,8 +998,8 @@ private:
         /// The viewpoint it is walking to, and the grid that one's predicted targets index.
         std::optional<Viewpoint> heading_to{};
         GridGeometry             predicted_on{};
-        /// Where the second look it is walking to stands, until that is reported.
-        std::optional<Eigen::Vector2d> second_look_spot{};
+        /// The look it is walking to or takes, until the next plan.
+        std::optional<PlannedLook> planned_look{};
         /// Where it has walked, for RViz.
         nav_msgs::msg::Path                                                  trail{};
         rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr trail_pub{};
@@ -972,6 +1020,7 @@ private:
     rclcpp::Time          last_save_{ 0, 0, RCL_ROS_TIME };
     bool                  explored_ = false;  // Loaded from disk, or an exploration of it finished.
     std::list<ActiveLook> looks_;
+    std::list<WaitingPlan>   waiting_plans_;
     std::optional<Tracking>  tracking_;
     TargetTrackerParams      track_params_;
     double                   track_max_depth_ = 8.0;  // Farther depth is no use for a target, m.

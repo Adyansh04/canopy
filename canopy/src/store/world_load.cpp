@@ -231,7 +231,11 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
             object.first_seen   = node["first_seen"].as<double>(0.0);
             object.last_seen    = node["last_seen"].as<double>(0.0);
             object.top_seen     = node["top_seen"].as<bool>(false);
-            object.still_seen   = node["still_seen"].as<bool>(true);
+            object.whole        = node["whole"].as<bool>(false);
+            // Worlds from before it was saved: its own place, which tells nothing.
+            const YAML::Node from = node["seen_from"] ? node["seen_from"] : node["centre"];
+            object.seen_from      = { from[0].as<double>(), from[1].as<double>() };
+            object.still_seen     = node["still_seen"].as<bool>(true);
             // In a hand when it was saved, and that hand may have let go since: it is looked for
             // again, as one gone from where it was picked.
             const bool held = !node["held_by"].as<std::string>("").empty();
@@ -329,6 +333,10 @@ std::optional<SavedWorld> readWorld(const std::string& directory, std::string& e
         for (const YAML::Node& pair : yaml["told_apart"])
         {
             world.told_apart.emplace(pair[0].as<int>(), pair[1].as<int>());
+        }
+        for (const YAML::Node& pair : yaml["open_between"])
+        {
+            world.open_between.emplace(pair[0].as<int>(), pair[1].as<int>());
         }
         for (const YAML::Node& node : yaml["events"])
         {

@@ -310,6 +310,78 @@ int offBox(
     }));
 }
 
+/// Whether @p other was measured as a box where it stands since @p object was last seen: it is
+/// another thing, or the object itself, moved there.
+bool measuredSince(const MappedObject& other, const MappedObject& object)
+{
+    return other.id != object.id && other.whole && other.state != ObjectState::kRemoved &&
+           other.guess() == nullptr && other.standsSince() > object.last_seen;
+}
+
+/// Whether @p point, map frame, lies in the box of @p thing grown by @p grow on every side, m.
+bool isPartOf(const MappedObject& thing, const Eigen::Vector3d& point, double grow)
+{
+    return point.z() >= thing.z_min - grow && point.z() <= thing.z_max + grow &&
+           detail::within(thing.box(), point.head<2>(), grow);
+}
+
+/// The space in the box that an object was measured as, which an open table fills with little more
+/// than a top and legs: whatever shows in it may be the object.
+class MeasuredSpace
+{
+public:
+    MeasuredSpace(
+        const MappedObject& object, std::span<const MappedObject> objects, Eigen::Vector3d eye,
+        double voxel)
+      : box_(object.box())
+      , bottom_(object.z_min + kOffFloorM)
+      , top_(object.z_max + (0.5 * voxel))
+      , eye_(std::move(eye))
+      , grow_(0.5 * voxel)
+    {
+        // A chair left under it is no table, nor is one measured there since. The same table under
+        // another name may be it.
+        const auto stands_there = [&](const MappedObject& other) {
+            return other.id != object.id && other.state != ObjectState::kRemoved &&
+                   other.guess() == nullptr && detail::footprintsMeet(other.box(), box_, grow_);
+        };
+        for (const MappedObject& other : objects)
+        {
+            const bool smaller = other.box_size.prod() < 0.5 * object.box_size.prod();
+            const bool since   = measuredSince(other, object);
+            if ((smaller || since) && stands_there(other))
+            {
+                others_.push_back(&other);
+            }
+        }
+    }
+
+    /// Whether @p shown, a point of the map that the eye sees, lies in it.
+    [[nodiscard]] bool holds(const Eigen::Vector3d& shown) const
+    {
+        const Eigen::Vector3d deeper = shown + (kBeforeFarSideM * (shown - eye_).normalized());
+        return shown.z() >= bottom_ && shown.z() <= top_ &&
+               detail::within(box_, shown.head<2>(), grow_) &&
+               detail::within(box_, deeper.head<2>()) &&
+               std::ranges::none_of(others_, [&](const MappedObject* other) {
+                   return isPartOf(*other, shown, grow_);
+               });
+    }
+
+private:
+    /// Lower than this over where it stands the floor itself may show, and nearer than this to its
+    /// far side the wall behind it, by an error of the pose or the box, m.
+    static constexpr double kOffFloorM      = 0.1;
+    static constexpr double kBeforeFarSideM = 0.1;
+
+    Footprint                        box_;
+    double                           bottom_;
+    double                           top_;
+    Eigen::Vector3d                  eye_;
+    double                           grow_;
+    std::vector<const MappedObject*> others_;
+};
+
 /// Whether @p seen shows @p place empty: at least half of it, and most of that seen past.
 bool showsEmpty(const ViewedDepth& seen, const ExpectedPlace& place, const ObjectMapParams& params)
 {
@@ -364,6 +436,52 @@ bool tellsMore(const PlaceLook& look, const PlaceLook& before)
     return look.shown + look.hidden > 0.0F &&
            (look.shown > before.shown + kMore || before.stamp <= 0.0 ||
             (look.stamp - before.stamp > kLater && look.shown + kMore > before.shown));
+}
+
+/// Whether @p seen looks past the space between @p a and @p b, tables or shelves, where one top
+/// that has them for its ends would span it: they are two.
+bool looksBetween(
+    const ViewedDepth& seen, const MappedObject& a, const MappedObject& b,
+    const ObjectMapParams& params)
+{
+    // Around the height of a top: one a few centimetres off its mapped height still stops a view of
+    // one of these, from above as from below.
+    constexpr std::array<double, 4> kLevels{ -1.5, -0.5, 0.5, 1.5 };
+    constexpr int                   kLeast = 3;  // Places between them, a voxel or more apart.
+    constexpr int                   kMost  = 8;
+    const Eigen::Vector2d           to =
+        detail::nearestWithin(b.box(), detail::nearestWithin(a.box(), b.box_centre));
+    const Eigen::Vector2d from = detail::nearestWithin(a.box(), to);
+    // Their edges may be a voxel off.
+    const double wide   = (to - from).norm() - (2.0 * params.voxel);
+    const int    places = std::min(kMost, static_cast<int>(wide / params.voxel));
+    if (places < kLeast)
+    {
+        return false;
+    }
+    const auto no_ground = [] { return -std::numeric_limits<double>::infinity(); };
+    const auto is_past   = [&](const Eigen::Vector2d& at, double height) {
+        const Eigen::Vector3d point  = seen.inCamera({ at.x(), at.y(), height });
+        float                 beyond = 0.0F;
+        return point.z() <= params.max_depth &&
+               seen.at(point, params.miss_margin, no_ground, beyond) == Sight::kPast;
+    };
+    int open = 0;
+    for (int place = 0; place < places; ++place)
+    {
+        const double share =
+            (params.voxel + (wide * (place + 0.5) / places)) / (wide + (2.0 * params.voxel));
+        const Eigen::Vector2d at = from + (share * (to - from));
+        open += std::ranges::all_of(
+                    kLevels,
+                    [&](double level) {
+                        return is_past(at, a.top + (level * params.voxel)) &&
+                               is_past(at, b.top + (level * params.voxel));
+                    }) ?
+                    1 :
+                    0;
+    }
+    return open >= kLeast;
 }
 
 /// The id of the one of @p objects that shows where most of the @p hidden points would be, in the
@@ -439,6 +557,18 @@ bool ObjectMap::replaces(const MappedObject& other, const MappedObject& object) 
            overlap(other.voxels, object.voxels, kSamePlace) >= kSamePlace;
 }
 
+void ObjectMap::miss(
+    MappedObject& object, double stamp, SourceId source, SensorReliability reliability)
+{
+    object.existence.observe(stamp, false, reliability);
+    object.touched_by = source;
+    settle(object, stamp);
+    if (object.state != ObjectState::kRemoved)
+    {
+        missed_.push_back(object.id);
+    }
+}
+
 double ObjectMap::missMargin(const MappedObject& object) const
 {
     return marginBehind(std::min(object.box_size.maxCoeff(), object.height()), params_);
@@ -468,6 +598,24 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
                 params_.miss_range + params_.miss_margin)
         {
             standing.push_back(object.box());
+        }
+    }
+    std::vector<const MappedObject*> supports;
+    for (const MappedObject& object : objects_)
+    {
+        if (can_clear && object.state != ObjectState::kRemoved && isSupport(object.label()))
+        {
+            supports.push_back(&object);
+        }
+    }
+    for (std::size_t i = 0; i < supports.size(); ++i)
+    {
+        for (const MappedObject* other : std::span(supports).subspan(i + 1))
+        {
+            if (mayBeEnds(*supports[i], *other) && looksBetween(seen, *supports[i], *other, params_))
+            {
+                open_between_.insert(std::minmax(supports[i]->id, other->id));
+            }
         }
     }
     std::vector<const MappedObject*> found;
@@ -570,7 +718,27 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
             shows.behind =
                 offBox(seen, there, object.box(), object.z_min, object.top, params_.voxel);
         }
-        const bool past = !detected && shows.empty();
+        // The faces of a measured box may be air: it is gone once nothing shows in the box either.
+        const auto shows_within = [&] {
+            constexpr double    kLeastShare = 0.02;
+            const MeasuredSpace space(
+                object,
+                objects_,
+                view.map_from_camera.translation(),
+                params_.voxel);
+            int shown  = 0;
+            int within = 0;
+            for (const std::uint64_t key : object.voxels)
+            {
+                if (const auto at = seen.shownAt(seen.inCamera(centreOf(key))))
+                {
+                    ++shown;
+                    within += space.holds(*at) ? 1 : 0;
+                }
+            }
+            return within >= std::max(3.0, kLeastShare * shown);
+        };
+        const bool past = !detected && shows.empty() && !(object.whole && shows_within());
         if (past || (!detected && can_clear && std::ranges::any_of(found, [&](const auto* other) {
                 return replaces(*other, object);
             })))
@@ -586,13 +754,7 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
                 {
                     reliability.p_miss = std::max(reliability.p_miss, kMissedBeside);
                 }
-                object.existence.observe(view.stamp, false, reliability);
-                object.touched_by = view.source;
-                settle(object, view.stamp);
-                if (object.state != ObjectState::kRemoved)
-                {
-                    missed_.push_back(object.id);
-                }
+                miss(object, view.stamp, view.source, reliability);
             }
             continue;
         }
@@ -609,7 +771,7 @@ void ObjectMap::clearView(const DepthView& view, std::span<const int> matched)
                 object.look.behind = hiderOf(object.id, hidden, seen, objects_, params_.voxel);
             }
         }
-        if (kept.size() != object.voxels.size() &&
+        if (kept.size() != object.voxels.size() && (detected || !object.whole) &&
             static_cast<int>(kept.size()) >= params_.min_voxels)
         {
             object.voxels.assign(kept.begin(), kept.end());
@@ -704,6 +866,16 @@ void ObjectMap::clearScan(const ScanView& scan)
             static_cast<int>(std::ranges::count_if(object.voxels, [&](std::uint64_t key) {
                 return centreOf(key).z() > bottom;
             }));
+        // The same table a little farther on, measured since, is within the margin too.
+        std::vector<const MappedObject*> since;
+        for (const MappedObject& other : objects_)
+        {
+            if (object.whole && measuredSince(other, object) &&
+                detail::footprintsMeet(other.box(), object.box(), margin))
+            {
+                since.push_back(&other);
+            }
+        }
         PlaceSight shows;
         for (const std::uint64_t key : object.voxels)
         {
@@ -732,22 +904,31 @@ void ObjectMap::clearScan(const ScanView& scan)
             // Its near side hides its far one from the scan: that is the object too.
             const Eigen::Vector3d hit = origin + (offset * (nearest / range));
             const bool own = hit.z() >= object.z_min && hit.z() <= object.z_max + margin &&
-                             detail::within(object.box(), hit.head<2>(), margin);
+                             detail::within(object.box(), hit.head<2>(), margin) &&
+                             std::ranges::none_of(since, [&](const MappedObject* other) {
+                                 return isPartOf(*other, hit, 0.5 * params_.voxel);
+                             });
             shows.there += own ? 1 : 0;
         }
         const int counted = above > 0 ? above : static_cast<int>(object.voxels.size());
         const int needed  = std::min(6, std::max(3, std::min(counted, 24) / 2));
-        if (shows.shown() >= needed && shows.empty())
+        if (shows.shown() < needed || !shows.empty())
         {
-            object.existence.observe(scan.stamp, false, reliabilityOf(scan.source));
-            object.touched_by = scan.source;
-            settle(object, scan.stamp);
-            if (object.state != ObjectState::kRemoved)
-            {
-                missed_.push_back(object.id);
-            }
-            changed = true;
+            continue;
         }
+        if (object.whole)
+        {
+            constexpr int       kLeast = 3;
+            const MeasuredSpace space(object, objects_, origin, params_.voxel);
+            if (std::ranges::count_if(scan.points, [&](const Eigen::Vector3f& point) {
+                    return space.holds(point.cast<double>());
+                }) >= kLeast)
+            {
+                continue;  // It passes between the legs of a table.
+            }
+        }
+        miss(object, scan.stamp, scan.source, reliabilityOf(scan.source));
+        changed = true;
     }
     version_ += changed ? 1 : 0;
 }

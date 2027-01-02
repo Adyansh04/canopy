@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 #include <string>
 #include <vector>
 
@@ -107,6 +108,75 @@ TEST_F(RoomModelTest, ASavedWorldsNamesAndTypesComeBack)
     EXPECT_EQ(restored.rooms().front().name, "the den");
     EXPECT_EQ(restored.byText("R2")->type, "bedroom");
     EXPECT_GE(restored.nextRoom(), next);
+}
+
+/// Two rooms of 6 x 4 m, the wall between them 0.1 m thick with a door of 1 m at its far end, a
+/// closet of 1 x 1 m in the lower one's corner whose door of 0.8 m faces that room, and a partition
+/// of 2 m that stands free in the upper one.
+RoomModel roomsWithACloset()
+{
+    const GridGeometry geometry{ 0.05, 0.0, 0.0, 124, 166 };
+    cv::Mat            cells(geometry.height, geometry.width, CV_8UC1, cv::Scalar(kOccupied));
+    const auto         fill = [&](double x0, double y0, double x1, double y1, std::uint8_t value) {
+        const CellIndex low  = geometry.toCell(x0 + 1e-6, y0 + 1e-6);
+        const CellIndex high = geometry.toCell(x1 - 1e-6, y1 - 1e-6);
+        cv::rectangle(
+            cells,
+            cv::Point(low.x, low.y),
+            cv::Point(high.x, high.y),
+            cv::Scalar(value),
+            cv::FILLED);
+    };
+    fill(0.1, 0.1, 6.1, 4.1, kFree);
+    fill(0.1, 4.2, 6.1, 8.2, kFree);
+    fill(5.0, 4.1, 6.0, 4.2, kFree);
+    fill(0.1, 1.1, 1.2, 1.2, kOccupied);
+    fill(1.1, 0.1, 1.2, 0.2, kOccupied);
+    fill(1.1, 1.0, 1.2, 1.2, kOccupied);
+    fill(2.0, 6.2, 4.0, 6.3, kOccupied);
+    RoomModel rooms;
+    rooms.resegment(cells, geometry, {});
+    return rooms;
+}
+
+TEST(FacedThings, OneAtAWallIsFacedFromItsOwnRoom)
+{
+    const RoomModel rooms = roomsWithACloset();
+    const Footprint extinguisher{ { 2.0, 4.05 }, { 0.2, 0.1 }, 0.0 };
+    EXPECT_TRUE(rooms.faces({ 2.0, 3.0 }, extinguisher, extinguisher.centre));
+    EXPECT_TRUE(rooms.faces({ 3.0, 3.2 }, extinguisher, extinguisher.centre));
+    EXPECT_FALSE(rooms.faces({ 2.0, 5.0 }, extinguisher, extinguisher.centre))
+        << "from behind the wall it hangs on";
+}
+
+TEST(FacedThings, OneMappedInTheWallHangsOnTheSideItWasSeenFrom)
+{
+    const RoomModel rooms = roomsWithACloset();
+    // The wall is from y = 4.1 to 4.2 m.
+    const Footprint       mirror{ { 2.0, 4.15 }, { 0.6, 0.1 }, 0.0 };
+    const Eigen::Vector2d below(2.0, 2.9);
+    const Eigen::Vector2d above(2.0, 5.4);
+    EXPECT_TRUE(rooms.faces(below, mirror, below));
+    EXPECT_FALSE(rooms.faces(above, mirror, below));
+    EXPECT_TRUE(rooms.faces(above, mirror, above));
+    EXPECT_FALSE(rooms.faces(below, mirror, above));
+}
+
+TEST(FacedThings, OneInAClosetIsFacedThroughItsDoor)
+{
+    const RoomModel rooms = roomsWithACloset();
+    const Footprint broom{ { 0.4, 0.6 }, { 0.2, 0.2 }, 0.0 };
+    EXPECT_TRUE(rooms.faces({ 2.0, 0.6 }, broom, broom.centre));
+    EXPECT_FALSE(rooms.faces({ 0.5, 2.0 }, broom, broom.centre)) << "through the closet's side";
+}
+
+TEST(FacedThings, APartitionHidesWhatStandsBehindItInTheSameRoom)
+{
+    const RoomModel rooms = roomsWithACloset();
+    const Footprint table{ { 3.0, 7.2 }, { 0.8, 0.6 }, 0.0 };
+    EXPECT_TRUE(rooms.faces({ 3.0, 7.9 }, table, table.centre));
+    ASSERT_EQ(rooms.openSpaceAt(3.0, 5.4), rooms.openSpaceAt(3.0, 7.2));
+    EXPECT_FALSE(rooms.faces({ 3.0, 5.4 }, table, table.centre));
 }
 
 TEST_F(RoomModelTest, AnEmptyTableTypesNothing)

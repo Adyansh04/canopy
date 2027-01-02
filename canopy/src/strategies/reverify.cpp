@@ -56,8 +56,9 @@ struct Wanted
     LookKey             key;
     const MappedObject* object = nullptr;
     Eigen::Vector3d     at     = Eigen::Vector3d::Zero();  ///< What has to be in view, map frame.
-    double              reach  = 0.0;  ///< How far round that the thing itself is, m.
-    double              worth  = 0.0;  ///< How likely a look finds a change, times what it matters.
+    Footprint           box;                               ///< What the thing itself covers there.
+    Eigen::Vector2d     seen_from = Eigen::Vector2d::Zero();  ///< As RoomModel::faces() takes it.
+    double              worth = 0.0;  ///< How likely a look finds a change, times what it matters.
 };
 
 /// A stand and a heading, and what it is worth per second.
@@ -140,7 +141,7 @@ public:
 
     [[nodiscard]] StrategyNeeds needs() const override
     {
-        return { .cameras = true, .second_looks = true, .target = false };
+        return { .cameras = true, .second_looks = true, .target = false, .finds = true };
     }
 
     [[nodiscard]] StrategyPlan next(PlanningContext& context) override
@@ -168,7 +169,9 @@ public:
             context.planner->params().walkClearance(),
             context.robot.x,
             context.robot.y);
-        const std::vector<Wanted> wanted = whatToLookAt(context);
+        // All of it as of the start: on a long round what it saw first would be due again, and the
+        // round would not end.
+        const std::vector<Wanted> wanted = whatToLookAt(context, began);
         if (const auto look = bestLook(context, field, wanted))
         {
             return { .plan             = lookAt(context, *look, wanted),
@@ -178,11 +181,7 @@ public:
         // Then rooms whose floor the cameras saw too long ago, nearest first, from their most open
         // spot; a room with none to stand on is passed over.
         const RoomModel& rooms = *world.rooms;
-        const double     since = verify_unseen_s_ > 0.0 ?
-                                     std::max(
-                                     context.coverage->freshSince(context.now_s),
-                                     context.now_s - verify_unseen_s_) :
-                                     context.coverage->freshSince(context.now_s);
+        const double     since = std::max(context.coverage->freshSince(began), longUnseen(began));
         const auto       tally =
             context.coverage->tally(rooms.labels(), static_cast<int>(rooms.rooms().size()), since);
         for (const Room* room = nearestStale(context, tally); room != nullptr;
@@ -235,10 +234,18 @@ private:
         });
     }
 
-    /// The chance that something was put on the top of @p object since the cameras saw it well,
-    /// over all of it; nothing for what has no top to look at.
+    /// What was last seen by then had not been seen for verify_unseen_s at @p began, s; minus
+    /// infinity when that is not set.
+    [[nodiscard]] double longUnseen(double began) const
+    {
+        return verify_unseen_s_ > 0.0 ? began - verify_unseen_s_ :
+                                        -std::numeric_limits<double>::infinity();
+    }
+
+    /// The chance that by @p began something was put on the top of @p object since the cameras saw
+    /// it well, over all of it; nothing for what has no top to look at.
     [[nodiscard]] std::optional<double>
-    addedOn(const PlanningContext& context, const MappedObject& object) const
+    addedOn(const PlanningContext& context, const MappedObject& object, double began) const
     {
         const CoverageMap&       coverage = *context.coverage;
         const GridGeometry&      geometry = context.world->geometry;
@@ -263,15 +270,16 @@ private:
             {
                 continue;
             }
-            const double age = context.now_s - coverage.surfaceSeenAt(geometry.index(cell));
+            const double age = began - coverage.surfaceSeenAt(geometry.index(cell));
             chance += 1.0 - std::exp(-std::max(age, 0.0) / mean_s);
             ++cells;
         }
         return cells == 0 ? std::nullopt : std::optional(chance / cells);
     }
 
-    /// Everything a look may find changed, with what that is worth.
-    [[nodiscard]] std::vector<Wanted> whatToLookAt(const PlanningContext& context) const
+    /// Everything a look may find changed, with what that is worth, for a patrol since @p began.
+    [[nodiscard]] std::vector<Wanted>
+    whatToLookAt(const PlanningContext& context, double began) const
     {
         const WorldSnapshot& world = *context.world;
         std::vector<Wanted>  wanted;
@@ -283,11 +291,14 @@ private:
             const auto looks = looks_.find(key);
             if (worth > 0.0 && (looks == looks_.end() || looks->second.size() < kMostLooks))
             {
+                // Nobody has seen it at a place it is expected at.
+                const Eigen::Vector2d from = key.second < 2 ? object.seen_from : box.centre;
                 wanted.push_back({ .key    = key,
                                              .object = &object,
                                              .at     = { box.centre.x(), box.centre.y(), height },
-                                             .reach  = 0.5 * box.size.maxCoeff(),
-                                             .worth  = worth });
+                                             .box    = box,
+                                             .seen_from = from,
+                                             .worth     = worth });
             }
         };
         for (const auto& pointer : world.objects)
@@ -299,15 +310,13 @@ private:
             }
             const double matters  = importanceOf(object);
             const double belief   = object.existence.probability(context.now_s);
-            const auto   long_ago = [&](double seen_s) {
-                return verify_unseen_s_ > 0.0 && context.now_s - seen_s >= verify_unseen_s_;
-            };
+            const bool   long_ago = object.last_seen <= longUnseen(began);
             if (world.shown(object))
             {
                 const Footprint box    = world.footprintOf(object);
                 const bool      like   = likeElsewhere(world, object);
                 const double    change = std::max(1.0 - belief, like ? kLikeElsewhere : 0.0);
-                if (belief < verify_below_ || like || long_ago(object.last_seen))
+                if (belief < verify_below_ || like || long_ago)
                 {
                     want(
                         { object.id, 0 },
@@ -316,8 +325,8 @@ private:
                         0.5 * (object.z_min + object.z_max),
                         matters * change);
                 }
-                const std::optional<double> added = addedOn(context, object);
-                if (added && (*added > 1.0 - verify_below_ || long_ago(object.last_seen)))
+                const std::optional<double> added = addedOn(context, object, began);
+                if (added && (*added > 1.0 - verify_below_ || long_ago))
                 {
                     want({ object.id, 1 }, object, box, object.top, *added);
                 }
@@ -356,30 +365,6 @@ private:
                });
     }
 
-    /// Whether nothing but the thing's own surroundings stands between @p spot and @p wanted: no
-    /// wall and nothing outside every room.
-    [[nodiscard]] static bool
-    inSight(const WorldSnapshot& world, const Eigen::Vector2d& spot, const Wanted& wanted)
-    {
-        constexpr double      kAroundM = 0.2;
-        const cv::Mat&        labels   = world.rooms->labels();
-        const Eigen::Vector2d way      = wanted.at.head<2>() - spot;
-        const double          length   = way.norm();
-        const double          open_to  = length - wanted.reach - kAroundM;
-        const double          step     = world.geometry.resolution;
-        const int             steps    = static_cast<int>(std::ceil(open_to / step));
-        for (int n = 0; n < steps; ++n)
-        {
-            const Eigen::Vector2d at   = spot + (way * (n * step / length));
-            const CellIndex       cell = world.geometry.toCell(at.x(), at.y());
-            if (!world.geometry.contains(cell) || labels.at<int>(cell.y, cell.x) == 0)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
     /// The stand and heading with the most worth in view per second of walking and looking; nothing
     /// when none shows any of it.
     [[nodiscard]] std::optional<Look> bestLook(
@@ -405,7 +390,8 @@ private:
             for (std::size_t n = 0; n < wanted.size(); ++n)
             {
                 if ((spot - wanted[n].at.head<2>()).norm() < look_range_m_ &&
-                    !lookedFrom(wanted[n].key, spot) && inSight(world, spot, wanted[n]))
+                    !lookedFrom(wanted[n].key, spot) &&
+                    world.rooms->faces(spot, wanted[n].box, wanted[n].seen_from))
                 {
                     near.push_back(n);
                 }
@@ -482,7 +468,8 @@ private:
     }
 
     /// The nearest room not looked around this patrol whose floor was seen well within the coverage
-    /// map's max_age_s, and verify_unseen_s when that is set, on less than fresh_floor_share of it.
+    /// map's max_age_s of its start, and verify_unseen_s when that is set, on less than
+    /// fresh_floor_share of it.
     [[nodiscard]] const Room*
     nearestStale(const PlanningContext& context, const std::vector<CoverageTally>& tally) const
     {

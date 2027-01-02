@@ -97,6 +97,7 @@ private:
                 // A box alone was measured whole, its top included.
                 observation.points   = sampleBox(*observation.box, config_.voxel_m, batch);
                 observation.top_seen = true;
+                observation.whole    = true;
             }
         }
         if (observation.points.empty())

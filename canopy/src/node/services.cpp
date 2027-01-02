@@ -387,13 +387,17 @@ void WorldModelNode::onGetApproachPose(
         response->message = std::format("a standoff over {} m", kMaxStandoff);
         return;
     }
+    const auto faces = [&](const Eigen::Vector2d& spot) {
+        return snapshot->rooms->faces(spot, footprint, object->seen_from);
+    };
     const auto pose = approachPose(
         snapshot->cells,
         reach.travel(),
         snapshot->geometry,
         footprint,
         request->standoff,
-        body.approach);
+        body.approach,
+        faces);
     if (!pose)
     {
         response->message = "no reachable spot near " + target_id;
@@ -405,6 +409,10 @@ void WorldModelNode::onGetApproachPose(
     response->pose.header.stamp    = now();
     response->pose.pose            = poseOf(pose->x, pose->y, 0.0, pose->yaw);
     response->message              = "facing " + object->label() + " " + target_id;
+    if (!faces({ pose->x, pose->y }))
+    {
+        response->message += " with a wall in between: no spot on its own side is within reach";
+    }
 }
 
 void WorldModelNode::onReload(const std_srvs::srv::Trigger::Response::SharedPtr& response)

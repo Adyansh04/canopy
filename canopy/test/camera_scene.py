@@ -19,6 +19,7 @@ from geometry_msgs.msg import TransformStamped
 from launch import LaunchDescription
 from launch_ros.actions import LifecycleNode, Node
 from nav_msgs.msg import OccupancyGrid, Odometry
+from rclpy.duration import Duration
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image, RegionOfInterest as Roi
 from std_msgs.msg import Header
@@ -217,6 +218,7 @@ class Stage:
         self.boxes = boxes
         self.listed = listed  # What the detector looks for without being told.
         self.speed = 0.0  # The base's, m/s.
+        self.late_s = 0.0  # How old its pictures are when they come, s.
         # The detector reads the camera itself, twice a second, and answers no request.
         self.streams = False
         self._frame_count = 0
@@ -244,7 +246,7 @@ class Stage:
         self._map.publish(room_map(self.node.get_clock().now().to_msg()))
 
     def _stream(self) -> None:
-        stamp = self.node.get_clock().now().to_msg()
+        stamp = (self.node.get_clock().now() - Duration(seconds=self.late_s)).to_msg()
         odometry = Odometry()
         odometry.header.stamp, odometry.header.frame_id = stamp, "odom"
         odometry.pose.pose.orientation.w = 1.0

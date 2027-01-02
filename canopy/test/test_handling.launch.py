@@ -246,9 +246,34 @@ class TestHandling(unittest.TestCase):
         self.assertEqual([place.support_id for place in answer.told], [table.id])
         answer = self.stage.call(self.tell, TellPlace.Request(words="cup", support_id=table.id))
         self.assertFalse(answer.success)
-        for cup in (thing for thing in self.found("cup") if thing.label == "cup"):
-            self.assertIn(cup.id, answer.message)
+        cups = [thing for thing in self.found("cup") if thing.label == "cup"]
+        for cup in cups:
+            self.assertRegex(answer.message, rf"{cup.id} in R1 \w+", "the room by its word too")
+        self.assertIn("another", answer.message)
+        # Of none of them, the word is kept for a search.
+        new = TellPlace.Request(words="cup", support_id=table.id, another=True)
+        answer = self.stage.call(self.tell, new)
+        self.assertTrue(answer.success, answer.message)
+        self.assertEqual(answer.object_id, "")
+        self.assertIn("another 'cup'", answer.message)
+        answer = self.stage.call(self.find, FindObjects.Request(query="cup"))
+        self.assertEqual([place.support_id for place in answer.told], [table.id])
+        # Of many it names a handful.
+        size = (0.05, 0.05, 0.05)
+        blocks = [scene.on_table("block", 2.25, 2.35 + 0.14 * n, size) for n in range(10)]
+        self.stage.show(*blocks)
+        self.stage.call(self.look, LookNow.Request(also=["block"]))
+        known = [thing.id for thing in self.found("block") if thing.label == "block"]
+        self.assertGreater(len(known), 7)
+        answer = self.stage.call(self.tell, TellPlace.Request(words="block", room="R1"))
+        named = [word.strip(",") for word in answer.message.split()]
+        self.assertEqual(sum(block in named for block in known), 6, answer.message)
+        self.assertIn(f"and {len(known) - 6} more", answer.message)
         for request, why in [
+            (
+                TellPlace.Request(object_id=cups[0].id, support_id=table.id, another=True),
+                "no other",
+            ),
             (TellPlace.Request(words="keys"), "where"),
             (TellPlace.Request(words="keys", room="attic"), "attic"),
             (TellPlace.Request(support_id=table.id), "which object"),

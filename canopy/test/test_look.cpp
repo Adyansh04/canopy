@@ -110,5 +110,29 @@ TEST(Look, WaitsForEveryCameraItLooksThrough)
     EXPECT_THAT(look.waitingFor(), testing::IsEmpty());
 }
 
+TEST(StopLook, CountsAFrameForTheWayTheRobotFacesThere)
+{
+    const auto base = [](double x, double y, double yaw) {
+        Eigen::Isometry3d pose = Eigen::Isometry3d::Identity();
+        pose.translate(Eigen::Vector3d(x, y, 0.0));
+        pose.rotate(Eigen::AngleAxisd(yaw, Eigen::Vector3d::UnitZ()));
+        return pose;
+    };
+    const Look each(10.0, kHead, LookRule{ .min_frames = 1, .max_frames = 1 });
+    StopLook   stop({ .at = { 1.0, 2.0 }, .headings_rad = { 3.1, 1.5 } }, each);
+    EXPECT_EQ(stop.from(base(0.4, 2.0, 3.1)), nullptr);  // On its way.
+    EXPECT_EQ(stop.from(base(1.0, 2.0, 0.0)), nullptr);  // There, but not turned yet.
+    Look* first = stop.from(base(1.1, 2.1, -3.1));       // Past half a turn is as near.
+    ASSERT_NE(first, nullptr);
+    first->sent(0, 11.0);
+    first->fused(0, 11.0, false);
+    EXPECT_EQ(stop.from(base(1.0, 2.0, 3.0)), first);
+    EXPECT_TRUE(first->done());
+    Look* second = stop.from(base(1.0, 2.0, 1.4));
+    ASSERT_NE(second, nullptr);
+    EXPECT_TRUE(second->wants(0, 11.5)) << "the first way's frame says nothing of this one";
+    EXPECT_EQ(StopLook({}, each).from(base(0.0, 0.0, 0.0)), nullptr);
+}
+
 }  // namespace
 }  // namespace canopy

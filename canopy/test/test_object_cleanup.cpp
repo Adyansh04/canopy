@@ -260,6 +260,24 @@ TEST(ObjectMap, KeepsATableApartFromTheOneAPersonSaysItIsNot)
     EXPECT_NE(std::as_const(map).find(other), nullptr);
 }
 
+TEST(ObjectMap, KeepsTwoDesksApartThroughAMergeOfOneOfThem)
+{
+    // The ends of two desks 0.8 m apart, seen through between, and a better view of the first.
+    ObjectMap                       map;
+    const std::vector<MappedObject> desks{
+        solid(map, 1, "desk", 5.0F, { 1.0, 0.0, 0.6 }, { 2.4, 0.64, 0.76 }),
+        solid(map, 2, "desk", 5.0F, { 3.2, 0.0, 0.6 }, { 4.6, 0.64, 0.76 }),
+    };
+    MappedObject better = solid(map, 3, "desk", 9.0F, { 1.0, 0.0, 0.6 }, { 2.4, 0.64, 0.76 });
+    better.observations = 20;
+    map.restore({ desks[0], desks[1], better }, 4);
+    map.restoreOpenBetween({ { 1, 2 } });
+
+    EXPECT_EQ(map.mergeDuplicates(), 1);
+    EXPECT_EQ(countActive(map), 2);
+    EXPECT_THAT(map.openBetween(), ::testing::ElementsAre(::testing::Pair(2, 3)));
+}
+
 TEST(ObjectMap, KeepsWhatAnOperatorSaidThroughAMerge)
 {
     ObjectMap    map;

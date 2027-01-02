@@ -125,7 +125,7 @@ void ObjectMap::note(const MappedObject& object, double stamp)
     {
         event.other = missingKin(object);
         noted_.emplace(object.id, Noted{ object.state, object.box() });
-        forgetTold(event.label);
+        forgetTold(event.label, stamp);
         record(std::move(event));
         return;
     }

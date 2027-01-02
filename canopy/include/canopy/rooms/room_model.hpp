@@ -134,6 +134,20 @@ public:
     /// as labelAt() places it; 0 outside every room.
     [[nodiscard]] int openSpaceAt(double x, double y) const;
 
+    /**
+     * @brief Whether who stands at @p spot faces @p thing with no wall in between.
+     * @details Floor of some room, bare or under furniture, lies all the way to it, the last of it
+     * in the open space the thing stands in: one at a wall is not faced from next door, and one in
+     * a closet is faced through the closet's door. Nothing is in between while no room is known.
+     *
+     * @param spot      Map frame, m.
+     * @param thing     Its footprint.
+     * @param seen_from Where it was seen from: one whose middle is mapped in a wall hangs on that
+     *                  side of it. Its own middle when nobody knows.
+     */
+    [[nodiscard]] bool faces(
+        const Eigen::Vector2d& spot, const Footprint& thing, const Eigen::Vector2d& seen_from) const;
+
     /// The room with region label @p label, or nullptr.
     [[nodiscard]] const Room* byLabel(int label) const;
 
@@ -156,6 +170,9 @@ public:
     [[nodiscard]] std::uint64_t version() const { return version_; }
 
 private:
+    /// The open space @p thing stands in, or hangs in by where it was @p seen_from; 0 for none.
+    [[nodiscard]] int spaceOf(const Footprint& thing, const Eigen::Vector2d& seen_from) const;
+
     /// The rooms somebody drew: those on the map, then those beyond_ it.
     [[nodiscard]] std::vector<Room> drawnRooms() const;
     /// Whether an operator typed, checked or drew @p room, so that nothing parts or joins it.

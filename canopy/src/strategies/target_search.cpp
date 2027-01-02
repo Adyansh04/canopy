@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "canopy/objects/detail/object_support.hpp"
 #include "canopy/objects/object_search.hpp"
 #include "canopy/planning/approach_pose.hpp"
 #include "canopy/planning/travel_field.hpp"
@@ -33,6 +34,9 @@ namespace
 
 /// Places of one moment this near each other, m, are one.
 constexpr double kPlaceCellM = 0.25;
+
+/// Looks up close at one place in a search, at most, however often something is seen there since.
+constexpr int kMostLooks = 3;
 
 class TargetSearchStrategy final : public ExplorationStrategy
 {
@@ -63,7 +67,7 @@ public:
 
     [[nodiscard]] StrategyNeeds needs() const override
     {
-        return { .cameras = true, .second_looks = false, .target = true };
+        return { .cameras = true, .second_looks = false, .target = true, .finds = true };
     }
 
     [[nodiscard]] StrategyPlan next(PlanningContext& context) override
@@ -78,18 +82,17 @@ public:
         context.coverage->forgetBefore(*began_s_);
         const WorldSnapshot& world   = *context.world;
         const auto           matches = matchesOf(context, /*also_gone=*/false);
-        // The last plan was a look at one place: a match seen since, from that close, is a find,
-        // whichever it is. A look that never happened, or lost its frames, leaves only the old
-        // sightings.
-        if (std::exchange(verifying_, false))
+        // A match seen from close by since the last plan is a find, whatever that look was for. A
+        // look that never happened, or lost its frames, leaves only the old sightings.
+        if (const auto planned_s = std::exchange(planned_s_, context.now_s))
         {
             for (const MappedObject* match : matches)
             {
-                if (match->existence.lastDetected() > verify_planned_s_ &&
-                    rangeTo(match->box_centre, context.robot) <= verify_max_range_m_ &&
+                if (match->existence.lastDetected() > *planned_s &&
+                    rangeTo(world.footprintOf(*match), context.robot) <= verify_max_range_m_ &&
                     believed(*match, context))
                 {
-                    return found(*match, context.robot);
+                    return found(*match, context);
                 }
             }
         }
@@ -109,16 +112,22 @@ public:
             {
                 if (auto view = verifyView(context, field, spot))
                 {
-                    looked_at_.insert(spot.key());
-                    verifying_        = true;
-                    verify_planned_s_ = context.now_s;
-                    return { .plan = std::move(*view), .used_second_look = false, .pass = "verify" };
+                    Looked& looked = looked_at_[spot.key()];
+                    ++looked.times;
+                    looked.last_s = context.now_s;
+                    return { .plan             = std::move(*view),
+                             .used_second_look = false,
+                             .pass             = "verify",
+                             .decides          = true };
                 }
             }
         }
         if (auto view = glimpseView(context))
         {
-            return { .plan = std::move(*view), .used_second_look = false, .pass = "glimpse" };
+            return { .plan             = std::move(*view),
+                     .used_second_look = false,
+                     .pass             = "glimpse",
+                     .decides          = true };
         }
         reopenGrownRooms(*world.rooms);
         const Room* here =
@@ -151,7 +160,7 @@ public:
         {
             if (believed(*match, context))
             {
-                return found(*match, context.robot, "; not seen again up close");
+                return found(*match, context, "; not seen again up close");
             }
         }
         Plan done;
@@ -183,7 +192,10 @@ private:
         int                  object = 0;        ///< The object's id; 0 for one nobody has mapped.
         const ExpectedPlace* place  = nullptr;  ///< The place it is expected at; null for its own.
         Footprint            box;
-        double               share = 0.0;  ///< How likely it is there, 0 to 1.
+        Eigen::Vector2d seen_from = Eigen::Vector2d::Zero();  ///< As RoomModel::faces() takes it.
+        double          share     = 0.0;                      ///< How likely it is there, 0 to 1.
+        /// When a match was last seen there, s; never for a place it is only expected at.
+        double seen_s = -std::numeric_limits<double>::infinity();
 
         using Key = std::tuple<int, double, int, int>;
 
@@ -202,10 +214,17 @@ private:
         }
     };
 
+    /// How often this search has looked at a place up close, and when last, s.
+    struct Looked
+    {
+        int    times  = 0;
+        double last_s = 0.0;
+    };
+
     void restart(const std::string& target)
     {
-        target_    = target;
-        verifying_ = false;
+        target_ = target;
+        planned_s_.reset();
         began_s_.reset();
         looked_at_.clear();
         glanced_.clear();
@@ -217,7 +236,7 @@ private:
     /// Done: @p match is the find, @p note added to the reason; the next request starts a new
     /// search.
     [[nodiscard]] StrategyPlan
-    found(const MappedObject& match, const Pose2D& robot, std::string_view note = {})
+    found(const MappedObject& match, const PlanningContext& context, std::string_view note = {})
     {
         Plan plan;
         plan.status           = PlanStatus::kDone;
@@ -226,15 +245,17 @@ private:
             "found {} {} {:.1f} m away{}",
             target_,
             objectId(match.id),
-            rangeTo(match.box_centre, robot),
+            rangeTo(context.world->footprintOf(match), context.robot),
             note);
         restart(target_);
         return { .plan = std::move(plan), .used_second_look = false, .pass = "search" };
     }
 
-    [[nodiscard]] static double rangeTo(const Eigen::Vector2d& at, const Pose2D& robot)
+    /// From @p robot to the nearest part of @p box, m: the middle of a long table is farther.
+    [[nodiscard]] static double rangeTo(const Footprint& box, const Pose2D& robot)
     {
-        return std::hypot(at.x() - robot.x, at.y() - robot.y);
+        const Eigen::Vector2d at(robot.x, robot.y);
+        return (nearestWithin(box, at) - at).norm();
     }
 
     [[nodiscard]] bool believed(const MappedObject& object, const PlanningContext& context) const
@@ -274,9 +295,18 @@ private:
         return matches;
     }
 
-    /// Every place the target may be at that this search has not looked at up close: where a match
-    /// stands, and where one is expected or was said to be. The likeliest for the walk there comes
-    /// first, a look counting as look_cost_m of it: of what is about as likely, the nearest.
+    /// Whether a look up close at @p spot has settled it: nothing was seen there since, or so often
+    /// that one more would tell no more.
+    [[nodiscard]] bool settled(const Spot& spot) const
+    {
+        const auto looked = looked_at_.find(spot.key());
+        return looked != looked_at_.end() &&
+               (spot.seen_s <= looked->second.last_s || looked->second.times >= kMostLooks);
+    }
+
+    /// Every place the target may be at that no look up close has settled: where a match stands,
+    /// and where one is expected or was said to be. The likeliest for the walk there comes first, a
+    /// look counting as look_cost_m of it: of what is about as likely, the nearest.
     [[nodiscard]] std::vector<Spot>
     spotsOf(const PlanningContext& context, const std::vector<const MappedObject*>& matches) const
     {
@@ -285,27 +315,30 @@ private:
         spots.reserve(matches.size());
         for (const MappedObject* match : matches)
         {
-            spots.push_back({ .object = match->id,
-                              .place  = nullptr,
-                              .box    = world.footprintOf(*match),
-                              .share  = match->existence.probability(context.now_s) });
+            spots.push_back({ .object    = match->id,
+                              .place     = nullptr,
+                              .box       = world.footprintOf(*match),
+                              .seen_from = match->seen_from,
+                              .share     = match->existence.probability(context.now_s),
+                              .seen_s    = match->existence.lastDetected() });
         }
         const auto expect = [&](int id, const std::vector<LikelyPlace>& places) {
             for (const LikelyPlace& at : places)
             {
                 if (at.place->room.empty() && at.share >= least_share_)
                 {
-                    spots.push_back({ .object = id,
-                                      .place  = at.place,
-                                      .box    = at.place->box,
-                                      .share  = at.share });
+                    spots.push_back({ .object    = id,
+                                      .place     = at.place,
+                                      .box       = at.place->box,
+                                      .seen_from = at.place->box.centre,
+                                      .share     = at.share });
                 }
             }
         };
         forEachExpected(context, expect);
-        std::erase_if(spots, [&](const Spot& spot) { return looked_at_.contains(spot.key()); });
+        std::erase_if(spots, [this](const Spot& spot) { return settled(spot); });
         std::ranges::stable_sort(spots, std::ranges::greater{}, [&](const Spot& spot) {
-            return spot.share / (rangeTo(spot.box.centre, context.robot) + look_cost_m_);
+            return spot.share / (rangeTo(spot.box, context.robot) + look_cost_m_);
         });
         return spots;
     }
@@ -367,7 +400,10 @@ private:
             world.geometry,
             spot.box,
             verify_standoff_m_,
-            *context.approach);
+            *context.approach,
+            [&](const Eigen::Vector2d& at) {
+                return world.rooms->faces(at, spot.box, spot.seen_from);
+            });
         if (!pose)
         {
             return std::nullopt;
@@ -398,15 +434,17 @@ private:
                    std::format("where it stood{} before", on);
     }
 
-    /// From where the nearest glimpse the target names was seen, facing it; each glimpse once.
+    /// From where the nearest glimpse the target names was seen, facing it: each until the map
+    /// takes it for seen, or a look at it did not show it.
     [[nodiscard]] std::optional<Plan> glimpseView(PlanningContext& context)
     {
         const WorldSnapshot&             world = *context.world;
         std::vector<const MappedObject*> glimpses;
         for (const auto& object : world.objects)
         {
+            const auto looked = glanced_.find(object->id);
             if (!world.confirmed(*object) && object->state != ObjectState::kRemoved &&
-                !glanced_.contains(object->id))
+                (looked == glanced_.end() || object->observations > looked->second))
             {
                 glimpses.push_back(object.get());
             }
@@ -436,7 +474,7 @@ private:
         {
             return std::nullopt;
         }
-        glanced_.insert(nearest->id);
+        glanced_[nearest->id]    = nearest->observations;
         const Eigen::Vector2d to = nearest->box_centre - nearest->seen_from;
         Plan                  plan{ PlanStatus::kViewpoint,
                    context.planner->glance(
@@ -595,13 +633,12 @@ private:
     double                unlikely_share_;
     double                least_share_;  // Places less likely than this are left to the rooms.
     double                look_cost_m_;
-    bool                  verifying_        = false;  // The last plan was a look at one place.
-    double                verify_planned_s_ = 0.0;    // When, s: older sightings prove nothing.
-    std::optional<double> began_s_;                   // When this search did, s.
+    std::optional<double> planned_s_;  // When its last plan was: older sightings are old.
+    std::optional<double> began_s_;    // When this search did, s.
     std::string           target_;
-    std::set<Spot::Key>   looked_at_;  // Up close.
-    std::set<int>         glanced_;
-    std::set<std::string> entered_;
+    std::map<Spot::Key, Looked>   looked_at_;  // Up close.
+    std::map<int, int>            glanced_;    // Glimpses by id, with their sightings at the look.
+    std::set<std::string>         entered_;
     std::map<std::string, double> searched_;   // Room id to its area when searched, m^2.
     std::set<std::string>         unreached_;  // Those of them most of whose floor stayed unseen.
 };

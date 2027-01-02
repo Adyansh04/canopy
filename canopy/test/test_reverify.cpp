@@ -231,6 +231,19 @@ TEST(Reverify, LooksFromFartherWhereNoNearerStandIsFree)
     EXPECT_LT(away, 3.4);
 }
 
+TEST(Reverify, LooksAtAThingAtAWallFromItsOwnRoom)
+{
+    Patrol patrol     = Patrol::fresh({ { "verify_unseen_s", 300.0 } });
+    patrol.robot      = { 4.0, 1.0, 0.0 };
+    auto extinguisher = std::make_shared<MappedObject>(*thing(4, 4.0, 1.85, patrol.now_s - 600.0));
+    extinguisher->box_size  = { 0.2, 0.1 };
+    patrol.snapshot.objects = { extinguisher };
+    const StrategyPlan look = patrol.next();
+    ASSERT_EQ(look.plan.status, PlanStatus::kViewpoint) << look.plan.reason;
+    EXPECT_EQ(look.plan.viewpoint.target, 4);
+    EXPECT_GT(look.plan.viewpoint.y, 1.8) << "the corridor is nearer, behind the wall it hangs on";
+}
+
 TEST(Reverify, OneStandLooksAtAllThatStandsTogether)
 {
     Patrol patrol           = Patrol::fresh();
@@ -360,6 +373,45 @@ TEST(Reverify, LooksAtATopNobodyHasSeenForLong)
     const StrategyPlan look = patrol.next();
     ASSERT_EQ(look.plan.status, PlanStatus::kViewpoint) << look.plan.reason;
     EXPECT_THAT(look.plan.reason, ::testing::HasSubstr("the top of O4"));
+}
+
+TEST(Reverify, EndsAfterOneRoundHoweverLongItTakes)
+{
+    const auto ten_minutes = [](Patrol patrol) {
+        const double began      = patrol.now_s;
+        patrol.snapshot.objects = { thing(4, 8.5, 6.0, 0.0) };
+        EXPECT_EQ(patrol.next().plan.viewpoint.target, 4);
+        // That stop sees it, and the robot is busy elsewhere for long.
+        patrol.snapshot.objects  = { thing(4, 8.5, 6.0, began) };
+        patrol.now_s             = began + 600.0;
+        const StrategyPlan after = patrol.next();
+        EXPECT_EQ(after.plan.status, PlanStatus::kDone) << after.plan.reason;
+    };
+    ten_minutes(Patrol::fresh({ { "verify_unseen_s", 300.0 } }, 60.0));
+    // Rooms seen a day ago, less a minute, are as old as coverage.max_age_s on the way.
+    ten_minutes(Patrol::fresh({}, kDay - 60.0));
+}
+
+TEST(Reverify, ATopSeenOnTheRoundIsNotDueAgainOnIt)
+{
+    Patrol patrol   = Patrol::fresh({ { "additions_mean_h", 0.25 } });
+    auto   table    = std::make_shared<MappedObject>(*thing(7, 2.6, 4.4, patrol.now_s));
+    table->box_size = { 1.2, 0.8 };
+    table->z_max = table->top = 0.75;
+    patrol.coverage.setSurfaces(
+        { { .id        = 7,
+            .height    = 0.75,
+            .footprint = { { 2.0, 4.0 }, { 3.2, 4.0 }, { 3.2, 4.8 }, { 2.0, 4.8 } } } });
+    patrol.seeTheTableRoom(patrol.now_s);
+    patrol.snapshot.objects = { table, thing(4, 8.5, 6.0, 0.0) };
+    EXPECT_EQ(patrol.next().plan.viewpoint.target, 4);
+    // A quarter of an hour on, something has more likely than not been put on it since.
+    patrol.now_s += 900.0;
+    patrol.snapshot.objects  = { table, thing(4, 8.5, 6.0, patrol.now_s) };
+    const StrategyPlan after = patrol.next();
+    EXPECT_EQ(after.plan.status, PlanStatus::kDone) << after.plan.reason;
+    EXPECT_THAT(patrol.next().plan.reason, ::testing::HasSubstr("the top of O7"))
+        << "the next patrol looks";
 }
 
 TEST(Reverify, EndsWhenItsTimeIsUp)

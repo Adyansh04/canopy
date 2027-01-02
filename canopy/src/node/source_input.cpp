@@ -117,6 +117,7 @@ void WorldModelNode::createSources()
                               .voxel_m = objects_.params().voxel });
             SourceFeed& feed = sources_.emplace_back();
             feed.adapter     = std::move(adapter);
+            feed.id          = source;
             feed.robot       = *robot;
         }
         if (const auto unread = params.unread(); !unread.empty())
@@ -160,6 +161,22 @@ void WorldModelNode::askCameras(std::span<const int> missed, double stamp)
         {
             camera.given.doubt(stamp, keyframeRuleOf(camera));
             camera.streamed.doubt(stamp, keyframeRuleOf(camera));
+        }
+    }
+}
+
+void WorldModelNode::askSources(std::span<const int> missed)
+{
+    for (const int id : missed)
+    {
+        const MappedObject* object = std::as_const(objects_).find(id);
+        for (SourceFeed& source : sources_)
+        {
+            if (object != nullptr && object->observedBy(source.id) &&
+                std::ranges::find(source.missed, id) == source.missed.end())
+            {
+                source.missed.push_back(id);
+            }
         }
     }
 }
@@ -243,6 +260,7 @@ void WorldModelNode::drainSources()
         source->missed   = fused.missed;
         source->glimpsed = fused.in_doubt > static_cast<int>(fused.missed.size());
     }
+    askSources(fused.missed);
     askCameras(fused.missed, horizon);
     publishEvents(fused.events);
     for (const std::string& label : objects_.takeDropped())

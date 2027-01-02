@@ -51,17 +51,18 @@ struct LiftParams
     double max_depth  = 4.5;   ///< Farther depth is ignored, m.
     double floor_cut  = 0.03;  ///< Points lower than this are floor, m.
     int    max_points = 4000;  ///< Mask pixels read at most, evenly spaced.
-    int    min_voxels = 4;     ///< A largest cluster with fewer voxels drops the mask.
+    int    min_voxels = 4;     ///< A cluster with fewer voxels is no thing.
     /// The robot's own body in its base frame: points in it are dropped. Empty drops none.
     Eigen::AlignedBox3d self_box;
 };
 
 /**
- * @brief The largest depth cluster under one mask, as an observation in the map frame.
+ * @brief What one mask shows, as an observation in the map frame.
  * @details The mask's pixels are read from two pixels in from its edge (small masks keep their
- * rim), evenly thinned to max_points, lifted through the depth image, voxelised, and cut to their
- * largest 26-connected cluster. The observation holds one point per kept voxel, its centre. The
- * view went past the object's top when its highest voxels show below the image's top tenth.
+ * rim), evenly thinned to max_points, lifted through the depth image, voxelised, and cut to the
+ * 26-connected cluster that most of them fall in: what the mask caught of the wall behind falls
+ * away. The observation holds one point per kept voxel, its centre. The view went past the
+ * object's top when its highest voxels show below the image's top tenth.
  *
  * @param mask   The mask; its label and embedding are copied into @p batch.
  * @param frame  The depth frame it was cut from.
@@ -74,6 +75,27 @@ struct LiftParams
 [[nodiscard]] std::optional<Observation> liftMask(
     const MaskInput& mask, const FrameInput& frame, const LiftParams& params,
     ObservationBatch& batch);
+
+/**
+ * @brief Each cluster under one mask that may be its thing, for who knows better than the mask
+ * which one is, as when a door frame hides most of a person and the mask covers more of the wall.
+ * @details As liftMask(), whose cluster comes first, then those that at least @p least_share of the
+ * mask's pixels fall in, in order.
+ */
+[[nodiscard]] std::vector<Observation> liftParts(
+    const MaskInput& mask, const FrameInput& frame, const LiftParams& params,
+    ObservationBatch& batch, double least_share);
+
+/**
+ * @brief Whether @p mask covers no thing but a picture of one: a shadow on a wall, or a poster.
+ * @details What lies around its outline is the same surface as what it covers. A thing stands out
+ * from what is behind it, also one that leans on a wall. Where something nearer cuts the outline
+ * off, as a door frame does, or nothing was measured, it tells nothing; told too little, the mask
+ * counts as a thing.
+ * @param mask  The mask.
+ * @param depth The depth image it was cut from, of the same size as the picture.
+ */
+[[nodiscard]] bool isPicture(const MaskInput& mask, const DepthImage& depth);
 
 /**
  * @brief Whether any of @p places lies within the box around @p points, or within @p margin_m of it.

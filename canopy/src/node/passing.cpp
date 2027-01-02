@@ -43,6 +43,10 @@ std::vector<HiddenArea> WorldModelNode::takePassers(
             return false;
         }
         hidden.push_back(hiddenArea(mask, size));
+        if (isPicture(mask, frame.depth))
+        {
+            return true;  // Their shadow, or a poster.
+        }
         if (const auto seen = liftMask(mask, frame, objects_.liftParams(), batch_))
         {
             shown[mask.label].push_back(

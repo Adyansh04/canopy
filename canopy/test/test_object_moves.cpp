@@ -191,6 +191,36 @@ TEST(ObjectMoves, ATableSeenAtItsNewPlaceFirstKeepsItsIdOnceTheOldIsSeenEmpty)
     EXPECT_THAT(kindsOf(map, id), ::testing::Contains(K::kMoved));
 }
 
+TEST(ObjectMoves, WhatWasSeenToStandBesideItStaysAnotherOnceItHasItsIdBack)
+{
+    // As above, but its new place is 0.6 m beside another table, which has stood there all along.
+    const Camera camera = longView();
+    const auto   here   = camera.pose(-0.4, -1.5, std::numbers::pi / 2.0);
+    const auto   there  = camera.pose(3.3, -1.5, std::numbers::pi / 2.0);
+    const Box    beside = shifted(kThere, { 1.4, 0.0, 0.0 });
+    const Box    back{ "wall", { -3.0, 3.5, 0.0 }, { 7.0, 3.7, 2.5 } };
+    ObjectMap    map;
+    for (const double stamp : { 1.0, 2.0 })
+    {
+        fuse(map, render(camera, here, { kHere, back }, { kHere }, stamp));
+        fuse(map, render(camera, there, { beside, back }, { beside }, stamp + 0.5));
+    }
+    const int id = byLabel(map, "table")->id;
+    for (const double stamp : { 10.0, 11.0 })
+    {
+        fuse(map, render(camera, there, { kThere, beside, back }, { kThere, beside }, stamp));
+    }
+    for (const double stamp : { 12.0, 13.0, 14.0, 20.0, 26.0 })
+    {
+        fuse(map, render(camera, here, { kThere, beside, back }, {}, stamp));
+    }
+    ASSERT_NE(std::as_const(map).find(id), nullptr);
+    EXPECT_NEAR(std::as_const(map).find(id)->box_centre.x(), 2.6, 0.15);
+    EXPECT_EQ(countActive(map), 2);
+    ASSERT_EQ(map.openBetween().size(), 1U);
+    EXPECT_EQ(map.openBetween().begin()->first, id);
+}
+
 TEST(ObjectMoves, OneFoundMomentsLaterAndLongKnownIsAnother)
 {
     const Camera camera = longView();

@@ -6,6 +6,8 @@
 # are kept with the place, and a search for them starts there too.
 string object_id
 string words
+# The words mean one that is not on the map yet, whatever there goes by them.
+bool another
 
 # Where, the first of these that is given: on an object, by its id ("O5"); at a point; somewhere in
 # a room, by its id or name.

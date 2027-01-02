@@ -140,6 +140,7 @@ TEST(TargetSearch, VerifiesAMatchUpCloseThenReportsItFound)
     ASSERT_EQ(verify.plan.status, PlanStatus::kViewpoint) << verify.plan.reason;
     EXPECT_EQ(verify.plan.viewpoint.kind, ViewpointKind::kVerify);
     EXPECT_EQ(verify.plan.viewpoint.target, 7);
+    EXPECT_TRUE(verify.decides);  // By new pictures alone.
     const double range = std::hypot(verify.plan.viewpoint.x - 2.6, verify.plan.viewpoint.y - 4.4);
     EXPECT_LE(range, 2.5);  // verify_max_range_m: its depth there is worth trusting.
     const double facing = std::atan2(4.4 - verify.plan.viewpoint.y, 2.6 - verify.plan.viewpoint.x);
@@ -186,6 +187,84 @@ TEST(TargetSearch, SearchesOnWhenTheMatchIsNoLongerBelievedUpClose)
     EXPECT_NE(after.plan.viewpoint.kind, ViewpointKind::kVerify);  // Verified once only.
 }
 
+TEST(TargetSearch, LooksAtAMatchWhereItStandsOnceItWasCarriedElsewhere)
+{
+    Search run({ 7.5, 4.0, 0.0 });
+    run.snapshot.objects     = { mug(7, 2.6, 4.4) };
+    const StrategyPlan first = run.next();
+    ASSERT_EQ(first.plan.viewpoint.target, 7) << first.plan.reason;
+    run.visit(first.plan.viewpoint);
+    run.now_s                = 20.0;
+    const StrategyPlan after = run.next();
+    ASSERT_NE(after.plan.viewpoint.kind, ViewpointKind::kVerify);  // It is not there.
+
+    // It keeps its id. Seen from across the building, its new place is one to look at up close.
+    run.robot        = { 2.0, 0.9, 0.0 };
+    run.now_s        = 40.0;
+    const auto moved = mug(7, 8.5, 5.5);
+    moved->existence.observe(run.now_s, true, {});
+    run.snapshot.objects   = { moved };
+    const StrategyPlan now = run.next();
+    ASSERT_EQ(now.plan.status, PlanStatus::kViewpoint) << now.plan.reason;
+    EXPECT_EQ(now.plan.viewpoint.kind, ViewpointKind::kVerify);
+    EXPECT_EQ(now.plan.viewpoint.target, 7);
+    EXPECT_LE(std::hypot(now.plan.viewpoint.x - 8.5, now.plan.viewpoint.y - 5.5), 2.5);
+}
+
+TEST(TargetSearch, LooksAgainWhereAMatchWasSeenSinceTheCloseLookButNotForEver)
+{
+    Search     run({ 7.5, 4.0, 0.0 });
+    const auto seen      = mug(7, 2.6, 4.4);
+    run.snapshot.objects = { seen };
+    int looks            = 0;
+    for (int round = 0; round < 6; ++round)
+    {
+        // Only from afar does the detector take it for one: a poster, say.
+        run.robot = { 7.5, 4.0, 0.0 };
+        run.now_s += 10.0;
+        seen->existence.observe(run.now_s, true, {});
+        const StrategyPlan plan = run.next();
+        ASSERT_EQ(plan.plan.status, PlanStatus::kViewpoint) << plan.plan.reason;
+        looks += plan.plan.viewpoint.kind == ViewpointKind::kVerify ? 1 : 0;
+        run.visit(plan.plan.viewpoint);
+        run.now_s += 10.0;
+        const StrategyPlan after = run.next();
+        EXPECT_NE(after.plan.viewpoint.kind, ViewpointKind::kVerify) << "nothing showed it since";
+    }
+    EXPECT_EQ(looks, 3);
+}
+
+TEST(TargetSearch, TakesAMatchThatAnyLookShowsFromCloseBy)
+{
+    Search             run({ 7.5, 0.9, 0.0 });
+    const StrategyPlan look = run.next();
+    ASSERT_EQ(look.plan.viewpoint.kind, ViewpointKind::kLookAround);
+    EXPECT_FALSE(look.decides);
+    run.visit(look.plan.viewpoint);
+    run.now_s       = 5.0;
+    const auto near = mug(7, 8.5, 0.9);
+    near->existence.observe(run.now_s, true, {});
+    run.snapshot.objects     = { near };
+    const StrategyPlan found = run.next();
+    EXPECT_EQ(found.plan.status, PlanStatus::kDone) << found.plan.reason;
+    EXPECT_EQ(found.plan.viewpoint.target, 7);
+}
+
+TEST(TargetSearch, FindsALongThingFromItsEnd)
+{
+    // 5 m of it in the corridor: whoever looks at its end from 0.8 m is 3.3 m from its middle.
+    Search     run({ 3.2, 0.9, 0.0 });
+    const auto counter      = mug(7, 6.5, 0.9);
+    counter->box_size       = { 5.0, 0.5 };
+    counter->z_min          = 0.0;
+    run.snapshot.objects    = { counter };
+    const StrategyPlan look = run.next();
+    ASSERT_EQ(look.plan.viewpoint.target, 7) << look.plan.reason;
+    run.now_s = 5.0;
+    counter->existence.observe(run.now_s, true, {});
+    EXPECT_EQ(run.next().plan.status, PlanStatus::kDone);
+}
+
 TEST(TargetSearch, LooksAtAMatchUpCloseOnceASpotNearItIsKnown)
 {
     Search run({ 7.5, 4.0, 0.0 });
@@ -203,6 +282,16 @@ TEST(TargetSearch, LooksAtAMatchUpCloseOnceASpotNearItIsKnown)
     ASSERT_EQ(after.plan.status, PlanStatus::kViewpoint) << after.plan.reason;
     EXPECT_EQ(after.plan.viewpoint.kind, ViewpointKind::kVerify);
     EXPECT_EQ(after.plan.viewpoint.target, 7);
+}
+
+TEST(TargetSearch, LooksAtAMatchAtAWallFromItsOwnRoom)
+{
+    Search run({ 4.0, 1.0, 0.0 });  // In the corridor, behind the wall the mug hangs on.
+    run.snapshot.objects      = { mug(7, 4.0, 1.86) };
+    const StrategyPlan verify = run.next();
+    ASSERT_EQ(verify.plan.status, PlanStatus::kViewpoint) << verify.plan.reason;
+    EXPECT_EQ(verify.plan.viewpoint.target, 7);
+    EXPECT_GT(verify.plan.viewpoint.y, 1.8);
 }
 
 TEST(TargetSearch, TakesAMatchSeenFromAfarOnlyWhenNothingIsLeftToSearch)
@@ -240,9 +329,28 @@ TEST(TargetSearch, LooksAgainAtAGlimpseOfItFromWhereItWasSeen)
     EXPECT_NEAR(glimpse.plan.viewpoint.x, 7.5, 1e-9);
     EXPECT_NEAR(glimpse.plan.viewpoint.y, 3.0, 1e-9);
     EXPECT_NEAR(glimpse.plan.viewpoint.headings.front(), std::atan2(2.5, 1.0), 1e-9);
+    EXPECT_TRUE(glimpse.decides);
 
     const StrategyPlan after = run.next();
-    EXPECT_NE(after.plan.viewpoint.target, 9);  // Each glimpse once.
+    EXPECT_NE(after.plan.viewpoint.target, 9);  // The look did not show it.
+    EXPECT_FALSE(after.decides);
+}
+
+TEST(TargetSearch, LooksAtAGlimpseUntilTheMapTakesItForSeen)
+{
+    Search run({ 7.5, 3.0, 0.0 });
+    run.snapshot.min_observations = 4;
+    const auto glimpse            = mug(9, 8.5, 5.5, true, 7.5, 3.0);
+    run.snapshot.objects          = { glimpse };
+    for (const int sightings : { 1, 2, 3 })
+    {
+        glimpse->observations   = sightings;
+        glimpse->still_seen     = true;
+        const StrategyPlan look = run.next();
+        ASSERT_EQ(look.plan.status, PlanStatus::kViewpoint) << look.plan.reason;
+        EXPECT_EQ(look.plan.viewpoint.target, 9) << "after " << sightings << " sightings";
+    }
+    EXPECT_NE(run.next().plan.viewpoint.target, 9);  // The last look did not show it.
 }
 
 TEST(TargetSearch, SearchesTheRoomItsKindIsLikeliestInFirst)

@@ -438,6 +438,22 @@ void ObjectMap::inheritNeighbours(int from, int to)
             known      = std::max(known, frames);
         }
     }
+    inheritOpenings(from, to);
+}
+
+void ObjectMap::inheritOpenings(int from, int to)
+{
+    std::set<std::pair<int, int>> open_between;
+    for (auto [first, second] : open_between_)
+    {
+        first  = first == from ? to : first;
+        second = second == from ? to : second;
+        if (first != second)
+        {
+            open_between.insert(std::minmax(first, second));
+        }
+    }
+    open_between_ = std::move(open_between);
 }
 
 std::vector<std::pair<int, int>> ObjectMap::linkMoves(double now)
@@ -582,6 +598,7 @@ void ObjectMap::linkMove(int gone, int moved, double now)
     old.seen_by         = fresh.seen_by;
     old.seen_from       = fresh.seen_from;
     old.top_seen        = fresh.top_seen;
+    old.whole           = fresh.whole;
     old.best_view_score = fresh.best_view_score;
     old.existence       = fresh.existence;
     old.sources |= fresh.sources;

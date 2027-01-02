@@ -180,6 +180,7 @@ WorldModelNode::CallbackReturn WorldModelNode::on_deactivate(const rclcpp_lifecy
     stopTimers();
     unsubscribe();
     abandonLooks("canopy was deactivated");
+    abandonPlans("canopy was deactivated");
     // Plans and saves already asked for are answered before the node stops.
     for (const auto& worker : { planner_worker_.get(), saver_worker_.get() })
     {
@@ -533,6 +534,7 @@ void WorldModelNode::startTimers()
                 integratePending();
                 drainSources();
                 stepLooks();
+                stepWaitingPlans();
                 stepViewSearch();
             });
         });
@@ -613,6 +615,7 @@ void WorldModelNode::release()
     saver_worker_.reset();
     drainCompletions();
     abandonLooks("canopy is shutting down");
+    abandonPlans("canopy is shutting down");
     snapshot_.store(nullptr, std::memory_order_release);
     snapshots_.reset();
     cameras_.clear();

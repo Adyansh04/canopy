@@ -32,6 +32,7 @@ struct StrategyNeeds
     bool cameras      = false;  ///< Predicts what the cameras see: waits for their mounts.
     bool second_looks = false;  ///< Takes a second look at glimpses when one is due.
     bool target       = false;  ///< Plans toward a named target: refused without one.
+    bool finds        = false;  ///< Plans by what the last look found: waits for its detections.
 };
 
 /// A spot to look again from at glimpses waiting to be confirmed, and the headings to face.
@@ -78,6 +79,10 @@ struct StrategyPlan
     bool                      used_second_look = false;  ///< The plan is the context's second look.
     std::string               pass;                    ///< The pass that planned it, for the logs.
     std::optional<VainSearch> in_vain = std::nullopt;  ///< Set when a search found nothing.
+    /// What the cameras show from there decides what comes next: each takes two new frames of it,
+    /// however lately it gave that view, and more while they show the viewpoint's target but not
+    /// often enough to confirm it.
+    bool decides = false;
 };
 
 /**

@@ -6,6 +6,7 @@
 #ifndef CANOPY__FRAMES__LOOK_HPP_
 #define CANOPY__FRAMES__LOOK_HPP_
 
+#include <Eigen/Geometry>
 #include <cstddef>
 #include <limits>
 #include <span>
@@ -89,6 +90,36 @@ private:
     double            asked_s_;
     LookRule          rule_;
     std::vector<View> views_;
+};
+
+/// Where a robot stops to look.
+struct Stop
+{
+    Eigen::Vector2d     at = Eigen::Vector2d::Zero();  ///< Map frame, m.
+    std::vector<double> headings_rad;                  ///< The ways it faces there.
+    double              reach_m  = 0.3;   ///< It stands there when its base is this near, m...
+    double              turn_rad = 0.35;  ///< ...and faces a way turned less than this from it.
+};
+
+/**
+ * @class StopLook
+ * @brief The looks a stop takes, one for each way the robot faces there.
+ * @details A frame counts for the way the robot faced when it was taken: one from before it turned
+ * shows something else.
+ */
+class StopLook
+{
+public:
+    /// @param each What each way takes.
+    StopLook(Stop stop, const Look& each);
+
+    /// The look that a frame serves when the robot's base stands at @p base, map frame; null for
+    /// one taken elsewhere or facing none of the ways.
+    [[nodiscard]] Look* from(const Eigen::Isometry3d& base);
+
+private:
+    Stop              stop_;
+    std::vector<Look> looks_;  // In the order of the headings.
 };
 
 }  // namespace canopy
