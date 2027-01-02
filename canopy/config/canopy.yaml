@@ -107,7 +107,7 @@
         # then confirms an object, which takes two sightings, or takes one for gone.
         max_rechecks: 4
         # A LiDAR or a 3D detector is read this often, s, and every objects.view_absence_gap_s while
-        # it shows something new or gone.
+        # it shows something new or gone, or a camera does not find what it has seen.
         source_gap_s: 5.0
         # What changed is saved at the next autosave. Beliefs and coverage, which move on whenever
         # the robot stands somewhere, wait this long, s: each save writes the whole world.
@@ -115,7 +115,10 @@
     # ~/look_now, a look a task asks for: frames of each camera, objects.view_absence_gap_s apart,
     # min_frames of them, then more while something in view is new or gone, max_frames at most: an
     # object seen a moment ago is given up after six or seven looks through its place. It gives up
-    # after timeout_s, s, unless the request says otherwise.
+    # after timeout_s, s, unless the request says otherwise. The looks of a search up close and at
+    # glimpses take frames by the same numbers, past min_frames only while they show the thing but not
+    # often enough yet. A search or a patrol waits timeout_s, at most, for what its last look shows
+    # before it plans on.
     look:
       min_frames: 2
       max_frames: 7
@@ -203,8 +206,9 @@
         # put down since they were seen, one thing in additions_mean_h, h, on each.
         verify_below: 0.5
         additions_mean_h: 24.0
-        # What was not seen for this long is looked at too, s: objects, and rooms by their floor; 0
-        # looks only at doubtful objects. A patrol after furniture may have moved needs it: a room
+        # What was not seen for this long when the patrol began is looked at too, s: objects, and
+        # rooms by their floor; 0 looks only at doubtful objects. What is seen on the round is not due
+        # again on it. A patrol after furniture may have moved needs it: a room
         # looked round shows what stands there now, and an old place seen empty is what lets the
         # object found elsewhere keep its id.
         verify_unseen_s: 0.0
@@ -455,7 +459,9 @@
       scan_absence_gap_s: 1.0
       scan_bin_rad: 0.0175
       # A table seen from two sides fuses into two parts that share no voxels but touch; tables and
-      # shelves are also seen as legs and ends, apart, but never joined into anything longer.
+      # shelves are also seen as legs and ends, apart, but never joined into anything longer, nor
+      # across a space that a still camera looks through at the height of their tops. What a 3D source
+      # measured as a box is whole: no part of it stands apart.
       merge_gap: 0.10
       support_merge_gap: 1.0
       max_merged_extent: 3.5

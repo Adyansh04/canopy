@@ -99,6 +99,7 @@ private:
         observation.box           = box;
         observation.points        = sampleBox(box, config_.voxel_m, batch);
         observation.top_seen      = true;  // A box is measured whole, its top included.
+        observation.whole         = true;
         observation.sensor_origin = map_from_sensor.translation().cast<float>();
         batch.add(observation);
     }

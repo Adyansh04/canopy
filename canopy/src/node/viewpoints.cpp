@@ -11,9 +11,11 @@
 #include <format>
 #include <memory>
 #include <numbers>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "canopy/node/detail/node_support.hpp"
 #include "canopy/node/detail/tracing.hpp"
@@ -49,27 +51,50 @@ std::string kindName(ViewpointKind kind)
 
 using detail::poseOf;
 
-void WorldModelNode::endSecondLook(std::size_t robot)
+void WorldModelNode::planLook(
+    std::size_t robot, const Viewpoint& viewpoint, LookRule rule, bool awaited)
 {
-    robots_[robot].second_look_spot.reset();
-    for (CameraFeed& camera : cameras_)
+    std::vector<std::size_t> cameras;
+    for (const CameraFeed& camera : cameras_)
     {
-        camera.force_keyframe = camera.force_keyframe && camera.robot != robot;
+        if (camera.robot == robot)
+        {
+            cameras.push_back(camera.place);
+        }
     }
+    robots_[robot].planned_look =
+        PlannedLook{ .stop = StopLook(
+                         { .at           = { viewpoint.x, viewpoint.y },
+                           .headings_rad = viewpoint.headings,
+                           .reach_m      = second_look_limits_.same_spot_m,
+                           .turn_rad     = second_look_limits_.same_heading_rad },
+                         Look(now().seconds(), cameras, rule)),
+                     .target  = viewpoint.target,
+                     .awaited = awaited };
 }
 
-bool WorldModelNode::atSecondLook(std::size_t robot, double stamp) const
+Look* WorldModelNode::lookFrom(std::size_t robot, const std::optional<Eigen::Isometry3d>& base)
 {
-    const std::optional<Eigen::Vector2d>& spot = robots_[robot].second_look_spot;
-    const auto                            base =
-        mapFrom(robots_[robot].base_frame, rclcpp::Time(static_cast<std::int64_t>(stamp * 1e9)));
-    return spot && base &&
-           (base->translation().head<2>() - *spot).norm() <= second_look_limits_.same_spot_m;
+    std::optional<PlannedLook>& planned = robots_[robot].planned_look;
+    return planned && base ? planned->stop.from(*base) : nullptr;
+}
+
+std::vector<std::size_t> WorldModelNode::stillLooking(std::size_t robot)
+{
+    std::vector<std::size_t> waiting;
+    const auto base = mapFrom(robots_[robot].base_frame, builtin_interfaces::msg::Time());
+    if (const Look* look = lookFrom(robot, base);
+        look != nullptr && robots_[robot].planned_look->awaited)
+    {
+        waiting = look->waitingFor();
+        std::erase_if(waiting, [this](std::size_t place) { return !cameras_[place].answers(); });
+    }
+    return waiting;
 }
 
 void WorldModelNode::onNextViewpoint(
     const std::shared_ptr<rmw_request_id_t>&                   header,
-    const canopy_msgs::srv::NextViewpoint::Request::SharedPtr& request)
+    const canopy_msgs::srv::NextViewpoint::Request::SharedPtr& request, bool waited)
 {
     using Response           = canopy_msgs::srv::NextViewpoint::Response;
     const std::string& asked = request->strategy.empty() ? default_strategy_ : request->strategy;
@@ -132,6 +157,28 @@ void WorldModelNode::onNextViewpoint(
         refuse(Response::STATUS_UNAVAILABLE, "no camera mount on TF yet");
         return;
     }
+    if (needs.finds && !waited)
+    {
+        // Who asks again has given up the last request.
+        abandonPlans("asked again", asker);
+        std::map<std::size_t, double> frames;
+        for (const CameraFeed& camera : cameras_)
+        {
+            if (camera.robot == *asker && camera.awaitsDetections())
+            {
+                frames.emplace(camera.place, camera.kept_s);
+            }
+        }
+        if (!frames.empty() || !stillLooking(*asker).empty())
+        {
+            waiting_plans_.push_back({ .header     = header,
+                                       .request    = request,
+                                       .robot      = *asker,
+                                       .frames     = std::move(frames),
+                                       .deadline_s = now().seconds() + look_timeout_s_ });
+            return;
+        }
+    }
     // Nobody says when a run is given up: it is once the robot no longer counts as exploring.
     const double now_s   = now().seconds();
     const bool   new_run = now_s - std::exchange(found->second.asked_s, now_s) > pace_idle_s_;
@@ -153,10 +200,6 @@ void WorldModelNode::onNextViewpoint(
     if (needs.second_looks)
     {
         job.second_look = secondLookSpot(*asker, *robot);
-        if (!job.second_look)
-        {
-            endSecondLook(*asker);
-        }
     }
     if (needs.cameras)
     {
@@ -170,6 +213,60 @@ void WorldModelNode::onNextViewpoint(
     {
         refuse(Response::STATUS_UNAVAILABLE, "the planner is busy");
     }
+}
+
+void WorldModelNode::stepWaitingPlans()
+{
+    const double now_s = now().seconds();
+    for (auto plan = waiting_plans_.begin(); plan != waiting_plans_.end();)
+    {
+        std::erase_if(plan->frames, [this](const auto& frame) {
+            return cameras_[frame.first].fused_s >= frame.second;
+        });
+        const std::vector<std::size_t> looking = stillLooking(plan->robot);
+        std::set<std::size_t>          silent(looking.begin(), looking.end());
+        for (const auto& [place, stamp] : plan->frames)
+        {
+            silent.insert(place);
+        }
+        if (!silent.empty() && now_s < plan->deadline_s)
+        {
+            ++plan;
+            continue;
+        }
+        const WaitingPlan due = std::move(*plan);
+        plan                  = waiting_plans_.erase(plan);
+        for (const std::size_t place : silent)
+        {
+            CameraFeed& camera = cameras_[place];
+            camera.given_up_s  = std::max(camera.kept_s, camera.fused_s);
+            RCLCPP_WARN(
+                get_logger(),
+                "nothing came back of the last look through %s in %.0f s: planning without it",
+                camera.name.c_str(),
+                look_timeout_s_);
+        }
+        onNextViewpoint(due.header, due.request, true);
+    }
+}
+
+void WorldModelNode::abandonPlans(const std::string& why, std::optional<std::size_t> robot)
+{
+    std::erase_if(waiting_plans_, [&](const WaitingPlan& plan) {
+        if (robot && plan.robot != *robot)
+        {
+            return false;
+        }
+        canopy_msgs::srv::NextViewpoint::Response response;
+        response.status  = canopy_msgs::srv::NextViewpoint::Response::STATUS_UNAVAILABLE;
+        response.message = "next_viewpoint: " + why;
+        if (next_viewpoint_srv_)
+        {
+            next_viewpoint_srv_->send_response(*plan.header, response);
+        }
+        trace::planReplied(0, response.status);
+        return true;
+    });
 }
 
 WorldModelNode::PlanOutcome WorldModelNode::runPlan(PlanJob job)
@@ -226,7 +323,8 @@ WorldModelNode::PlanOutcome WorldModelNode::runPlan(PlanJob job)
                           .started     = job.started,
                           .asker       = job.asker,
                           .target      = job.target,
-                          .in_vain     = std::move(planned.in_vain) };
+                          .in_vain     = std::move(planned.in_vain),
+                          .decides     = planned.decides };
     if (coverage && !planned.used_second_look)
     {
         std::tie(outcome.journal, outcome.journal_seq) = keepJournal(*coverage);
@@ -271,6 +369,7 @@ void WorldModelNode::finishPlan(const std::shared_ptr<rmw_request_id_t>& header,
     const auto   took    = std::chrono::steady_clock::now() - outcome.started;
     const double took_ms = std::chrono::duration<double, std::milli>(took).count();
     plan_timing_.record(took);
+    robots_[outcome.asker].planned_look.reset();
     const Plan& plan = outcome.plan;
     Response    response;
     response.message = plan.reason;
@@ -292,9 +391,9 @@ void WorldModelNode::finishPlan(const std::shared_ptr<rmw_request_id_t>& header,
             RCLCPP_INFO(get_logger(), "%s done: %s", outcome.pass.c_str(), plan.reason.c_str());
             robots_[outcome.asker].pace.finished();
             explored_ = true;
-            if (plan.viewpoint.target != 0)
+            if (const auto* found = std::as_const(objects_).find(plan.viewpoint.target))
             {
-                objects_.forgetTold(outcome.target);
+                objects_.forgetTold(outcome.target, found->first_seen);
             }
             if (const auto& vain = outcome.in_vain)
             {
@@ -328,11 +427,7 @@ void WorldModelNode::finishPlan(const std::shared_ptr<rmw_request_id_t>& header,
     if (outcome.second_look)
     {
         looked_again_.claim(viewpoint.id, outcome.second_look->group.ids);
-        robots_[outcome.asker].second_look_spot = outcome.second_look->spot;
-        for (CameraFeed& camera : cameras_)
-        {
-            camera.force_keyframe = camera.force_keyframe || camera.robot == outcome.asker;
-        }
+        planLook(outcome.asker, viewpoint, { .min_frames = 1, .max_frames = 1 }, false);
         RCLCPP_INFO(
             get_logger(),
             "second look at %zu glimpses seen from (%.2f, %.2f), %zu headings",
@@ -340,6 +435,10 @@ void WorldModelNode::finishPlan(const std::shared_ptr<rmw_request_id_t>& header,
             outcome.second_look->spot.x(),
             outcome.second_look->spot.y(),
             viewpoint.headings.size());
+    }
+    else if (outcome.decides)
+    {
+        planLook(outcome.asker, viewpoint, look_rule_, true);
     }
     robots_[outcome.asker].heading_to   = viewpoint;
     robots_[outcome.asker].predicted_on = geometry_;
@@ -551,9 +650,9 @@ void WorldModelNode::onReportViewpoint(
         postCompletion([this, journal = std::move(journal), seq] { applyJournal(journal, seq); });
     });
     looked_again_.settle(request->viewpoint_id, request->reached);
-    if (heading_to && heading_to->id == request->viewpoint_id)
+    if (!request->reached && heading_to && heading_to->id == request->viewpoint_id)
     {
-        endSecondLook(visit->robot);
+        walker.planned_look.reset();
     }
     walker.pace.exploring(now().seconds());
     // The last heading's frame, after its dwell: a settled, unblurred look at the room.

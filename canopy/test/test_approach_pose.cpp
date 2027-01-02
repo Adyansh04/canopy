@@ -14,6 +14,7 @@
 #include "canopy/planning/approach_pose.hpp"
 #include "canopy/planning/travel_field.hpp"
 #include "canopy/planning/viewpoint_planner.hpp"
+#include "canopy/rooms/room_model.hpp"
 
 namespace canopy
 {
@@ -220,6 +221,58 @@ TEST(ApproachPose, TakesANearSpotBesideAStoolOverAFarSidesMiddle)
     EXPECT_NEAR(pose->y, 2.0, 1e-9);  // The near side, beside the stool...
     EXPECT_GT(std::abs(pose->x - 3.0), 0.6);
     EXPECT_NEAR(pose->yaw, 0.5 * std::numbers::pi, 1e-9);  // ...square to it.
+}
+
+/// An extinguisher on the lower side of the wall between two rooms of 6 x 4 m, whose door of 1 m is
+/// at the wall's far end, and a robot right behind that wall in the upper room.
+struct NextDoor
+{
+    GridGeometry geometry{ 0.05, 0.0, 0.0, 120, 164 };
+    cv::Mat      cells = roomWith(geometry, { { 0.0, 4.0, 4.8, 0.1 }, { 5.8, 4.0, 0.2, 0.1 } });
+    RoomModel    rooms;
+    Footprint    extinguisher{ { 1.5, 3.92 }, { 0.2, 0.15 }, 0.0 };
+
+    NextDoor() { rooms.resegment(cells, geometry, {}); }
+
+    [[nodiscard]] std::optional<Pose2D> pose() const
+    {
+        TravelField field;
+        field.compute(cells, geometry, PlannerParams{}.walkClearance(), 1.5, 5.5);
+        return approachPose(
+            cells,
+            field.travel(),
+            geometry,
+            extinguisher,
+            0.9,
+            {},
+            [this](const Eigen::Vector2d& spot) {
+                return rooms.faces(spot, extinguisher, extinguisher.centre);
+            });
+    }
+};
+
+TEST(ApproachPose, FacesAThingAtAWallFromItsOwnRoom)
+{
+    const NextDoor world;
+    const auto     pose = world.pose();
+    ASSERT_TRUE(pose.has_value());
+    EXPECT_LT(pose->y, 4.0) << "the least walk ends behind the wall it hangs on";
+    EXPECT_NEAR(pose->yaw, 0.5 * std::numbers::pi, 1e-9);
+}
+
+TEST(ApproachPose, FacesAThingFromNextDoorWhenNoOtherSpotIsWithinReach)
+{
+    NextDoor world;
+    // The door is shut: the robot stays in the upper room.
+    cv::rectangle(
+        world.cells,
+        cv::Point(0, 80),
+        cv::Point(119, 81),
+        cv::Scalar(kOccupied),
+        cv::FILLED);
+    const auto pose = world.pose();
+    ASSERT_TRUE(pose.has_value());
+    EXPECT_GT(pose->y, 4.1);
 }
 
 }  // namespace

@@ -54,8 +54,9 @@ std::optional<WorldModelNode::SaveJob> WorldModelNode::prepareSave(std::string& 
         world.objects.push_back(held.object);
     }
     world.events.assign(objects_.events().begin(), objects_.events().end());
-    world.told       = objects_.told();
-    world.told_apart = objects_.toldApart();
+    world.told         = objects_.told();
+    world.told_apart   = objects_.toldApart();
+    world.open_between = objects_.openBetween();
     world.words.assign(words_.begin(), words_.end());
     for (MappedObject& object : world.objects)
     {

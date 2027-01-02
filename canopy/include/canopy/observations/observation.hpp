@@ -81,7 +81,10 @@ struct Observation
     std::optional<CropView>          crop;          ///< When an image shows it.
     std::optional<ColourSignature>   colour;        ///< When a sharp one shows it in colour.
     /// Whether the view went past its top, when the source can tell; else read from the points.
-    std::optional<bool>            top_seen;
+    std::optional<bool> top_seen;
+    /// Whether the points are the faces of a box that was measured, which is all of the thing, and
+    /// not the surface a sensor saw of it.
+    bool                           whole         = false;
     Eigen::Vector3f                sensor_origin = Eigen::Vector3f::Zero();  ///< Map frame, m.
     std::optional<Eigen::Vector3f> base_origin;  ///< Where the robot's base stood, map frame, m.
 };

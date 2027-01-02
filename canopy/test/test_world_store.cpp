@@ -53,10 +53,12 @@ void patch(const std::filesystem::path& file, std::streamoff offset, std::uint32
 TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
 {
     SavedWorld snapshot;
-    snapshot.geometry  = { 0.05, -2.0, 1.5, 3, 1 };
-    snapshot.cells     = { kFree, kOccupied, kUnknown };
-    snapshot.next_room = 4;
-    snapshot.voxel     = 0.04;
+    snapshot.geometry     = { 0.05, -2.0, 1.5, 3, 1 };
+    snapshot.cells        = { kFree, kOccupied, kUnknown };
+    snapshot.next_room    = 4;
+    snapshot.voxel        = 0.04;
+    snapshot.told_apart   = { { 3, 12 } };
+    snapshot.open_between = { { 12, 14 }, { 12, 17 } };
     snapshot.rooms.push_back({ "R2", "room B", "office", 0.7, TypeSource::kObjects, 3.5, -1.25 });
     // What a map editor adds: a reviewed room with its outline, an operator's label and box.
     snapshot.rooms.back().checked = true;
@@ -81,6 +83,8 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     object.box_centre      = { 1.0, 2.0 };
     object.box_size        = { 0.3, 0.4 };
     object.box_yaw         = 0.5;
+    object.whole           = true;
+    object.seen_from       = { -1.5, 0.25 };
     snapshot.objects.push_back(object);
     // One world.yaml names with nothing in objects.bin, as a save cut short leaves it.
     MappedObject torn;
@@ -133,6 +137,8 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     EXPECT_TRUE(worldFits(*loaded, served, snapshot.geometry));
     EXPECT_EQ(loaded->next_room, 4);
     EXPECT_DOUBLE_EQ(loaded->voxel, 0.04);
+    EXPECT_EQ(loaded->told_apart, snapshot.told_apart);
+    EXPECT_EQ(loaded->open_between, snapshot.open_between);
     ASSERT_EQ(loaded->rooms.size(), 1U);
     EXPECT_EQ(loaded->rooms[0].name, "room B");
     EXPECT_EQ(loaded->rooms[0].type_source, TypeSource::kObjects);
@@ -150,6 +156,8 @@ TEST(WorldStore, RoundTripsRoomsObjectsAndCoverage)
     EXPECT_TRUE(back.box_pinned);
     EXPECT_EQ(back.removed_by, object.removed_by);
     EXPECT_EQ(back.may_be, object.may_be);
+    EXPECT_TRUE(back.whole);
+    EXPECT_EQ(back.seen_from, object.seen_from);
     EXPECT_DOUBLE_EQ(back.box_centre.y(), 2.0);
     EXPECT_DOUBLE_EQ(back.box_size.y(), 0.4);
     EXPECT_DOUBLE_EQ(back.box_yaw, 0.5);

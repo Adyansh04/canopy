@@ -12,6 +12,7 @@
  */
 
 #include <Eigen/Core>
+#include <functional>
 #include <opencv2/core.hpp>
 #include <optional>
 #include <vector>
@@ -36,6 +37,8 @@ struct ApproachParams
 
 /**
  * @brief A reachable pose facing @p target, square to one of its sides when one is free.
+ * @details One with no wall in between comes before all others, however far the walk. Only where
+ * none is within reach, as for a thing in a closet with its door shut, is it one behind a wall.
  *
  * @param cells     The map's Cell grid on @p geometry.
  * @param travel    Path lengths from the robot, from TravelField::travel().
@@ -43,11 +46,14 @@ struct ApproachParams
  * @param target    What to face.
  * @param standoff  Distance from the footprint, m, at least robot_radius + margin; 0 uses
  *                  params.standoff.
+ * @param faces     Whether who stands at a spot faces the target with no wall in between, as
+ *                  RoomModel::faces() tells; empty where nothing tells.
  * @return The pose, or nothing when no ring out to max_standoff has a reachable clear spot.
  */
 std::optional<Pose2D> approachPose(
     const cv::Mat& cells, const std::vector<float>& travel, const GridGeometry& geometry,
-    const Footprint& target, double standoff, const ApproachParams& params);
+    const Footprint& target, double standoff, const ApproachParams& params,
+    const std::function<bool(const Eigen::Vector2d& spot)>& faces = {});
 
 }  // namespace canopy
 

@@ -31,7 +31,8 @@ struct Candidate
 
 std::optional<Pose2D> approachPose(
     const cv::Mat& cells, const std::vector<float>& travel, const GridGeometry& geometry,
-    const Footprint& target, double standoff, const ApproachParams& params)
+    const Footprint& target, double standoff, const ApproachParams& params,
+    const std::function<bool(const Eigen::Vector2d& spot)>& faces)
 {
     if (cells.empty() || travel.size() != geometry.cellCount())
     {
@@ -59,6 +60,7 @@ std::optional<Pose2D> approachPose(
     const int rings =
         std::max(0, static_cast<int>((params.max_standoff - first) / params.ring_step + 1e-9));
     const int slides = static_cast<int>(std::max(half_x, half_y) / params.sample_step + 1e-9);
+    std::optional<Pose2D> behind_a_wall;  // The best of the nearest ring that has any.
     for (int ring_index = 0; ring_index <= rings; ++ring_index)
     {
         const double           ring = first + (ring_index * params.ring_step);
@@ -104,7 +106,9 @@ std::optional<Pose2D> approachPose(
         }
         // The least walk, each metre off a side's middle counting as off_middle_weight of it.
         std::optional<Pose2D> best;
-        double                best_score = std::numeric_limits<double>::infinity();
+        std::optional<Pose2D> behind;
+        double                best_score   = std::numeric_limits<double>::infinity();
+        double                behind_score = std::numeric_limits<double>::infinity();
         for (const Candidate& candidate : candidates)
         {
             const double    x    = target.centre.x() + (c * candidate.u) - (s * candidate.v);
@@ -116,18 +120,29 @@ std::optional<Pose2D> approachPose(
             }
             const double walk  = travel[static_cast<std::size_t>(geometry.index(cell))];
             const double score = walk + (params.off_middle_weight * candidate.off_middle);
-            if (std::isfinite(walk) && score < best_score)
+            if (!std::isfinite(walk) || score >= best_score)
+            {
+                continue;
+            }
+            const Pose2D pose{ x, y, std::remainder(target.yaw + candidate.yaw, 2.0 * kPi) };
+            if (!faces || faces({ x, y }))
             {
                 best_score = score;
-                best       = Pose2D{ x, y, std::remainder(target.yaw + candidate.yaw, 2.0 * kPi) };
+                best       = pose;
+            }
+            else if (score < behind_score)
+            {
+                behind_score = score;
+                behind       = pose;
             }
         }
         if (best)
         {
             return best;
         }
+        behind_a_wall = behind_a_wall ? behind_a_wall : behind;
     }
-    return std::nullopt;
+    return behind_a_wall;
 }
 
 }  // namespace canopy

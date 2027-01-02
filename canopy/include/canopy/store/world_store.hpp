@@ -43,6 +43,8 @@ struct SavedWorld
     std::vector<ObjectEvent>      events;  ///< What happened to the objects; empty from old saves.
     std::vector<ToldThing>        told;  ///< Where people said things are that are not on the map.
     std::set<std::pair<int, int>> told_apart;  ///< Objects a person said are not one.
+    /// Tables and shelves seen to be two; empty from old saves.
+    std::set<std::pair<int, int>> open_between;
     std::vector<std::string>   words;  ///< What tasks had detectors look for; empty from old saves.
     std::vector<std::uint8_t>  quality;
     std::vector<std::uint8_t>  surface_quality;

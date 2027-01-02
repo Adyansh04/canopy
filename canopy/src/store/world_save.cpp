@@ -197,6 +197,9 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
              << belief.last_absent << YAML::Key << "first_absent" << YAML::Value
              << belief.first_absent << YAML::EndMap;
         yaml << YAML::Key << "top_seen" << YAML::Value << object.top_seen;
+        yaml << YAML::Key << "whole" << YAML::Value << object.whole;
+        yaml << YAML::Key << "seen_from" << YAML::Value << YAML::Flow << YAML::BeginSeq
+             << object.seen_from.x() << object.seen_from.y() << YAML::EndSeq;
         yaml << YAML::Key << "still_seen" << YAML::Value << object.still_seen;
         yaml << YAML::Key << "state" << YAML::Value << stateName(object.state);
         yaml << YAML::Key << "best_view_score" << YAML::Value << object.best_view_score;
@@ -259,12 +262,16 @@ std::string saveWorld(const std::string& directory, const SavedWorld& world)
         yaml << YAML::EndSeq << YAML::EndMap;
     }
     yaml << YAML::EndSeq;
-    yaml << YAML::Key << "told_apart" << YAML::Value << YAML::Flow << YAML::BeginSeq;
-    for (const auto& [one, other] : world.told_apart)
-    {
-        yaml << YAML::BeginSeq << one << other << YAML::EndSeq;
-    }
-    yaml << YAML::EndSeq;
+    const auto put_pairs = [&](const char* name, const std::set<std::pair<int, int>>& pairs) {
+        yaml << YAML::Key << name << YAML::Value << YAML::Flow << YAML::BeginSeq;
+        for (const auto& [one, other] : pairs)
+        {
+            yaml << YAML::BeginSeq << one << other << YAML::EndSeq;
+        }
+        yaml << YAML::EndSeq;
+    };
+    put_pairs("told_apart", world.told_apart);
+    put_pairs("open_between", world.open_between);
     yaml << YAML::Key << "events" << YAML::Value << YAML::BeginSeq;
     for (const ObjectEvent& event : world.events)
     {

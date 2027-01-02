@@ -209,10 +209,17 @@ void ObjectMap::absorb(
     if (object.guess() != nullptr)
     {
         object.voxels.clear();  // Where it stood was a guess; this is where it stands.
+        object.whole = false;
         object.words.clear();
     }
     settlePlaces(object.expected, observation.stamp);
     object.look = {};
+    if (observation.whole)
+    {
+        // All of it is there: what is mapped anywhere else is where it stood before.
+        object.voxels.clear();
+        object.whole = true;
+    }
     std::vector<std::uint64_t> merged;
     merged.reserve(object.voxels.size() + detection.voxels.size());
     std::set_union(

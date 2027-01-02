@@ -208,12 +208,19 @@ void ObjectMap::restoreToldApart(std::set<std::pair<int, int>> pairs)
     told_apart_ = std::move(pairs);
 }
 
-void ObjectMap::forgetTold(std::string_view words)
+void ObjectMap::forgetTold(std::string_view words, double since)
 {
     ++version_;
-    std::erase_if(told_, [words](const ToldThing& thing) {
-        return equalsIgnoringCase(thing.words, words);
-    });
+    for (ToldThing& thing : told_)
+    {
+        if (equalsIgnoringCase(thing.words, words))
+        {
+            std::erase_if(thing.places, [since](const ExpectedPlace& place) {
+                return place.why != ExpectedPlace::Why::kTold || place.since <= since;
+            });
+        }
+    }
+    std::erase_if(told_, [](const ToldThing& thing) { return thing.places.empty(); });
 }
 
 void ObjectMap::restoreTold(std::vector<ToldThing> told)

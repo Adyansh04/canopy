@@ -233,6 +233,9 @@ if(BUILD_TESTING)
   ament_add_gmock(test_object_fusion test/test_object_fusion.cpp TIMEOUT 120)
   target_link_libraries(test_object_fusion canopy_core)
 
+  ament_add_gmock(test_measured_boxes test/test_measured_boxes.cpp TIMEOUT 120)
+  target_link_libraries(test_measured_boxes canopy_core)
+
   ament_add_gmock(test_object_handling test/test_object_handling.cpp TIMEOUT 120)
   target_link_libraries(test_object_handling canopy_core)
 
@@ -414,6 +417,9 @@ if(BUILD_TESTING)
   add_launch_test(test/test_deferred_plan.launch.py TARGET test_deferred_plan TIMEOUT 120)
   # A cabinet moved under the LiDAR's eye keeps its id: appeared, then moved; no simulator.
   add_launch_test(test/test_live_changes.launch.py TARGET test_live_changes TIMEOUT 120)
+  add_launch_test(test/test_second_opinion.launch.py TARGET test_second_opinion TIMEOUT 120)
+  add_launch_test(test/test_search_looks.launch.py TARGET test_search_looks TIMEOUT 120)
+  add_launch_test(test/test_search_waits.launch.py TARGET test_search_waits TIMEOUT 120)
   # find_objects' relations and distance, and the objects as vision_msgs boxes; no simulator.
   add_launch_test(test/test_find_objects.launch.py TARGET test_find_objects TIMEOUT 120)
   # The routine pace, a pace held, and a look asked for now, with the test as the detector.
@@ -422,6 +428,7 @@ if(BUILD_TESTING)
   add_launch_test(test/test_handling.launch.py TARGET test_handling TIMEOUT 180)
   add_launch_test(test/test_saved_views.launch.py TARGET test_saved_views TIMEOUT 180)
   add_launch_test(test/test_changes.launch.py TARGET test_changes TIMEOUT 180)
+  add_launch_test(test/test_shadow.launch.py TARGET test_shadow TIMEOUT 120)
   add_launch_test(test/test_track.launch.py TARGET test_track TIMEOUT 180)
   add_launch_test(test/test_passing.launch.py TARGET test_passing TIMEOUT 180)
 

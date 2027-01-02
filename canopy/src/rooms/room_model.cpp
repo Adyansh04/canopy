@@ -14,6 +14,7 @@
 #include <opencv2/imgproc.hpp>
 #include <utility>
 
+#include "canopy/objects/detail/object_support.hpp"
 #include "canopy/objects/object_map.hpp"
 #include "canopy/objects/object_search.hpp"
 
@@ -437,6 +438,54 @@ int RoomModel::openSpaceAt(double x, double y) const
 {
     const int label = labelAt(x, y);
     return label > 0 ? spaces_[static_cast<std::size_t>(label - 1)] : 0;
+}
+
+int RoomModel::spaceOf(const Footprint& thing, const Eigen::Vector2d& seen_from) const
+{
+    // No wall lies between it and where it was seen from: the first floor that way is on its side.
+    const Eigen::Vector2d way    = seen_from - thing.centre;
+    const double          length = std::max(way.norm(), 1e-9);
+    const double          step   = geometry_.resolution;
+    const int             steps  = static_cast<int>(std::min(length, kNearestRoomReach) / step);
+    for (int n = 0; n <= steps; ++n)
+    {
+        const Eigen::Vector2d at   = thing.centre + (way * (n * step / length));
+        const CellIndex       cell = geometry_.toCell(at.x(), at.y());
+        const int label            = geometry_.contains(cell) ? labels_.at<int>(cell.y, cell.x) : 0;
+        if (label > 0)
+        {
+            return spaces_[static_cast<std::size_t>(label - 1)];
+        }
+    }
+    return openSpaceAt(thing.centre.x(), thing.centre.y());
+}
+
+bool RoomModel::faces(
+    const Eigen::Vector2d& spot, const Footprint& thing, const Eigen::Vector2d& seen_from) const
+{
+    if (labels_.empty())
+    {
+        return true;
+    }
+    // Nearer to its box than this, what is no floor is the thing itself, a little beside its box.
+    constexpr double      kAroundM = 0.2;
+    const Eigen::Vector2d way      = detail::nearestWithin(thing, spot) - spot;
+    const double          length   = std::max(way.norm(), 1e-9);
+    const double          step     = geometry_.resolution;
+    const int steps = std::max(1, static_cast<int>(std::ceil((length - kAroundM) / step)));
+    int       last  = 0;
+    for (int n = 0; n < steps; ++n)
+    {
+        const Eigen::Vector2d at   = spot + (way * (n * step / length));
+        const CellIndex       cell = geometry_.toCell(at.x(), at.y());
+        last                       = geometry_.contains(cell) ? labels_.at<int>(cell.y, cell.x) : 0;
+        if (last == 0)
+        {
+            return false;
+        }
+    }
+    const int space = spaceOf(thing, seen_from);
+    return space == 0 || spaces_[static_cast<std::size_t>(last - 1)] == space;
 }
 
 const Room* RoomModel::byLabel(int label) const

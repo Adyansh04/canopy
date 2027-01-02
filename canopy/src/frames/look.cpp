@@ -6,6 +6,9 @@
 #include "canopy/frames/look.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <numbers>
+#include <utility>
 
 namespace canopy
 {
@@ -105,6 +108,27 @@ int Look::frames(std::size_t camera) const
 {
     const View* view = viewOf(camera);
     return view != nullptr ? view->fused : 0;
+}
+
+StopLook::StopLook(Stop stop, const Look& each)
+  : stop_(std::move(stop))
+  , looks_(stop_.headings_rad.size(), each)
+{}
+
+Look* StopLook::from(const Eigen::Isometry3d& base)
+{
+    if (looks_.empty() || (base.translation().head<2>() - stop_.at).norm() > stop_.reach_m)
+    {
+        return nullptr;
+    }
+    const Eigen::Vector3d ahead = base.linear().col(0);
+    const auto            off   = [yaw = std::atan2(ahead.y(), ahead.x())](double heading) {
+        return std::abs(std::remainder(yaw - heading, 2.0 * std::numbers::pi));
+    };
+    const auto faced = std::ranges::min_element(stop_.headings_rad, {}, off);
+    return off(*faced) <= stop_.turn_rad ?
+               &looks_[static_cast<std::size_t>(faced - stop_.headings_rad.begin())] :
+               nullptr;
 }
 
 }  // namespace canopy

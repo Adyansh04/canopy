@@ -117,7 +117,7 @@ WorldModelNode::toMessage(const WorldSnapshot& world, const MappedObject& object
     }
     for (std::size_t source = 0; source < source_names_.size() && source < 32; ++source)
     {
-        if ((object.sources & (1U << source)) != 0U)
+        if (object.observedBy(static_cast<SourceId>(source)))
         {
             out.sources.push_back(source_names_[source]);
         }

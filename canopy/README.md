@@ -174,7 +174,9 @@ back to where it usually stands, or somebody knows. canopy keeps such places wit
   building. A still look that sees a place empty takes its share away; time gives it back within
   `return_h`.
 - Words a person says of something nobody has mapped ("my keys are in the bedroom") are kept with
-  the place, and a search for those words starts there.
+  the place, and a search for those words starts there. So are words for one more of a kind, when
+  the request says that it is `another` than those on the map: finding one of those leaves the word
+  standing.
 
 ### Pictures of what was seen (`view_store`, `~/search_views`)
 
@@ -220,11 +222,14 @@ of it, room by room, with a picture of its place from before and from after:
 ### Finding things (`query`, `object_search`)
 
 - A query matches an object's id (`O12`), or its label or name in the room table's words: full
-  marks. A label or name holding the query, or held by it, scores less, another name the describer
-  gave it (`other_names`: "couch" for a sofa) less again, then the caption, and a runner-up label by
-  its share of the votes. Each further word of the query that the label, name or caption holds adds
-  a little within the score: "green cube" puts the cube described green before the other cubes.
-  Equal scores go by id.
+  marks. A label or name that says what was asked for with more words, or with fewer, scores less,
+  another name the describer gave it (`other_names`: "couch" for a sofa) less again, then the
+  caption, and a runner-up label by its share of the votes. Each further word of the query that the
+  label, name or caption holds adds a little within the score: "green cube" puts the cube described
+  green before the other cubes. Equal scores go by id.
+- Words count, not letters, and a name's last one says what the thing is: a "red mug with a lid" is
+  a mug and an armchair a chair, but a cabinet is no "bin" and a "mug rack" no "mug". What is only
+  named with the word comes last in the answer and never counts as found.
 - A query embedding scores by cosine (`search.embedding_*`); the better of the two counts.
 - A stale object scores half, and one struck off after looks a quarter: that one is listed only when
   the query names it and there are other places it may be at. A query of only words such as "all the
@@ -244,6 +249,8 @@ object's id, and until its time is over:
   moves, so a frame costs one phrase rather than the whole list;
 - the sighting nearest to where the target should be by its last places is it, its colours telling
   it from others of its kind (`track.gate`, `track.top_speed`);
+- of a target half hidden, as by a door frame, a mask may cover more of the wall behind: the part of
+  the mask nearest to where the target should be counts;
 - one unseen for `track.lost_s` is taken up again wherever the likest thing shows.
 
 Its place goes out on `~/tracked`, for a robot that follows it; nothing of it goes into the map. It
@@ -263,7 +270,9 @@ canopy asks the detectors for those words with every still frame, and for each o
   the routine pace too: who stands there stays on `~/passing`;
 - it is blurred past recognition, with a rim around it, in every picture canopy keeps or hands to
   the describer, and its pixels have no depth there;
-- what it hides counts as not seen, so nothing behind it goes missing.
+- what it hides counts as not seen, so nothing behind it goes missing;
+- a shadow or a poster that the detector takes for somebody is nobody, here and for `~/track`: the
+  depth shows one surface within its outline and around it, where a person stands out.
 
 A detector that reads the camera itself needs the words in its own list. Somebody a detector misses
 is in the picture as they are: keep `world_dir` accordingly, or turn `views.enabled` off.
@@ -384,7 +393,9 @@ multi-threaded`, or the queries wait for fusion.
   `camera_info`, and the camera pass waits until at least one mount is known. A camera on an arm
   (`mount_moves: true`) has its mount read again wherever the arm holds it still, and its frames
   count only while its view is still. A 3D source needs no camera: its boxes or points are fused
-  like a camera's lifted masks.
+  like a camera's lifted masks. A box without points is the whole thing: it takes the place of what
+  was mapped of it, two boxes never become one object, and the thing is gone only once a camera or a
+  LiDAR sees nothing within the box, since an open table is mostly air.
 
 ## What is saved
 
@@ -395,7 +406,7 @@ multi-threaded`, or the queries wait for fusion.
 | `map.pgm`, `map.yaml` | The map a robot localises on when it resumes this world: the one it was built on, as `map_saver` writes it, by its surfaces. What lies behind one is unknown, as a scan leaves it; filled in, it would draw a localiser into the furniture. |
 | `floor_plan.pgm`, `floor_plan.yaml` | The floor plan for people and the map editor: that map with every room closed and furniture solid. |
 | `semantic_map.png` | The plan with rooms tinted and named, and every object's box and label. |
-| `world.yaml` | Rooms and objects in plain text: ids, names, types, boxes, what rests on what, the newest `max_events` of what happened to them, and the words tasks had detectors look for. |
+| `world.yaml` | Rooms and objects in plain text: ids, names, types, boxes, what rests on what, which were told apart or seen to be two, what people said of things, the newest `max_events` of what happened to them, and the words tasks had detectors look for. |
 | `objects.bin`, `coverage.bin`, `crops/` | Object voxels, what the camera has seen with the map SLAM made and when, and each object's best view. |
 | `wall_hits.png` | The LiDAR's returns at wall height, to rebuild the floor plan offline. |
 | `route_graph.geojson` | Lanes for Nav2's route server, [below](#lanes-for-a-route-server-route_graph). |
@@ -464,35 +475,51 @@ more than `reopen_area_share`.
 first looks, from `verify_standoff_m` away, at each place the target stands or may stand: at the
 objects it names best (for "green cube", a cube described green rather than any cube) and at the
 places those, or ones since gone, are expected at. The likeliest for the walk there comes first, a
-look counting as `look_cost_m` of walking. Then it takes a second look at each glimpse of one from
-where it was seen, searches the rooms the target is likeliest in, by what a person said and by
+look counting as `look_cost_m` of walking. Then it looks again at each glimpse of one from where it
+was seen, searches the rooms the target is likeliest in, by what a person said and by
 `room_types.yaml` (the nearest of equals first), each with a look around on entering, and follows
 frontiers to rooms not mapped yet. Only what the cameras have seen since the search began counts as
 searched: in an explored building too, the robot goes and looks. A room where the target is less
 likely than `unlikely_share` of its likeliest room type waits until the frontiers are done. A place
-with no reachable spot near it yet is looked at once the map around it is known. It answers done
-with the find's `target_id` once a look within `verify_max_range_m` sees one and leaves it believed
-above `found_belief`; when nothing is left to search, with a believed match no close look saw again
-(the answer says so); otherwise with no `target_id`.
+with no reachable spot near it yet is looked at once the map around it is known, and one where the
+target was seen again since its look, up to three times. It answers done with the find's `target_id`
+once any look from within `verify_max_range_m` of one sees it and leaves it believed above
+`found_belief`; when nothing is left to search, with a believed match no close look saw again (the
+answer says so); otherwise with no `target_id`.
+
+The looks up close and at glimpses decide where the search goes on. There each camera takes new
+pictures, as `~/look_now` does: two, and more while they show the thing but not yet often enough to
+be on the map. The next `~/next_viewpoint` is answered once they are in, after `look.timeout_s` at
+the latest, so the robot only has to stand still until then.
 
 `reverify` patrols a long session. Each look goes to the stand and heading that show the most worth
 looking at for the seconds of walking and looking: how likely a change is there, times what it
 matters (`importance`, by label). Worth a look are
 
 - what was seen only once, from where it was seen, before it is forgotten;
-- objects believed below `verify_below`, not detected for `verify_unseen_s` (when that is set), or
-  whose like has turned up elsewhere since they were seen;
+- objects believed below `verify_below`, not detected for `verify_unseen_s` when the patrol began
+  (when that is set), or whose like has turned up elsewhere since they were seen;
 - the places a missing object may be at;
-- tops on which something was likely put down since they were last seen (`additions_mean_h`).
+- tops on which something was likely put down between their last look and the patrol's start
+  (`additions_mean_h`).
 
 One stand looks at all that stands together, and a thing the first look did not settle gets one more
-from elsewhere. Then it looks around each room whose floor the cameras saw too long ago
-(`coverage.max_age_s`, or `verify_unseen_s` when that is sooner). It ends when nothing is left, or
+from elsewhere. Then it looks around each room whose floor the cameras saw too long before the patrol
+began (`coverage.max_age_s`, or `verify_unseen_s` when that is sooner). It ends when nothing is left, or
 after `budget_s`. A patrol or a search that nobody asks on for `pace.idle_s` is given up, and the
 next request begins another.
 
 Each viewpoint says what it is for in `kind`: `frontier`, `coverage`, `look_around`, `verify` or
 `reverify` (with the object in `target_id` when it is about one).
+
+`target_search` and `reverify` plan by what the last look found. Their answer waits for the detections
+of the last frame each camera sent out, for at most `look.timeout_s`. A detector that lets that time
+pass is not waited for again until it answers.
+
+Every look at a thing is taken from its own side of a wall: floor of a room lies all the way to it,
+and the last of it is in the open space the thing stands in. So a thing in a closet is looked at
+through the closet's door. `~/get_approach_pose` keeps to the same rule where it can, and its message
+says so when a wall is in between.
 
 `~/next_viewpoint` may also answer *unavailable* (no map or pose yet, or SLAM still catching up
 with the last viewpoint, for at most `map_catch_up_s` of an unchanged map: ask again shortly) or *stuck* (the last few viewpoints all went unreached
@@ -586,6 +613,13 @@ No simulator. One gtest file per part of `canopy_core`, named after it (`test_fr
   picture, like the arm's, is no new object; put down elsewhere it is the same mug, on disk too.
 - `test_sources`: a 3D source fed by canopy_perception's `mock_observation_source` adds objects
   with no camera, at the routine pace too, and a key no source reads fails configure.
+- `test_second_opinion`: a glass case a camera sees through stays on the map while a 3D detector
+  measures it, and goes once neither sees it.
+- `test_search_waits`: a search's next viewpoint waits for what the last look shows, an
+  exploration's does not, and a detector that stays silent is waited for once.
+- `test_search_looks`: a search's look at a glimpse takes as many new pictures as settle it, however
+  lately the camera gave that view.
+- `test_shadow`: a shadow on a wall is neither passing nor tracked, and who stands before it is.
 
 Timings and sanitizers, outside the normal build (`cmake/canopy_common.cmake`). The benchmarks
 in `bench/bench_fusion.cpp` time per-frame work (coverage credit, mask fusion into an empty and

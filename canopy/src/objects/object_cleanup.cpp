@@ -100,6 +100,7 @@ void ObjectMap::mergeInto(MappedObject& keep, MappedObject& drop) const
         drop.voxels.end(),
         std::back_inserter(merged));
     keep.voxels = thinned(merged, static_cast<std::size_t>(params_.max_voxels));
+    keep.whole  = keep.whole || drop.whole;
     // Two fragments of one instant, one per camera, are still one sighting.
     const bool one_instant = keep.last_seen - keep.first_seen < params_.sighting_gap_s &&
                              drop.last_seen - drop.first_seen < params_.sighting_gap_s &&
@@ -214,12 +215,30 @@ bool ObjectMap::seenApart(const MappedObject& a, const MappedObject& b) const
     return found != apart_.end() && found->second > 0;
 }
 
+bool ObjectMap::mayBeEnds(const MappedObject& a, const MappedObject& b) const
+{
+    // What was measured whole has no part that stands apart.
+    return !a.whole && !b.whole && a.state != ObjectState::kRemoved &&
+           b.state != ObjectState::kRemoved && isSupport(a.label()) && a.label() == b.label() &&
+           touching(a, b, params_.support_merge_gap) &&
+           jointExtent(a, b) <= params_.max_merged_extent &&
+           !open_between_.contains(std::minmax(a.id, b.id));
+}
+
+void ObjectMap::restoreOpenBetween(std::set<std::pair<int, int>> pairs)
+{
+    ++version_;
+    open_between_ = std::move(pairs);
+}
+
 int ObjectMap::mergeDuplicates()
 {
     ++version_;
-    std::erase_if(apart_, [this](const auto& entry) {
-        return !knows(entry.first.first) || !knows(entry.first.second);
-    });
+    const auto forgotten = [this](const std::pair<int, int>& pair) {
+        return !knows(pair.first) || !knows(pair.second);
+    };
+    std::erase_if(apart_, [&](const auto& entry) { return forgotten(entry.first); });
+    std::erase_if(open_between_, forgotten);
     int merged = 0;
     for (std::size_t i = 0; i < objects_.size(); ++i)
     {
@@ -250,12 +269,11 @@ int ObjectMap::mergeDuplicates()
                 std::max(overlap(a.voxels, b.voxels), overlap(b.voxels, a.voxels)) >=
                     params_.merge_overlap;
             // Parts of one object share no voxels: two sides of a table touch, and a table's legs
-            // and the ends either side of a chair stand apart, however far their centres.
-            const bool parts =
-                same && (touching(a, b, params_.merge_gap) || nested(a, b) ||
-                         (isSupport(a.label()) && touching(a, b, params_.support_merge_gap) &&
-                          jointExtent(a, b) <= params_.max_merged_extent && !leftBehind(a, b) &&
-                          !leftBehind(b, a)));
+            // and the ends either side of a chair stand apart, however far their centres, unless a
+            // view looks through between them. Two that were measured whole are two objects.
+            const bool stand_apart = mayBeEnds(a, b) && !leftBehind(a, b) && !leftBehind(b, a);
+            const bool parts       = same && !(a.whole && b.whole) &&
+                               (touching(a, b, params_.merge_gap) || nested(a, b) || stand_apart);
             if (!overlapping && !parts)
             {
                 continue;
@@ -277,6 +295,7 @@ int ObjectMap::mergeDuplicates()
                          .from   = std::nullopt,
                          .source = kNoSource });
             }
+            inheritOpenings(gone.id, (keep_a ? a : b).id);
             mergeInto(keep_a ? a : b, keep_a ? b : a);
             objects_.erase(objects_.begin() + static_cast<std::ptrdiff_t>(keep_a ? j : i));
             ++merged;

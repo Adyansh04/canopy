@@ -411,6 +411,7 @@ void ObjectMap::restore(std::vector<MappedObject> objects, int next_id)
     // Neighbours detectors give one label were told apart before they were saved, or they would be
     // one; a label an operator gave since is no such sign.
     apart_.clear();
+    open_between_.clear();
     for (std::size_t i = 0; i < objects_.size(); ++i)
     {
         for (std::size_t j = i + 1; j < objects_.size(); ++j)

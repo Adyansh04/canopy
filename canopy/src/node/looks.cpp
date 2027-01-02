@@ -99,9 +99,15 @@ bool WorldModelNode::takesStreamed(
     }
     const auto view = mapFrom(frame, rclcpp::Time(static_cast<std::int64_t>(stamp * 1e9)));
     // Its keyframes go out all the same, which such a detector never answers.
-    const bool asked = std::ranges::any_of(looks_, [&](const ActiveLook& look) {
-        return look.look.needs(camera.place, stamp);
-    });
+    const Look* planned = lookFrom(
+        camera.robot,
+        mapFrom(
+            robots_[camera.robot].base_frame,
+            rclcpp::Time(static_cast<std::int64_t>(stamp * 1e9))));
+    const bool asked = (planned != nullptr && planned->needs(camera.place, stamp)) ||
+                       std::ranges::any_of(looks_, [&](const ActiveLook& look) {
+                           return look.look.needs(camera.place, stamp);
+                       });
     if (!view || !camera.streamed.due(*view, stamp, rule, asked))
     {
         return false;
@@ -119,10 +125,22 @@ bool WorldModelNode::lookWants(const CameraFeed& camera, double stamp) const
 }
 
 void WorldModelNode::noteLooked(
-    CameraFeed& camera, double stamp, bool streamed, const FusionOutcome& fused)
+    CameraFeed& camera, double stamp, const std::optional<Eigen::Isometry3d>& base, bool streamed,
+    const FusionOutcome& fused)
 {
     const bool in_doubt = fused.in_doubt > 0;
     (streamed ? camera.streamed : camera.given).judge(stamp, in_doubt, keyframeRuleOf(camera));
+    if (Look* planned = lookFrom(camera.robot, base))
+    {
+        // What it is for, seen but not often enough to be on the map yet, takes more frames.
+        const int           id     = robots_[camera.robot].planned_look->target;
+        const MappedObject* target = std::as_const(objects_).find(id);
+        planned->fused(
+            camera.place,
+            stamp,
+            target != nullptr && !objects_.confirmed(*target) &&
+                std::ranges::binary_search(fused.changed_ids, id));
+    }
     for (ActiveLook& look : looks_)
     {
         if (!look.look.through(camera.place) || stamp < look.asked_s)

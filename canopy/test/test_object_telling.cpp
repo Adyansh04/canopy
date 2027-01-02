@@ -160,7 +160,32 @@ TEST_F(Telling, AThingNobodyMappedIsKeptUntilOneAppears)
     }
     ASSERT_EQ(map_.told().size(), 1U);
     EXPECT_EQ(map_.told()[0].words, "keys");
-    map_.forgetTold("KEYS");
+    map_.forgetTold("KEYS", 20.0);
+    EXPECT_TRUE(map_.told().empty());
+}
+
+TEST_F(Telling, AWordOfAnotherOutlivesAFindOfTheFirst)
+{
+    map_.tell("mug", room("R2", 10.0));
+    ExpectedPlace shown;
+    shown.why        = Why::kSeenThen;
+    shown.box.centre = { 1.0, 2.0 };
+    shown.since      = 5.0;
+    map_.tell("mug", shown);
+    // A search finds the one that stood on the table before the word was said: what a picture shows
+    // may be that one.
+    map_.forgetTold("mug", mug().first_seen);
+    ASSERT_EQ(map_.told().size(), 1U);
+    ASSERT_EQ(map_.told()[0].places.size(), 1U);
+    EXPECT_EQ(map_.told()[0].places[0].room, "R2");
+
+    const Box  counter{ "counter", { 7.4, 1.0, 0.0 }, { 8.6, 1.6, 0.9 } };
+    const Box  other{ "mug", { 7.9, 1.2, 0.9 }, { 8.0, 1.3, 1.02 } };
+    const auto next_room = camera_.pose(8.0, 0.6, std::numbers::pi / 2.0);
+    for (const double stamp : { 20.0, 21.0 })
+    {
+        fuse(map_, render(camera_, next_room, { counter, other }, { counter, other }, stamp));
+    }
     EXPECT_TRUE(map_.told().empty());
 }
 

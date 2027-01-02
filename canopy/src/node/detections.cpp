@@ -69,11 +69,13 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
             ++views_moving_;
             continue;
         }
-        const auto          view   = mapFrom(color->header.frame_id, color->header.stamp);
-        const KeyframeRule& rule   = keyframeRuleOf(camera);
-        const bool          second = camera.force_keyframe && atSecondLook(camera.robot, stamp);
-        const bool          asked  = lookWants(camera, stamp);
-        if (!view || !camera.given.due(*view, stamp, rule, second || asked))
+        const auto          view = mapFrom(color->header.frame_id, color->header.stamp);
+        const auto          base = mapFrom(robots_[camera.robot].base_frame, color->header.stamp);
+        const KeyframeRule& rule = keyframeRuleOf(camera);
+        Look*               planned = lookFrom(camera.robot, base);
+        const bool          needed  = planned != nullptr && planned->wants(camera.place, stamp);
+        const bool          asked   = lookWants(camera, stamp);
+        if (!view || !camera.given.due(*view, stamp, rule, needed || asked))
         {
             continue;
         }
@@ -84,19 +86,17 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
         {
             continue;  // The next frame of this view is tried instead.
         }
-        camera.keyframes.push_back(
-            { .stamp_s         = stamp,
-              .color           = color,
-              .depth           = depth,
-              .map_from_camera = *pose,
-              .map_from_base   = mapFrom(robots_[camera.robot].base_frame, color->header.stamp),
-              .body            = bodyAt(camera.robot, color->header.stamp) });
+        camera.keyframes.push_back({ .stamp_s         = stamp,
+                                     .color           = color,
+                                     .depth           = depth,
+                                     .map_from_camera = *pose,
+                                     .map_from_base   = base,
+                                     .body = bodyAt(camera.robot, color->header.stamp) });
         while (camera.keyframes.size() > keyframe_max_)
         {
             camera.keyframes.pop_front();
             ++mask_tally_.dropped;
         }
-        camera.force_keyframe = camera.force_keyframe && !second;
         camera.given.take(*view, stamp, rule);
         noteKept(camera, stamp);
         for (ActiveLook& look : looks_)
@@ -105,6 +105,10 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
             {
                 look.look.sent(camera.place, stamp);
             }
+        }
+        if (needed)
+        {
+            planned->sent(camera.place, stamp);
         }
         ++keyframes_taken_;
         ++keyframes_published_;
@@ -118,7 +122,7 @@ void WorldModelNode::takeKeyframes(CameraFeed& camera, double horizon)
             detect->image = *color;
             detect->also  = wordsFor(camera);
             detect->also.insert(detect->also.end(), passing_labels_.begin(), passing_labels_.end());
-            detect->urgent = asked;
+            detect->urgent = asked || (needed && robots_[camera.robot].planned_look->awaited);
             camera.request_pub->publish(std::move(detect));
         }
     }
@@ -320,10 +324,11 @@ void WorldModelNode::integrateMasks(
     }
     dirty_         = true;
     camera.fused_s = stamp;
+    askSources(fused.missed);
     publishEvents(fused.events);
     if (motion == FrameMotion::kStill)
     {
-        noteLooked(camera, stamp, streamed, fused);
+        noteLooked(camera, stamp, base, streamed, fused);
     }
     for (const std::string& label : objects_.takeDropped())
     {

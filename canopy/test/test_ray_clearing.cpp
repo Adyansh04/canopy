@@ -654,6 +654,94 @@ TEST(RayClearing, ALidarLeavesALowBoardThatStays)
     }
 }
 
+/// How many tables are on @p map, none longer than @p longest, m.
+int tablesUpTo(const ObjectMap& map, double longest)
+{
+    return static_cast<int>(std::ranges::count_if(map.objects(), [&](const MappedObject& object) {
+        return object.label() == "table" && object.state == ObjectState::kActive &&
+               object.box_size.maxCoeff() <= longest;
+    }));
+}
+
+TEST(RayClearing, TwoDesksWhoseEndsShowThroughADoorStayTwo)
+{
+    const Camera           camera = longView();
+    const Box              one{ "table", { -1.5, 3.0, 0.0 }, { -0.3, 3.8, 0.75 } };
+    const Box              other{ "table", { 0.6, 3.0, 0.0 }, { 1.8, 3.8, 0.75 } };
+    const Box              back{ "wall", { -4.0, 5.0, 0.0 }, { 4.0, 5.2, 2.5 } };
+    const std::vector<Box> room{ one, other, back };
+    std::vector<Box>       past_a_door = room;
+    past_a_door.push_back({ "wall", { -4.0, 2.0, 0.0 }, { -0.45, 2.1, 2.5 } });
+    past_a_door.push_back({ "wall", { 0.75, 2.0, 0.0 }, { 4.0, 2.1, 2.5 } });
+    ObjectMap map;
+    for (const double stamp : { 1.0, 2.0, 7.0, 8.0 })
+    {
+        const auto outside = camera.pose(0.15, -1.0, std::numbers::pi / 2.0);
+        fuse(map, render(camera, outside, past_a_door, { one, other }, stamp));
+    }
+    ASSERT_EQ(tablesUpTo(map, 0.6), 2);
+    // From inside, each of them is seen at its full length.
+    for (const double stamp : { 11.0, 12.0, 18.0, 24.0 })
+    {
+        fuse(map, render(camera, camera.pose(-1.2, 0.8, 1.6), room, { one, other }, stamp));
+        fuse(map, render(camera, camera.pose(1.5, 0.8, 1.6), room, { one, other }, stamp + 1.0));
+    }
+    EXPECT_EQ(tablesUpTo(map, 1.3), 2);
+    EXPECT_EQ(countActive(map), 2);
+
+    // Loaded again, they are still two.
+    ObjectMap loaded;
+    loaded.restore(map.objects(), 1);
+    loaded.restoreOpenBetween(map.openBetween());
+    for (const double stamp : { 31.0, 37.0, 43.0 })
+    {
+        fuse(loaded, render(camera, camera.pose(-1.2, -3.0, 0.0), { back }, {}, stamp));
+    }
+    EXPECT_EQ(tablesUpTo(loaded, 1.3), 2);
+}
+
+TEST(RayClearing, TheEndsOfATableEitherSideOfWhatHidesItsMiddleAreOne)
+{
+    const Camera camera = longView();
+    // The detector gives each end a mask of its own.
+    const Box left{ "table", { -1.5, 3.0, 0.0 }, { 0.15, 3.8, 0.75 } };
+    const Box right{ "table", { 0.15, 3.0, 0.0 }, { 1.8, 3.8, 0.75 } };
+    const Box cupboard{ "cupboard", { -0.1, 2.0, 0.0 }, { 0.4, 2.3, 1.6 } };
+    const Box back{ "wall", { -4.0, 5.0, 0.0 }, { 4.0, 5.2, 2.5 } };
+    ObjectMap map;
+    for (const double stamp : { 1.0, 2.0, 7.0, 13.0 })
+    {
+        const auto pose = camera.pose(0.15, -1.0, std::numbers::pi / 2.0);
+        fuse(map, render(camera, pose, { left, right, cupboard, back }, { left, right }, stamp));
+    }
+    EXPECT_EQ(countActive(map), 1);
+    EXPECT_EQ(tablesUpTo(map, 3.0), 0);
+}
+
+TEST(RayClearing, TheEndsOfATableWhoseTopShowsBetweenThemAreOne)
+{
+    // The detector sees two tables in it, whose ends are 0.8 m apart.
+    const Box left{ "table", { -1.5, 3.0, 0.0 }, { -0.25, 3.8, 0.75 } };
+    const Box right{ "table", { 0.55, 3.0, 0.0 }, { 1.8, 3.8, 0.75 } };
+    const Box top{ "top", { -0.25, 3.0, 0.72 }, { 0.55, 3.8, 0.75 } };
+    const Box back{ "wall", { -4.0, 5.0, 0.0 }, { 4.0, 5.2, 2.5 } };
+    Camera    low;
+    low.height = 0.5;
+    low.pitch  = 0.0;
+    for (const Camera& camera : { longView(), low })
+    {
+        SCOPED_TRACE(camera.height);
+        ObjectMap map;
+        for (const double stamp : { 1.0, 2.0, 7.0, 13.0 })
+        {
+            const auto pose = camera.pose(0.15, 0.2, std::numbers::pi / 2.0);
+            fuse(map, render(camera, pose, { left, right, top, back }, { left, right }, stamp));
+        }
+        EXPECT_EQ(countActive(map), 1);
+        EXPECT_TRUE(map.openBetween().empty());
+    }
+}
+
 TEST(RayClearing, AnObjectShowsItsSilhouetteUnlessSomethingStandsBeforeIt)
 {
     const Camera camera = longView();

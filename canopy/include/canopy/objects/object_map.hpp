@@ -278,6 +278,9 @@ struct MappedObject
     /// A mask of it stopped short of its image's upper edge: z_max is its own top, not merely
     /// as high as a camera looked.
     bool top_seen = false;
+    /// A source has measured all of it as a box, whose faces are among its voxels: between the legs
+    /// of a table they are air.
+    bool whole = false;
     /// Seen at least once by a still sensor: frames taken while moving only seed candidates.
     bool        still_seen   = true;
     ObjectState state        = ObjectState::kActive;
@@ -326,6 +329,12 @@ struct MappedObject
     {
         const auto found = std::ranges::find_if(expected, &ExpectedPlace::isGuess);
         return found == expected.end() ? nullptr : &*found;
+    }
+
+    /// Whether @p source has observed it since the world was loaded.
+    [[nodiscard]] bool observedBy(SourceId source) const
+    {
+        return source < 32U && (sources & (1U << source)) != 0U;
     }
 
     /// Whether an operator has said anything about it; such an object keeps its id in a merge.
@@ -446,6 +455,8 @@ public:
      * `view_absence_gap_s`. Seen through, and seen past for removal, mean all of the voxel, also
      * if the pose is off by `still_pose_error_rad`, or `moving_pose_error_rad` for a moving view,
      * which removes no voxels. Occluded ones, with depth short of them, are left as they are.
+     * An object measured whole is absent only when nothing shows within its box either, and it
+     * loses no voxels to a view that did not detect it: one sees through an open table.
      * A still view also marks as empty the places objects are expected at that it sees through,
      * takes an object for absent where another that came later fills its very place, and notes of
      * one it neither found nor missed how much of its place it showed (MappedObject::look).
@@ -458,7 +469,8 @@ public:
      * where every return in its direction, and around it as far as `moving_pose_error_rad` turns a
      * view, lies well past it, and as there where one lies on the object. An object mostly gone
      * takes an absence, weighted by the scan source's reliability, at most every
-     * `scan_absence_gap_s`. A scan removes no voxels, and one that is not steady shows nothing.
+     * `scan_absence_gap_s`; one measured whole only when no return lies within its box. A scan
+     * removes no voxels, and one that is not steady shows nothing.
      */
     void clearScan(const ScanView& scan);
 
@@ -594,11 +606,18 @@ public:
     /// Replaces them, as from a saved world.
     void restoreToldApart(std::set<std::pair<int, int>> pairs);
 
+    /// Pairs of tables or shelves that a view has looked through between, the lower id first.
+    [[nodiscard]] const std::set<std::pair<int, int>>& openBetween() const { return open_between_; }
+
+    /// Replaces them, as from a saved world.
+    void restoreOpenBetween(std::set<std::pair<int, int>> pairs);
+
     /// What tell() was told of that is not on the map.
     [[nodiscard]] const std::vector<ToldThing>& told() const { return told_; }
 
-    /// Forgets what was told of @p words, whatever their case: it has been found.
-    void forgetTold(std::string_view words);
+    /// Forgets what was told of @p words, whatever their case: an object of that name is found that
+    /// has been on the map since @p since, s. What a person said later is of another one, and stays.
+    void forgetTold(std::string_view words, double since);
 
     /// Replaces what was told, as from a saved world.
     void restoreTold(std::vector<ToldThing> told);
@@ -712,6 +731,8 @@ private:
     [[nodiscard]] static bool contradicts(const Observation& seen, const MappedObject& object);
     /// Whether @p other, which came later, fills the very place of @p object.
     [[nodiscard]] bool replaces(const MappedObject& other, const MappedObject& object) const;
+    /// A look at @p stamp, s, by @p source found @p object absent.
+    void miss(MappedObject& object, double stamp, SourceId source, SensorReliability reliability);
     /// The object each observation joins, by index, each object once; the largest index for none.
     [[nodiscard]] std::vector<std::size_t>
     match(std::span<const Observation> observations, const std::vector<bool>& usable) const;
@@ -741,6 +762,8 @@ private:
     void settle(MappedObject& object, double now) const;
     /// What frames showed beside object @p from stands beside @p to, which goes on in its place.
     void inheritNeighbours(int from, int to);
+    /// The same for what a view has looked through between @p from and others.
+    void inheritOpenings(int from, int to);
     /// Newly confirmed objects that are a missing one moved: each hands its geometry to that
     /// object's id and is dropped. Returns each dropped id with the id it moved to.
     std::vector<std::pair<int, int>> linkMoves(double now);
@@ -806,6 +829,10 @@ private:
     void noteNeighbours(std::span<const Observation> observations, const FusionOutcome& fused);
     /// Whether the frames so far say @p a and @p b, of one label, are two objects.
     [[nodiscard]] bool seenApart(const MappedObject& a, const MappedObject& b) const;
+    /// Whether @p a and @p b may be two ends of one table or shelf, or its legs: of one label, no
+    /// farther apart than support_merge_gap and no longer together than max_merged_extent, and no
+    /// view has looked through between them.
+    [[nodiscard]] bool mayBeEnds(const MappedObject& a, const MappedObject& b) const;
     void               mergeInto(MappedObject& keep, MappedObject& drop) const;
 
     /// What the history last said of an object.
@@ -841,14 +868,16 @@ private:
     static constexpr int kMostFrames = 3;
     /// By the two ids, the lower first: above 0 while frames show two objects there, not one.
     std::map<std::pair<int, int>, int> apart_;
-    std::map<int, Noted>               noted_;
-    std::deque<ObjectEvent>            events_;
-    std::vector<ObjectEvent>           step_events_;  // Recorded by this step, all of them.
-    std::uint64_t                      version_ = 0;
-    int                                next_id_ = 1;
-    std::vector<int>                   missed_;  // Not found by this step, and not yet removed.
-    std::optional<double>              last_housekeeping_;  // When merging and pruning last ran, s.
-    std::vector<SensorReliability>     reliabilities_;      // By SourceId.
+    /// Tables or shelves that a view has looked through between, by the two ids, the lower first.
+    std::set<std::pair<int, int>>  open_between_;
+    std::map<int, Noted>           noted_;
+    std::deque<ObjectEvent>        events_;
+    std::vector<ObjectEvent>       step_events_;  // Recorded by this step, all of them.
+    std::uint64_t                  version_ = 0;
+    int                            next_id_ = 1;
+    std::vector<int>               missed_;  // Not found by this step, and not yet removed.
+    std::optional<double>          last_housekeeping_;  // When merging and pruning last ran, s.
+    std::vector<SensorReliability> reliabilities_;      // By SourceId.
     std::function<RoomAt(const Eigen::Vector2d&)> room_of_;
     std::vector<Detection> detections_;    // Per observation, reused between batches.
     std::vector<float>     scan_nearest_;  // Per direction bin, reused between scans, m.

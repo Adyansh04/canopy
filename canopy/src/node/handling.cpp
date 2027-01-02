@@ -7,9 +7,12 @@
 #include <algorithm>
 #include <format>
 #include <limits>
+#include <ranges>
 #include <string>
+#include <string_view>
 #include <tf2_eigen/tf2_eigen.hpp>
 #include <utility>
+#include <vector>
 
 #include "canopy/node/world_model_node.hpp"
 #include "canopy_perception/phrase.hpp"
@@ -233,72 +236,90 @@ std::optional<ExpectedPlace> WorldModelNode::toldPlace(
     return place;
 }
 
+std::vector<const MappedObject*> WorldModelNode::toldOf(
+    const WorldSnapshot& world, const canopy_msgs::srv::TellPlace::Request& request,
+    std::string& problem) const
+{
+    if (!request.object_id.empty())
+    {
+        const auto called = std::ranges::find_if(world.objects, [&](const auto& object) {
+            return objectId(object->id) == request.object_id;
+        });
+        if (called == world.objects.end() || request.another)
+        {
+            problem = called == world.objects.end() ?
+                          std::format("no object '{}'", request.object_id) :
+                          std::format("{} is on the map, and no other", request.object_id);
+            return {};
+        }
+        return { called->get() };
+    }
+    if (request.words.empty() || passes(request.words))
+    {
+        problem = request.words.empty() ?
+                      "which object? object_id or words" :
+                      std::format("'{}' passes and is on no map (passing.labels)", request.words);
+        return {};
+    }
+    if (request.another)
+    {
+        return {};
+    }
+    // Also one that was looked for in vain until it was struck off: this is where it went.
+    std::vector<const MappedObject*> known;
+    for (const auto& object : world.objects)
+    {
+        if (world.confirmed(*object) && object->removed_by.empty())
+        {
+            known.push_back(object.get());
+        }
+    }
+    std::vector<const MappedObject*> meant;
+    const auto named = searchObjects(known, request.words, {}, room_types_, search_);
+    for (const SearchMatch& match : named)
+    {
+        if (match.score >= search_.found_score && match.score >= named.front().score - kScoreTie)
+        {
+            meant.push_back(match.object);
+        }
+    }
+    // Of several, the one that is gone from where it stood is the one there is news of.
+    const auto gone = std::ranges::stable_partition(meant, [](const MappedObject* object) {
+        return object->state == ObjectState::kActive;
+    });
+    return meant.size() > 1 && gone.size() == 1 ? std::vector{ gone.front() } : meant;
+}
+
 void WorldModelNode::onTellPlace(
     const canopy_msgs::srv::TellPlace::Request::SharedPtr&  request,
     const canopy_msgs::srv::TellPlace::Response::SharedPtr& response)
 {
-    const auto                       snapshot = world();
-    std::vector<const MappedObject*> meant;
-    if (!request->object_id.empty())
+    const auto snapshot = world();
+    const auto meant    = toldOf(*snapshot, *request, response->message);
+    if (!response->message.empty())
     {
-        const auto called = std::ranges::find_if(snapshot->objects, [&](const auto& object) {
-            return objectId(object->id) == request->object_id;
-        });
-        if (called == snapshot->objects.end())
-        {
-            response->message = std::format("no object '{}'", request->object_id);
-            return;
-        }
-        meant.push_back(called->get());
-    }
-    else if (request->words.empty())
-    {
-        response->message = "which object? object_id or words";
         return;
-    }
-    else if (passes(request->words))
-    {
-        response->message =
-            std::format("'{}' passes and is on no map (passing.labels)", request->words);
-        return;
-    }
-    else
-    {
-        // Also one that was looked for in vain until it was struck off: this is where it went.
-        std::vector<const MappedObject*> known;
-        for (const auto& object : snapshot->objects)
-        {
-            if (snapshot->confirmed(*object) && object->removed_by.empty())
-            {
-                known.push_back(object.get());
-            }
-        }
-        const auto named = searchObjects(known, request->words, {}, room_types_, search_);
-        for (const SearchMatch& match : named)
-        {
-            if (match.score >= search_.found_score && match.score >= named.front().score - kScoreTie)
-            {
-                meant.push_back(match.object);
-            }
-        }
-    }
-    // Of several, the one that is gone from where it stood is the one there is news of.
-    const auto gone = [](const MappedObject* object) {
-        return object->state != ObjectState::kActive;
-    };
-    if (meant.size() > 1 && std::ranges::count_if(meant, gone) == 1)
-    {
-        meant = { *std::ranges::find_if(meant, gone) };
     }
     if (meant.size() > 1)
     {
-        response->message = std::format("which '{}'?", request->words);
-        for (const MappedObject* object : meant)
+        // A handful, those that stand there first, is as much as anybody can choose from.
+        constexpr std::size_t kNamed = 6;
+        response->message            = std::format("which '{}'?", request->words);
+        for (std::string_view    before = " ";
+             const MappedObject* object : meant | std::views::take(kNamed))
         {
             const Room* room = snapshot->roomAt(object->box_centre.x(), object->box_centre.y());
-            response->message +=
-                std::format(" {}{}", objectId(object->id), room != nullptr ? " in " + room->id : "");
+            response->message += std::format(
+                "{}{}{}",
+                std::exchange(before, ", "),
+                objectId(object->id),
+                room != nullptr ? " in " + room->id + " " + roomWord(room->name, room->type) : "");
         }
+        if (meant.size() > kNamed)
+        {
+            response->message += std::format(" and {} more", meant.size() - kNamed);
+        }
+        response->message += ", or another that is not on the map";
         return;
     }
     const MappedObject* object = meant.empty() ? nullptr : meant.front();
@@ -323,7 +344,9 @@ void WorldModelNode::onTellPlace(
     {
         objects_.tell(request->words, std::move(*place));
         response->message =
-            std::format("nothing mapped is called '{}': kept for a search", request->words);
+            request->another ?
+                std::format("another '{}' than any on the map: kept for a search", request->words) :
+                std::format("nothing mapped is called '{}': kept for a search", request->words);
     }
     else
     {
