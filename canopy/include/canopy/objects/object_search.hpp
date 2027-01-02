@@ -45,8 +45,14 @@ struct SearchMatch
 /// Whether @p a and @p b are the same text, whatever their case.
 [[nodiscard]] bool equalsIgnoringCase(std::string_view a, std::string_view b);
 
-/// Whether @p haystack holds @p needle, whatever the case of either; an empty needle is never held.
-[[nodiscard]] bool containsWord(std::string_view haystack, std::string_view needle);
+/// Whether @p words are among those of @p text, one after the other, whatever the case and in the
+/// singular or the plural; no words never are. The first may be the end of a compound: "armchair"
+/// holds "chair", but "cabinet" does not hold "bin", nor "stool" "tool".
+[[nodiscard]] bool containsWord(std::string_view text, std::string_view words);
+
+/// Whether @p name is the name of a @p kind: its words end with those of @p kind, as containsWord()
+/// takes them, before any "with" or "on the". A "red mug with a lid" is a mug; a "mug rack" is none.
+[[nodiscard]] bool namesA(std::string_view name, std::string_view kind);
 
 /// The words of @p text, in lower case, split wherever it holds no letter or digit.
 [[nodiscard]] std::vector<std::string> wordsOf(std::string_view text);
@@ -58,13 +64,14 @@ struct SearchMatch
 /**
  * @brief Scores objects against a query, best first.
  * @details A query that names nothing, or an object's own id, matches fully; so does the object's
- * label or name in the room table's words. A label or name that holds the query or is held by it
- * scores 0.8, another name the describer gave it 0.7, the caption 0.6, and a runner-up label half
- * its share of the votes. An embedding scores by cosine, and the better of the two counts. Within
- * the 0.8, 0.7 and 0.6 scores, each of the query's words beyond the first that the label, name or
- * caption holds adds a share of 0.1, so
- * "green cube" ranks a cube described green over other cubes. Whether an object is still where it
- * was does not count. Equal scores go by id.
+ * label or name in the room table's words. A label or name that is the name of what was asked for,
+ * or a query that names what the label says, scores 0.8, another name the describer gave it 0.7,
+ * the caption 0.6, and a runner-up label half its share of the votes. A thing that is only named
+ * with the word, as a tool holder is for "tool", or a table for "table lamp", scores 0.4: too
+ * little to be what was asked for. An embedding scores by cosine, and the better of the two counts.
+ * Within the 0.8, 0.7 and 0.6 scores, each of the query's words beyond the first that the label,
+ * name or caption holds adds a share of 0.1, so "green cube" ranks a cube described green over
+ * other cubes. Whether an object is still where it was does not count. Equal scores go by id.
  *
  * @param candidates      The objects to score.
  * @param query           What was asked for; may be empty.

@@ -6,6 +6,7 @@
 #include <gmock/gmock.h>
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "canopy/objects/object_search.hpp"
@@ -49,6 +50,53 @@ TEST(ObjectSearch, ComparesAndFindsTextWhateverItsCase)
     EXPECT_TRUE(containsWord("Red Mug", "mug"));
     EXPECT_FALSE(containsWord("red mug", ""));
     EXPECT_EQ(objectId(12), "O12");
+}
+
+TEST(ObjectSearch, FindsWordsNotLetters)
+{
+    for (const auto& [text, words] :
+         std::vector<std::pair<std::string, std::string>>{ { "two mugs", "mug" },
+                                                           { "mug", "Mugs" },
+                                                           { "cardboard boxes on a pallet", "box" },
+                                                           { "armchairs", "chair" },
+                                                           { "armchair", "chairs" },
+                                                           { "Mülleimer", "eimer" },
+                                                           { "a cabinet and a bin", "bin" },
+                                                           { "blue trash-cans", "trash can" } })
+    {
+        EXPECT_TRUE(containsWord(text, words)) << text << ", " << words;
+    }
+    for (const auto& [text, words] :
+         std::vector<std::pair<std::string, std::string>>{ { "cabinet", "bin" },
+                                                           { "cupboard", "cup" },
+                                                           { "candle", "can" },
+                                                           { "bar stool", "tool" },
+                                                           { "toolbox", "tool" },
+                                                           { "trash in a can", "trash can" },
+                                                           { "a kid", "kid's" } })
+    {
+        EXPECT_FALSE(containsWord(text, words)) << text << ", " << words;
+    }
+}
+
+TEST(ObjectSearch, KnowsWhatANameIsTheNameOf)
+{
+    for (const std::string name :
+         { "mug", "Red mugs", "mug with a white handle", "mug 2", "mug on the table", "beermug" })
+    {
+        EXPECT_TRUE(namesA(name, "mug")) << name;
+    }
+    for (const std::string name : { "mug rack", "a box of mugs", "smug", "" })
+    {
+        EXPECT_FALSE(namesA(name, "mug")) << name;
+    }
+    EXPECT_TRUE(namesA("station A", "station"));
+    EXPECT_TRUE(namesA("a pair of scissors", "scissors"));
+    EXPECT_TRUE(namesA("check-in desk", "desk"));
+    EXPECT_TRUE(namesA("plastic in-tray", "tray"));
+    EXPECT_FALSE(namesA("lamp (on the table)", "table"));
+    EXPECT_FALSE(namesA("cup of coffee", "coffee"));
+    EXPECT_FALSE(namesA("mug", ""));
 }
 
 TEST(ObjectSearch, KnowsTheOtherNamesTheDescriberGave)
@@ -130,6 +178,40 @@ TEST(ObjectSearch, FindsAThingByTheTablesOtherWordsAndByItsId)
     const auto by_id = searchObjects(pointers(objects), "o12", {}, tableWithBins(), {});
     ASSERT_EQ(by_id.size(), 1U);
     EXPECT_EQ(by_id[0].object->id, 12);
+}
+
+TEST(ObjectSearch, NeverFindsWhatIsOnlyNamedWithTheWord)
+{
+    RoomTypeTable table;
+    table.synonyms = { { "screwdriver", "tool" } };
+    std::vector<MappedObject> objects{
+        object(1, "cabinet"), object(2, "box"),   object(3, "rack"),
+        object(4, "part"),    object(5, "table"), object(6, "stool")
+    };
+    objects[1].name  = "blue toolbox";
+    objects[2].name  = "tool holder";
+    objects[3].name  = "hand tool with a red grip";
+    const auto found = [&](const std::string& query) {
+        const SearchParams params;
+        std::vector<int>   ids;
+        for (const SearchMatch& match : searchObjects(pointers(objects), query, {}, table, params))
+        {
+            if (match.score >= params.found_score)
+            {
+                ids.push_back(match.object->id);
+            }
+        }
+        return ids;
+    };
+    EXPECT_THAT(found("screwdriver"), ::testing::ElementsAre(4));
+    EXPECT_THAT(found("bin"), ::testing::IsEmpty());
+    EXPECT_THAT(found("table lamp"), ::testing::IsEmpty());
+    EXPECT_THAT(found("old table"), ::testing::ElementsAre(5));
+    // Among the answers it is, as the nearest thing to what was asked for.
+    const auto holders = searchObjects(pointers(objects), "tool", {}, table, {});
+    ASSERT_EQ(holders.size(), 2U);
+    EXPECT_EQ(holders[0].object->id, 4);
+    EXPECT_EQ(holders[1].object->id, 3);
 }
 
 TEST(ObjectSearch, ListsEverythingForAQueryThatNamesNothing)
