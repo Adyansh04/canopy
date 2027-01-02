@@ -3,7 +3,8 @@
 
 The node gets a room's map and a standing camera (camera_scene.py), and this test is its detector. A
 cart rolls through the view while a task tracks it: canopy asks for the cart alone, frame after frame,
-says where it is on ~/tracked, and maps nothing of it.
+says where it is on ~/tracked, and maps nothing of it. A visitor half hidden, whose mask covers more
+of the wall behind, stays where it is.
 """
 
 from __future__ import annotations
@@ -14,10 +15,12 @@ import sys
 import unittest
 
 import launch_testing
+import numpy as np
 import pytest
 import rclpy
 from geometry_msgs.msg import PoseStamped
 
+from canopy_msgs.msg import InstanceMaskArray
 from canopy_msgs.srv import Track
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -101,7 +104,36 @@ class TestTrack(unittest.TestCase):
         self.stage.take_away(cart)
         self.assertNotIn("cart", [event.label for event in self.stage.events])
 
-    def test_4_what_it_cannot_do_it_says(self) -> None:
+    def test_4_a_mask_mostly_over_the_wall_behind_moves_it_nowhere(self) -> None:
+        walker = scene.Box("visitor", (2.4, 3.0, 0.85), (0.3, 0.3, 1.7))
+        self.stage.show(walker)
+        self.assertTrue(
+            self.stage.call(self.track, Track.Request(target="visitor", for_s=30.0)).success
+        )
+        self.seen.clear()
+        self.assertTrue(self.stage.until(lambda: len(self.seen) > 2), "it is not followed")
+        # A door frame hides most of it: its mask keeps its left edge, and takes in the wall there.
+        whole = self.stage.answer
+
+        def half_hidden(masks: InstanceMaskArray) -> None:
+            for mask in masks.instances:
+                wider = np.full((mask.roi.height, 28), 255, np.uint8)
+                mask.roi.x_offset -= 18
+                mask.roi.width = wider.shape[1]
+                mask.data = wider.tobytes()
+            whole(masks)
+
+        self.stage.answer = half_hidden
+        self.stage.play(0.5)
+        self.seen.clear()
+        self.stage.play(3.0)
+        self.stage.answer = whole
+        self.stage.take_away(walker)
+        self.assertGreater(len(self.seen), 3)
+        off = [math.hypot(at.pose.position.x - 2.4, at.pose.position.y - 3.0) for at in self.seen]
+        self.assertLess(max(off), 0.4, off)
+
+    def test_5_what_it_cannot_do_it_says(self) -> None:
         answer = self.stage.call(self.track, Track.Request(target="cart", robot="tiago"))
         self.assertFalse(answer.success)
         self.assertIn("tiago", answer.message)

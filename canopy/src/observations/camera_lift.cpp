@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <memory_resource>
 #include <numeric>
@@ -107,13 +108,12 @@ pixelsToRead(const MaskInput& mask, std::size_t most, std::pmr::memory_resource*
     return pixels;
 }
 
-/// Collects the voxels that points fall in, each hardly more than once: neighbouring pixels mostly
-/// share one.
+/// The voxels that the points of a mask fall in.
 class SeenVoxels
 {
 public:
     explicit SeenVoxels(std::pmr::memory_resource* memory)
-      : all_(memory)
+      : keys_(memory)
       , low_(memory)
     {
         lately_.fill(~std::uint64_t{ 0 });
@@ -123,6 +123,7 @@ public:
     /// where the image may cut a thing off.
     void take(std::uint64_t key, bool below_edge)
     {
+        // Neighbouring pixels mostly share a voxel: one taken lately is passed over.
         const std::uint64_t entry = (key << 1U) | (below_edge ? 1U : 0U);
         std::uint64_t&      last  = lately_[(entry * std::uint64_t{ 0x9E3779B97F4A7C15 }) >> 56U];
         if (last == entry)
@@ -130,33 +131,103 @@ public:
             return;
         }
         last = entry;
-        all_.push_back(key);
+        keys_.push_back(key);
         if (below_edge)
         {
             low_.push_back(key);
         }
     }
 
-    /// All of them, sorted, each once.
-    [[nodiscard]] std::span<const std::uint64_t> sorted()
+    /// Ends the taking: keys() is ready.
+    void sort()
     {
-        std::ranges::sort(all_);
-        all_.erase(std::unique(all_.begin(), all_.end()), all_.end());
-        return all_;
+        std::ranges::sort(keys_);
+        keys_.erase(std::unique(keys_.begin(), keys_.end()), keys_.end());
     }
+
+    /// All of them, sorted, each once.
+    [[nodiscard]] std::span<const std::uint64_t> keys() const { return keys_; }
 
     /// Those of the points below the edge, in no order.
     [[nodiscard]] std::span<const std::uint64_t> low() const { return low_; }
 
 private:
-    std::pmr::vector<std::uint64_t> all_;
+    std::pmr::vector<std::uint64_t> keys_;
     std::pmr::vector<std::uint64_t> low_;
     std::array<std::uint64_t, 256>  lately_{};  // What was taken last, by a hash of it.
 };
 
-/// The largest group of the voxels @p keys, sorted, that touch one another, corners included.
-std::pmr::vector<std::uint64_t>
-largestCluster(std::span<const std::uint64_t> keys, std::pmr::memory_resource* memory)
+/// Calls @p take with the voxel's key of each point that @p mask covers of @p frame, and whether
+/// the point lies lower than the rows where the image may cut a thing off.
+template <typename Take>
+void forEachPoint(
+    const MaskInput& mask, const FrameInput& frame, const LiftParams& params,
+    std::pmr::memory_resource* scratch, const Take& take)
+{
+    const Intrinsics& k    = frame.intrinsics;
+    const auto        most = static_cast<std::size_t>(std::max(params.max_points, 1));
+    const std::pmr::vector<std::uint32_t> pixels = pixelsToRead(mask, most, scratch);
+
+    // Locals for what the loop reads: through the references, every store would force a reload.
+    const DepthImage        depth           = frame.depth;
+    const Eigen::Isometry3d map_from_camera = frame.map_from_camera;
+    const bool              self            = frame.base_from_map.has_value();
+    const Eigen::Isometry3d base_from_map =
+        self ? *frame.base_from_map : Eigen::Isometry3d::Identity();
+    const Eigen::AlignedBox3d self_box  = params.self_box;
+    const double              min_depth = params.min_depth;
+    const double              max_depth = params.max_depth;
+    const double              floor_cut = params.floor_cut;
+    const double              fx        = k.fx;
+    const double              fy        = k.fy;
+    const double              cx        = k.cx;
+    const double              cy        = k.cy;
+    const int                 x0        = mask.x;
+    const int                 y0        = mask.y;
+    // Above this row a thing may be cut off by the image.
+    const int       edge = depth.height / 10;
+    const VoxelGrid grid(params.voxel);
+    for (const std::uint32_t pixel : pixels)
+    {
+        const int pu = static_cast<int>(pixel & 0xFFFFU) + x0;
+        const int pv = static_cast<int>(pixel >> 16U) + y0;
+        if (pu < 0 || pv < 0 || pu >= depth.width || pv >= depth.height)
+        {
+            continue;
+        }
+        const float z = depth.at(pu, pv);
+        if (!std::isfinite(z) || z < min_depth || z > max_depth)
+        {
+            continue;
+        }
+        const Eigen::Vector3d in_camera((pu - cx) * z / fx, (pv - cy) * z / fy, z);
+        const Eigen::Vector3d point = map_from_camera * in_camera;
+        if (point.z() < floor_cut || (self && self_box.contains(base_from_map * point)))
+        {
+            continue;
+        }
+        take(grid.key(point), pv >= edge);
+    }
+}
+
+/// The voxels that what @p mask covers of @p frame falls in.
+SeenVoxels readVoxels(
+    const MaskInput& mask, const FrameInput& frame, const LiftParams& params,
+    std::pmr::memory_resource* scratch)
+{
+    SeenVoxels voxels(scratch);
+    forEachPoint(mask, frame, params, scratch, [&voxels](std::uint64_t key, bool below_edge) {
+        voxels.take(key, below_edge);
+    });
+    voxels.sort();
+    return voxels;
+}
+
+/// The groups of the voxels @p keys, sorted, of @p mask that touch one another, corners included, the
+/// one with the most points first: that one, and the others with at least @p least_share of all.
+std::pmr::vector<std::pmr::vector<std::uint64_t>> groupsOf(
+    std::span<const std::uint64_t> keys, double least_share, const MaskInput& mask,
+    const FrameInput& frame, const LiftParams& params, std::pmr::memory_resource* memory)
 {
     // Each pair once, from its lower key: the voxel above it, then the three over one another in
     // each of the four columns beside it that sort after its own.
@@ -184,107 +255,73 @@ largestCluster(std::span<const std::uint64_t> keys, std::pmr::memory_resource* m
             }
         }
     }
-    std::pmr::vector<int> size(keys.size(), 0, memory);
-    std::size_t           largest = 0;
+    std::pmr::vector<std::size_t> cluster_of(keys.size(), 0, memory);
     for (std::size_t i = 0; i < keys.size(); ++i)
     {
-        const std::size_t cluster = clusters.of(i);
-        if (++size[cluster] > size[largest])
-        {
-            largest = cluster;
-        }
+        cluster_of[i] = clusters.of(i);
     }
-    std::pmr::vector<std::uint64_t> cluster(memory);
-    cluster.reserve(static_cast<std::size_t>(size[largest]));
-    for (std::size_t i = 0; i < keys.size(); ++i)
+    std::pmr::vector<std::pmr::vector<std::uint64_t>> groups(memory);
+    if (std::ranges::all_of(cluster_of, [&](std::size_t of) { return of == cluster_of.front(); }))
     {
-        if (clusters.of(i) == largest)
+        groups.emplace_back(keys.begin(), keys.end());
+        return groups;
+    }
+    // By the mask's pixels, not by the voxels: what shows past a thing is farther off, and as many
+    // pixels of it fall in more voxels. Read again for it, as hardly any mask falls apart.
+    std::pmr::vector<std::uint32_t> points(keys.size(), 0, memory);
+    std::uint64_t                   all     = 0;
+    std::uint64_t                   last    = keys.front();
+    std::size_t                     last_of = cluster_of.front();
+    forEachPoint(mask, frame, params, memory, [&](std::uint64_t key, bool /*below_edge*/) {
+        if (key != last)
         {
-            cluster.push_back(keys[i]);
+            const auto place = std::ranges::lower_bound(keys, key) - keys.begin();
+            last             = key;
+            last_of          = cluster_of[static_cast<std::size_t>(place)];
+        }
+        ++points[last_of];
+        ++all;
+    });
+    const auto most = static_cast<std::size_t>(std::ranges::max_element(points) - points.begin());
+    std::pmr::vector<std::size_t> chosen({ most }, memory);
+    for (std::size_t cluster = 0; cluster < points.size(); ++cluster)
+    {
+        if (cluster != most && points[cluster] >= least_share * static_cast<double>(all))
+        {
+            chosen.push_back(cluster);
         }
     }
-    return cluster;
+    std::ranges::stable_sort(chosen, std::ranges::greater{}, [&](std::size_t of) {
+        return points[of];
+    });
+    for (const std::size_t cluster : chosen)
+    {
+        auto& group = groups.emplace_back();
+        for (std::size_t i = 0; i < keys.size(); ++i)
+        {
+            if (cluster_of[i] == cluster)
+            {
+                group.push_back(keys[i]);
+            }
+        }
+    }
+    return groups;
 }
 
-}  // namespace
-
-std::optional<Observation> liftMask(
-    const MaskInput& mask, const FrameInput& frame, const LiftParams& params,
-    ObservationBatch& batch)
+/// The observation of @p group, voxels of @p mask, with its points in @p batch.
+Observation observationOf(
+    std::span<const std::uint64_t> group, const SeenVoxels& voxels, const MaskInput& mask,
+    const FrameInput& frame, const VoxelGrid& grid, ObservationBatch& batch)
 {
-    const Intrinsics& k = frame.intrinsics;
-    if (mask.mask == nullptr || mask.width <= 0 || mask.height <= 0 || frame.depth.data == nullptr)
-    {
-        return std::nullopt;
-    }
-    const VoxelGrid            grid(params.voxel);
-    const ScratchScope         scope(batch);
-    std::pmr::memory_resource* scratch = batch.scratch();
-
-    const auto most = static_cast<std::size_t>(std::max(params.max_points, 1));
-    const std::pmr::vector<std::uint32_t> pixels = pixelsToRead(mask, most, scratch);
-
-    // Locals for what the loop reads: through the references, every store would force a reload.
-    const DepthImage        depth           = frame.depth;
-    const Eigen::Isometry3d map_from_camera = frame.map_from_camera;
-    const bool              self            = frame.base_from_map.has_value();
-    const Eigen::Isometry3d base_from_map =
-        self ? *frame.base_from_map : Eigen::Isometry3d::Identity();
-    const Eigen::AlignedBox3d self_box  = params.self_box;
-    const double              min_depth = params.min_depth;
-    const double              max_depth = params.max_depth;
-    const double              floor_cut = params.floor_cut;
-    const double              fx        = k.fx;
-    const double              fy        = k.fy;
-    const double              cx        = k.cx;
-    const double              cy        = k.cy;
-    const int                 x0        = mask.x;
-    const int                 y0        = mask.y;
-    // Above this row a thing may be cut off by the image.
-    const int  edge = depth.height / 10;
-    SeenVoxels voxels(scratch);
-    for (const std::uint32_t pixel : pixels)
-    {
-        const int pu = static_cast<int>(pixel & 0xFFFFU) + x0;
-        const int pv = static_cast<int>(pixel >> 16U) + y0;
-        if (pu < 0 || pv < 0 || pu >= depth.width || pv >= depth.height)
-        {
-            continue;
-        }
-        const float z = depth.at(pu, pv);
-        if (!std::isfinite(z) || z < min_depth || z > max_depth)
-        {
-            continue;
-        }
-        const Eigen::Vector3d in_camera((pu - cx) * z / fx, (pv - cy) * z / fy, z);
-        const Eigen::Vector3d point = map_from_camera * in_camera;
-        if (point.z() < floor_cut || (self && self_box.contains(base_from_map * point)))
-        {
-            continue;
-        }
-        voxels.take(grid.key(point), pv >= edge);
-    }
-    const std::span<const std::uint64_t> keys = voxels.sorted();
-    if (static_cast<int>(keys.size()) < params.min_voxels)
-    {
-        return std::nullopt;
-    }
-    // Whatever the mask caught behind the object falls away.
-    const std::pmr::vector<std::uint64_t> cluster = largestCluster(keys, scratch);
-    if (static_cast<int>(cluster.size()) < params.min_voxels)
-    {
-        return std::nullopt;
-    }
-
     Observation observation;
     observation.stamp                       = frame.stamp;
     observation.label                       = batch.keepText(mask.label);
     observation.score                       = mask.score;
-    const std::span<Eigen::Vector3f> points = batch.allocatePoints(cluster.size());
+    const std::span<Eigen::Vector3f> points = batch.allocatePoints(group.size());
     double                           top    = std::numeric_limits<double>::lowest();
-    for (std::size_t i = 0; i < cluster.size(); ++i)
+    for (std::size_t i = 0; i < group.size(); ++i)
     {
-        const Eigen::Vector3d centre = grid.centre(cluster[i]);
+        const Eigen::Vector3d centre = grid.centre(group[i]);
         points[i]                    = centre.cast<float>();
         top                          = std::max(top, centre.z());
     }
@@ -298,8 +335,7 @@ std::optional<Observation> liftMask(
     // The view went past the object's top when its highest points are not all in the image's
     // top rows: a shelf taller than the camera looks is cut off there, a table's top runs down.
     observation.top_seen      = std::ranges::any_of(voxels.low(), [&](std::uint64_t key) {
-        return grid.centre(key).z() >= top - params.voxel &&
-               std::ranges::binary_search(cluster, key);
+        return grid.centre(key).z() >= top - grid.size() && std::ranges::binary_search(group, key);
     });
     observation.sensor_origin = frame.map_from_camera.translation().cast<float>();
     if (frame.base_from_map)
@@ -307,6 +343,155 @@ std::optional<Observation> liftMask(
         observation.base_origin = frame.base_from_map->inverse().translation().cast<float>();
     }
     return observation;
+}
+
+/// Whether what is at the inverse depth @p one, 1/m, stands clearly before what is at @p other.
+bool isBefore(double one, double other)
+{
+    constexpr double kBy    = 0.1;   // m, and...
+    constexpr double kShare = 0.04;  // ...as a share of its distance.
+    return (1.0 / one) + std::max(kBy, kShare / other) < 1.0 / other;
+}
+
+}  // namespace
+
+std::optional<Observation> liftMask(
+    const MaskInput& mask, const FrameInput& frame, const LiftParams& params,
+    ObservationBatch& batch)
+{
+    constexpr double         kOneOnly = 2.0;  // None of the others has twice all pixels.
+    std::vector<Observation> parts    = liftParts(mask, frame, params, batch, kOneOnly);
+    return parts.empty() ? std::nullopt : std::optional(std::move(parts.front()));
+}
+
+std::vector<Observation> liftParts(
+    const MaskInput& mask, const FrameInput& frame, const LiftParams& params,
+    ObservationBatch& batch, double least_share)
+{
+    std::vector<Observation> parts;
+    if (mask.mask == nullptr || mask.width <= 0 || mask.height <= 0 || frame.depth.data == nullptr)
+    {
+        return parts;
+    }
+    const VoxelGrid            grid(params.voxel);
+    const ScratchScope         scope(batch);
+    std::pmr::memory_resource* scratch = batch.scratch();
+    const SeenVoxels           voxels  = readVoxels(mask, frame, params, scratch);
+    if (voxels.keys().empty() || static_cast<int>(voxels.keys().size()) < params.min_voxels)
+    {
+        return parts;
+    }
+    for (const auto& group : groupsOf(voxels.keys(), least_share, mask, frame, params, scratch))
+    {
+        if (static_cast<int>(group.size()) >= params.min_voxels)
+        {
+            parts.push_back(observationOf(group, voxels, mask, frame, grid, batch));
+        }
+    }
+    return parts;
+}
+
+bool isPicture(const MaskInput& mask, const DepthImage& depth)
+{
+    constexpr int         kMostLines = 48;  // Read each way across the mask.
+    constexpr int         kLeastEnds = 12;  // Of them that have to tell something.
+    constexpr std::size_t kMostWide  = 9;
+    // How much farther back than its surface what is around a thing lies, on average, m, where more
+    // than kMost counts as that: one that leans on a wall is a hand's breadth before it.
+    constexpr double kThing = 0.06;
+    constexpr double kMost  = 0.3;
+
+    const int shorter = std::min(mask.width, mask.height);
+    if (mask.mask == nullptr || shorter <= 0 || depth.data == nullptr)
+    {
+        return false;
+    }
+    const auto inside = [&](int u, int v) {
+        return u >= 0 && v >= 0 && u < mask.width && v < mask.height &&
+               mask.mask
+                       [(static_cast<std::size_t>(v) * static_cast<std::size_t>(mask.width)) +
+                        static_cast<std::size_t>(u)] != 0;
+    };
+    // So far from the edge, which a mask may have off by a pixel or two, px; and as far to either
+    // side of a line, whose depth is noisy. Outside a little farther: a stereo camera's depth has a
+    // near thing that much wider than it is.
+    const int  off     = std::clamp(shorter / 12, 2, 8);
+    const int  outside = off + (depth.width / 80);
+    const int  wide    = std::min(off, static_cast<int>(kMostWide / 2));
+    const auto inverse = [&](int u, int v, bool along_row) {
+        std::array<double, kMostWide> near{};
+        std::size_t                   count = 0;
+        for (int side = -wide; side <= wide; ++side)
+        {
+            const int x = mask.x + u + (along_row ? 0 : side);
+            const int y = mask.y + v + (along_row ? side : 0);
+            if (x < 0 || y < 0 || x >= depth.width || y >= depth.height)
+            {
+                continue;
+            }
+            if (const float z = depth.at(x, y); std::isfinite(z) && z > 0.0F)
+            {
+                near.at(count++) = 1.0 / static_cast<double>(z);
+            }
+        }
+        if (count == 0)
+        {
+            return std::numeric_limits<double>::quiet_NaN();
+        }
+        double* const middle = near.data() + (count / 2);
+        std::nth_element(near.data(), middle, near.data() + count);
+        return *middle;
+    };
+    double     farther = 0.0;
+    int        ends    = 0;
+    const auto take    = [&](int line, int edge, int inward, bool along_row) {
+        const auto at = [&](int in) {
+            const int there = edge + (in * inward);
+            return along_row ? inverse(there, line, true) : inverse(line, there, false);
+        };
+        const double around  = at(-outside);
+        const double edge_on = at(off);
+        const double deeper  = at(3 * off);
+        // Of a flat surface, however it is turned, the inverse depth is linear over the picture:
+        // what two places inside make of the one outside.
+        const double expected =
+            edge_on + ((edge_on - deeper) * (off + outside) / static_cast<double>(2 * off));
+        if (!std::isfinite(around) || !std::isfinite(expected) || expected <= 0.0 ||
+            isBefore(edge_on, deeper))
+        {
+            return;
+        }
+        if (!isBefore(around, expected))
+        {
+            const double beyond = (1.0 / around) - (1.0 / expected);
+            farther += std::min(beyond, kMost);
+            ++ends;
+        }
+    };
+    for (const bool along_row : { true, false })
+    {
+        const int lines  = along_row ? mask.height : mask.width;
+        const int length = along_row ? mask.width : mask.height;
+        for (int line = 0; line < lines; line += std::max(1, lines / kMostLines))
+        {
+            const auto in = [&](int at) { return along_row ? inside(at, line) : inside(line, at); };
+            for (int begin = 0; begin < length; ++begin)
+            {
+                int end = begin;
+                while (in(end))
+                {
+                    ++end;
+                }
+                if (end - begin > 3 * off)
+                {
+                    take(line, begin, 1, along_row);
+                    take(line, end - 1, -1, along_row);
+                }
+                begin = std::max(begin, end);
+            }
+        }
+    }
+    return ends >= kLeastEnds && farther < kThing * ends;
 }
 
 bool holdsAny(

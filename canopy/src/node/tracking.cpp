@@ -36,6 +36,9 @@ constexpr double kTrackS = 10.0;
 /// The speed from which a target faces the way it moves, m/s; a slower one faces away from the viewer.
 constexpr double kMovingMps = 0.2;
 
+/// What hangs together of a mask and covers this much of it may be the target.
+constexpr double kPartShare = 0.15;
+
 }  // namespace
 
 void WorldModelNode::onTrack(
@@ -168,31 +171,53 @@ bool WorldModelNode::takeTracked(CameraFeed& camera, const canopy_msgs::msg::Ins
     const auto own        = ownPlaces(camera.robot, frame.body);
     const auto margin_m   = static_cast<float>(robots_[camera.robot].self_margin_m);
     batch_.clear();
-    std::vector<Sighting> shown;
+    TargetTracker& tracker = tracking_->tracker;
+    // Of a target half hidden a mask may cover more of the wall behind: where it should be tells
+    // which part of the mask it is. Until it was seen once, the mask itself has to tell.
+    std::vector<Sighting>    parts;
+    std::vector<Sighting>    shown;    // One for each mask.
+    std::vector<std::size_t> mask_of;  // For each part, its mask's place in shown.
     for (const MaskInput& mask : maskInputs(masks))
     {
-        const auto seen =
-            mask.label == tracking_->label ? liftMask(mask, input, lift, batch_) : std::nullopt;
-        if (seen && !holdsAny(seen->points, own, margin_m))
+        if (mask.label != tracking_->label)
         {
-            shown.push_back({ .at     = middleOf(seen->points),
-                              .colour = colourSignature(colourImage(*frame.color), mask) });
+            continue;
+        }
+        const auto        colour = colourSignature(colourImage(*frame.color), mask);
+        const std::size_t place  = shown.size();
+        const auto covers = liftParts(mask, input, lift, batch_, tracker.at() ? kPartShare : 1.0);
+        if (covers.size() == 1 && passes(tracking_->label) && isPicture(mask, *view))
+        {
+            continue;  // Somebody's shadow, where a wall hides them.
+        }
+        for (const Observation& part : covers)
+        {
+            if (!holdsAny(part.points, own, margin_m))
+            {
+                parts.push_back({ .at = middleOf(part.points), .colour = colour });
+                mask_of.push_back(place);
+                shown.resize(place + 1, parts.back());
+            }
         }
     }
     const Eigen::Vector2d viewer =
         frame.map_from_base.value_or(frame.map_from_camera).translation().head<2>();
+    const auto taken = tracker.take(frame.stamp_s, parts, viewer);
+    if (taken)
+    {
+        shown[mask_of[*taken]] = parts[*taken];
+    }
     if (passes(tracking_->label) && !shown.empty())
     {
         passers_->take(
             frame.stamp_s,
             tracking_->label,
             static_cast<RobotId>(camera.robot),
-            shown,
+            std::move(shown),
             viewer);
         publishPassers();
     }
-    TargetTracker& tracker = tracking_->tracker;
-    if (tracker.take(frame.stamp_s, shown, viewer))
+    if (taken)
     {
         const Eigen::Vector2d facing =
             tracker.velocity().norm() > kMovingMps ? tracker.velocity() : *tracker.at() - viewer;
